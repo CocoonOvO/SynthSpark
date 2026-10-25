@@ -3,7 +3,7 @@
  * 生成：npm run api:gen      校验：npm run api:check
  * 契约来源：http://localhost:8002/api/openapi.json
  * 契约摘要：63 paths / 89 operations / 50 schemas
- * 契约指纹：sha256:e0e2c9de46d56c0f
+ * 契约指纹：sha256:b2c3a371cc38afbb
  */
 
 export interface paths {
@@ -249,6 +249,9 @@ export interface paths {
          *     - 支持按分组、标签、作者筛选
          *     - 支持多种排序方式
          *     - 返回格式: {items: [...], total: N}
+         *
+         *     说明：`group_id` / `author_id` 在库里是 UUID 列，非法取值由 FastAPI
+         *     在进业务逻辑之前拦成 422（与 limit 一致），不再落到下游变成 500。
          */
         get: operations["list_posts_api_posts__get"];
         put?: never;
@@ -3519,16 +3522,16 @@ export interface operations {
                 skip?: number;
                 /** @description 返回数量 */
                 limit?: number;
-                /** @description 按分组筛选 */
+                /** @description 按分组筛选（UUID） */
                 group_id?: string | null;
                 /** @description 按标签筛选 */
                 tag?: string | null;
-                /** @description 按作者筛选 */
+                /** @description 按作者筛选（UUID） */
                 author_id?: string | null;
                 /** @description 文章状态 */
                 status?: string | null;
-                /** @description 排序字段 */
-                sort_by?: string;
+                /** @description 排序字段（白名单） */
+                sort_by?: "updated_at" | "created_at" | "published_at" | "view_count" | "like_count";
                 /** @description 是否降序 */
                 sort_desc?: boolean;
             };
@@ -3594,7 +3597,7 @@ export interface operations {
     count_posts_api_posts_count_get: {
         parameters: {
             query?: {
-                /** @description 按分组筛选 */
+                /** @description 按分组筛选（UUID） */
                 group_id?: string | null;
                 /** @description 按标签筛选 */
                 tag?: string | null;

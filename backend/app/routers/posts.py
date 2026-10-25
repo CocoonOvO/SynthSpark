@@ -3,8 +3,8 @@
 处理文章的CRUD操作
 """
 from datetime import datetime
-from typing import Annotated, List, Optional
-from uuid import uuid4
+from typing import Annotated, List, Literal, Optional
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
@@ -15,6 +15,14 @@ from .auth import get_current_active_user, get_current_active_superuser
 from ..utils.slug import generate_slug, is_valid_slug
 
 router = APIRouter()
+
+# 文章列表允许的排序字段白名单
+#
+# 这些名字是**直接拼进 SQL 的 ORDER BY**（适配器不会参数化标识符），
+# 所以取值必须收口到固定集合：非法列名过去会变成 asyncpg 的
+# UndefinedColumnError → 500（`sort_by=xxx` 就是这么来的），
+# 同时它也是一条拼接面。改成枚举后由 FastAPI 在进业务逻辑前返回 422。
+SortByField = Literal["updated_at", "created_at", "published_at", "view_count", "like_count"]
 
 
 async def get_existing_slugs(exclude_id: Optional[str] = None) -> List[str]:
@@ -147,11 +155,11 @@ async def get_post_list_item(post_data: dict) -> PostListItem:
 async def list_posts(
     skip: int = Query(0, ge=0, description="跳过数量"),
     limit: int = Query(20, ge=1, le=100, description="返回数量"),
-    group_id: Optional[str] = Query(None, description="按分组筛选"),
+    group_id: Optional[UUID] = Query(None, description="按分组筛选（UUID）"),
     tag: Optional[str] = Query(None, description="按标签筛选"),
-    author_id: Optional[str] = Query(None, description="按作者筛选"),
+    author_id: Optional[UUID] = Query(None, description="按作者筛选（UUID）"),
     status: Optional[str] = Query("published", description="文章状态"),
-    sort_by: str = Query("updated_at", description="排序字段"),
+    sort_by: SortByField = Query("updated_at", description="排序字段（白名单）"),
     sort_desc: bool = Query(True, description="是否降序")
 ) -> PostListResponse:
     """
@@ -161,15 +169,20 @@ async def list_posts(
     - 支持按分组、标签、作者筛选
     - 支持多种排序方式
     - 返回格式: {items: [...], total: N}
+
+    说明：`group_id` / `author_id` 在库里是 UUID 列，非法取值由 FastAPI
+    在进业务逻辑之前拦成 422（与 limit 一致），不再落到下游变成 500。
     """
     # 构建筛选条件
     filters = {}
     if status:
         filters["status"] = status
+    # 转成字符串再下传：asyncpg 会按 UUID 列自动解析，
+    # 而 SQLite 系适配器（测试库）不认 uuid.UUID 对象
     if group_id:
-        filters["group_id"] = group_id
+        filters["group_id"] = str(group_id)
     if author_id:
-        filters["author_id"] = author_id
+        filters["author_id"] = str(author_id)
     
     # 查询文章总数
     count_result = await db_manager.db.count(
@@ -222,7 +235,7 @@ async def list_posts(
 
 @router.get("/count", summary="获取文章数量")
 async def count_posts(
-    group_id: Optional[str] = Query(None, description="按分组筛选"),
+    group_id: Optional[UUID] = Query(None, description="按分组筛选（UUID）"),
     tag: Optional[str] = Query(None, description="按标签筛选"),
     status: Optional[str] = Query("published", description="文章状态")
 ) -> dict:
@@ -236,7 +249,7 @@ async def count_posts(
     if status:
         filters["status"] = status
     if group_id:
-        filters["group_id"] = group_id
+        filters["group_id"] = str(group_id)
     
     # 统计数量
     result = await db_manager.db.count(

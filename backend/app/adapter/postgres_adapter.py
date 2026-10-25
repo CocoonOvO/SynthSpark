@@ -51,6 +51,9 @@ class PostgresAdapter(BaseAdapter):
         self.dsn = dsn
         self._schema = schema
         self._pool: Optional[asyncpg.Pool] = None
+        # 列名缓存：{表全名: (列名集合, 列名集合)}
+        # 只用于 sort_by 白名单（标识符无法参数化，只能拼进 SQL）
+        self._columns_cache: dict[str, tuple[set, set]] = {}
     
     @property
     def schema(self) -> str:
@@ -230,6 +233,45 @@ class PostgresAdapter(BaseAdapter):
         async with self._pool.acquire() as conn:
             return await conn.fetch(query, *args)
     
+    async def _table_columns(self, full_table: str) -> tuple[set, set]:
+        """
+        取某张表的真实列名（缓存）
+
+        Returns:
+            (小写原文列名集合, 小写列名集合)
+        """
+        cached = self._columns_cache.get(full_table)
+        if cached is not None:
+            return cached
+
+        schema, table = full_table.split(".", 1)
+        rows = await self._fetch("""
+            SELECT column_name FROM information_schema.columns
+            WHERE table_name = $1
+              AND table_schema = CASE WHEN $2 LIKE '%%:%%' THEN CURRENT_SCHEMA() ELSE $2 END
+        """, table, schema)
+        raw = {r["column_name"] for r in rows}
+        result = (raw, {name.lower() for name in raw})
+        self._columns_cache[full_table] = result
+        return result
+
+    async def _validate_sort_by(self, full_table: str, sort_by: Optional[str]) -> None:
+        """
+        校验排序字段确实是目标表上存在的列
+
+        `sort_by` 无法用占位符传递，只能字符串拼进 ORDER BY；不校验的话
+        非法取值会变成 asyncpg 的 UndefinedColumnError（对外 500），
+        空表信息时也构成拼接面。这里按信息模式白名单收口，非法即抛 ValueError。
+        """
+        if not sort_by:
+            return
+        # 只接受单个标识符列名，挡掉 "a DESC; ..."、子查询等形态
+        if not sort_by.isidentifier():
+            raise ValueError(f"非法的排序字段: {sort_by!r}")
+        _, lowered = await self._table_columns(full_table)
+        if sort_by.lower() not in lowered:
+            raise ValueError(f"排序字段不存在: {sort_by!r}")
+
     async def create_table(self, name: str) -> dict[str, Any]:
         """
         创建业务表
@@ -573,6 +615,8 @@ class PostgresAdapter(BaseAdapter):
         # 排序
         order_clause = ""
         if sort_by:
+            full_table = self._get_table_name(table)
+            await self._validate_sort_by(full_table, sort_by)
             direction = "DESC" if sort_desc else "ASC"
             order_clause = f"ORDER BY {sort_by} {direction}"
         

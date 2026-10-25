@@ -95,6 +95,22 @@ class SQLiteBizAdapter(BaseAdapter):
         """生成UUID（SQLite没有内置UUID函数）"""
         import uuid
         return str(uuid.uuid4())
+
+    async def _validate_sort_by(self, table: str, sort_by: Optional[str]) -> None:
+        """
+        校验排序字段确实是目标表上存在的列（与 PostgresAdapter 同一口径）
+
+        `sort_by` 只能字符串拼进 ORDER BY，不校验的话非法取值会变成
+        sqlite3 的 "no such column" → 对外 500。
+        """
+        if not sort_by:
+            return
+        if not sort_by.isidentifier():
+            raise ValueError(f"非法的排序字段: {sort_by!r}")
+        rows = await self._fetch(f"PRAGMA table_info({table})")
+        columns = {row["name"].lower() for row in rows}
+        if sort_by.lower() not in columns:
+            raise ValueError(f"排序字段不存在: {sort_by!r}")
     
     def _json_dumps(self, data: Any) -> str:
         """将数据转换为JSON字符串"""
@@ -304,6 +320,7 @@ class SQLiteBizAdapter(BaseAdapter):
         # 排序
         order_clause = ""
         if sort_by:
+            await self._validate_sort_by(table, sort_by)
             direction = "DESC" if sort_desc else "ASC"
             order_clause = f"ORDER BY {sort_by} {direction}"
 
