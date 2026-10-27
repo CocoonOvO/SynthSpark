@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-import { booted } from './helpers'
+import { booted, isOptionalServiceNoise } from './helpers'
 
 /**
  * P0 骨架用例：只验「骨架真的通了」，不看视觉。
@@ -103,7 +103,10 @@ test('运行期无 JS 报错', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(String(error)))
   page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text())
+    if (message.type() !== 'error') return
+    // 可选服务（点阵头像）默认关闭时的那条探针 404 不算页面报错（架构 §70）
+    if (isOptionalServiceNoise(message.location().url)) return
+    errors.push(message.text())
   })
 
   for (const route of ['/', UNKNOWN_PATH]) {

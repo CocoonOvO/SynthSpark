@@ -11,14 +11,18 @@ import {
 import type { AvatarRows } from '@/signal/pixel-grid'
 
 /**
- * 点阵头像（icespark 自己那份）的运行时状态。
+ * 点阵头像（后端内置服务那份）的运行时状态。
  *
  * 三条口径：
  *  1. **整份拉一次、session 内缓存**：映射是一份本地小文件，没必要每个头像一次请求；
  *     页面里到处都要按作者名查，缓存之后就是一次 `Map` 查找。
- *  2. **拿不到就当没有**：`unavailable` 是**粘性**的（静态部署里 `/avatar` 不存在，
- *     不必每次进页面都重试一遍）。要重试就显式 `load(true)`。
- *  3. **不参与登录态**：`/avatar` 的读是公开的，未登录也能显示别人的点阵头像。
+ *  2. **拿不到就当没有**：`unavailable` 是**粘性**的。这条服务默认关闭
+ *     （`ICESPARK_AVATAR_ENABLED`），没开的部署会 404；不必每次进页面都重试一遍。
+ *     要重试就显式 `load(true)`。
+ *  3. **不参与登录态**：读是公开的，未登录也能显示别人的点阵头像。
+ *
+ * 判定「有没有」只看这一层：`api/avatar.ts` 已经把"非 JSON 的 200"（反代回退成首页）
+ * 也归进失败，所以这里拿到 `ready` 就意味着真的拿到了一份映射。
  */
 export type AvatarRouteState = 'idle' | 'loading' | 'ready' | 'unavailable'
 

@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { scanViolations } from './a11y-known'
 
-import { booted, probeJson, press } from './helpers'
+import { booted, probeJson, press, isOptionalServiceNoise } from './helpers'
 
 /**
  * P4 用户档案页（`/user/:username`）的用例。
@@ -66,11 +66,17 @@ test('用户档案：深链接直接打开，用户卡 / 统计 / 文章列表 /
   const failed: string[] = []
   page.on('pageerror', (error) => errors.push(String(error)))
   page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text())
+    if (message.type() !== 'error') return
+    // 可选服务（点阵头像）默认关闭时的那条探针 404 不算页面报错（架构 §70）
+    if (isOptionalServiceNoise(message.location().url)) return
+    errors.push(message.text())
   })
   page.on('requestfailed', (request) => failed.push(request.url()))
   page.on('response', (response) => {
-    if (response.status() >= 400) failed.push(`${response.status()} ${response.url()}`)
+    if (response.status() < 400) return
+    // 可选服务（点阵头像）默认关闭时的那条探针 404 不是失败请求（架构 §70）
+    if (isOptionalServiceNoise(response.url())) return
+    failed.push(`${response.status()} ${response.url()}`)
   })
 
   await page.goto(`/user/${username}`)

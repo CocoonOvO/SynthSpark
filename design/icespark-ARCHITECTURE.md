@@ -4351,11 +4351,17 @@ C 不做键盘路径。用户选 **A**。
 3. 所以点阵头像**是这一套前端的特化件**，归属就该在前端：路由、存储、渲染都在 icespark 里，
    后端一个字不动。
 
-### 67.2 路由：`/avatar`（**不带 `/api`**）
+### 67.2 路由：`/avatar`（**不带 `/api`**）—— **2026-10-27 已迁到后端，见 §70**
+
+> **本节是当时的实现记录，现行实现已不在前端。**
+> 它挂在 Vite dev / preview 服务器上这件事本身就是问题：`npm run build` 的产物里没有它，
+> 线上"nginx 发 dist + 反代 /api"的部署根本拿不到。现在它是后端内置服务
+> `/api/services/avatar/`（默认关闭），前端只留一个会优雅退化的客户端。见 §70。
 
 `icespark/avatar-route.ts` 造一个 connect 中间件，`vite.config.ts` 把它挂在 **dev 与 preview**
 两个服务器的 `middlewares` 上（`configureServer` / `configurePreviewServer` 里**直接 use**，
 不 return 函数 —— 内置 SPA 回退会把不认识的路径换成 index.html，顺序反了就永远轮不到它）。
+（该文件与那个插件已于 2026-10-27 删除。）
 
 | 方法 | 路径 | 鉴权 | 作用 |
 | --- | --- | --- | --- |
@@ -4438,7 +4444,11 @@ C 不做键盘路径。用户选 **A**。
   编辑框是真 `<textarea>`（按键归浏览器，方向键移动光标），ESC 交还外壳。动作行那个「选头像」
   在点阵栏里改为**聚焦编辑框**（图片栏仍是开文件框）。
 
-### 67.6 生产注意（部署方要读这一条）
+### 67.6 生产注意（部署方要读这一条）—— **这一节的结论已被 §70 取代**
+
+> 旧结论"部署得跑 `vite preview` 或等价的 node 服务"不再成立：迁移后点阵头像跟其它接口一样
+> 走 `/api`，纯静态托管 + 反代 `/api` 就能用，只是**要不要开**由
+> `ICESPARK_AVATAR_ENABLED=true` 决定（默认关闭）。
 
 **这条路由只在 icespark 自己的服务器进程里存在**。部署若是"nginx 发 `dist/` + 反代 `/api`"，
 `/avatar` 就没有了 —— 那时前端**静默退化**：`stores/avatars.ts` 拉到 404 / 网络失败就永久标记
@@ -4748,3 +4758,98 @@ GET /assets/PixelAvatar-*.css → 只有 image-rendering: pixelated
 ```
 
 结论：**"修好了"的判据是产物上有没有那个标记，不是本地 dev 绿不绿。**
+
+## 70. 点阵头像迁到后端：一个默认关闭的内置服务（2026-10-27，已实施）
+
+§67 把点阵头像放在**前端自己**（路由、存储、渲染都在 icespark），实现方式是把一个
+connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一个一直没解决的结构问题：
+
+> 维护者原话：**"我事实上又不想要启动 vite 服务"**。
+
+`npm run build` 的产物里没有那条路由，线上"nginx 发 dist + 反代 /api"的部署只能两种选择 ——
+要么常年跑一个 node 进程（`vite preview` 或等价物），要么这个功能不存在。两条都不想要，
+所以这次换落点：**后端本来就在跑**。
+
+### 70.1 落点：`/api/services/avatar/`，默认关闭
+
+用仓库自带的服务挂载框架（§7.4 / `backend/app/services/README.md`），新增一个
+**内置服务来源** `backend/app/services/builtin/`：
+
+| 来源 | 入库 | 加载方式 | 默认状态 |
+| --- | --- | --- | --- |
+| `builtin/` | 是 | 包导入 `app.services.builtin.<模块>`（可用相对导入） | **关闭**，靠 `env_flag` 开 |
+| `impl/` | 否（gitignored） | 按文件路径加载独立模块 | 开启（原行为） |
+
+`avatar.py` 声明 `default_enabled = False` + `env_flag = "ICESPARK_AVATAR_ENABLED"`。
+不开就是 **404**（连路由都不注册），启动日志明确写：
+
+```
+[服务挂载] 跳过内置服务 avatar：默认关闭（设 ICESPARK_AVATAR_ENABLED=true 启用）
+```
+
+为什么默认关闭而不是默认开：那 8 色是**这一套皮肤的特化件**（§67.1），不是每个部署都要；
+关着的时候前端退到「图片头像 → 名字哈希」两档，站点完全正常。
+
+### 70.2 接口：与 Vite 版逐条对应
+
+| 方法 | 路径 | 鉴权 | 作用 |
+| --- | --- | --- | --- |
+| `GET` | `/api/services/avatar/` | 公开 | 整份映射 |
+| `GET` | `/api/services/avatar/<用户名>` | 公开 | 单条，没有则 404 |
+| `GET` | `/api/services/avatar/skill.md` | 公开 | 英文纯文本用法说明（`builtin/avatar-skill.md`，每次现读不缓存） |
+| `POST` | `/api/services/avatar/` | `Bearer` | 存**我自己**那一条，体 `{"rows": ...}` |
+| `DELETE` | `/api/services/avatar/` | `Bearer` | 删**我自己**那一条 |
+
+三条硬口径照搬，另有一处简化：
+
+- **用户名只从令牌解出**，请求体里不带用户名字段 —— 否则谁都能把脸贴到别人头上。
+- **鉴权更直接了**：Vite 版要拿令牌回头打 `/api/auth/me` 换身份；现在就在后端里，
+  `Depends(get_current_active_user)`。"谁能写"仍然只有后端一个来源，还少一跳网络。
+- **`skill.md` 大小写都认**：FastAPI 路径匹配大小写敏感，而 Vite 版用 `/i` 认 `SKILL.md`。
+  所以在 `/{username}` 处理器里兜一层 `username.lower() == "skill.md"` —— 不然大写会掉进
+  "没有这个用户的点阵头像"。
+- **集合端点要带尾斜杠**（`.../avatar/`）：router 挂在 `/` 上，少一个斜杠先吃一次 307。
+
+### 70.3 存储与校验
+
+- 存储：`backend/avatars.local.json`（**gitignored**，可用 `AVATAR_STORE_FILE` 覆盖）。
+  从 `icespark/avatars.local.json` 原样搬过来（`_说明` 那行按新归属改写）。
+- 写：临时文件 + `rename`，并且**读-改-写整段串行化**（`asyncio.Lock`）。只串行"写"不够，
+  §67.3 实测丢过一条。
+- 读：坏条目跳过（手改坏一行不该让所有人变成没头像）；整份 JSON 坏掉时 500 并**拒绝写**。
+- 校验：Python 版 `parse_grid_input` / `normalize_grid` 与 `pixel-grid.ts` **逐条对齐**，
+  连报错文案都一样（"需要 256 个字符（16 行 × 16 个），现在是 240 个（刚好 15 行）"）——
+  页面把这个 `detail` 原样显示，两边说法不能分叉。
+
+### 70.4 前端的回退（这次的重点之一）
+
+客户端 `src/api/avatar.ts` 有三处必须与以前不同：
+
+1. **判 Content-Type，不判状态码**。`/api` 后面可能站着"把未知路径回退成 index.html"的宿主，
+   那时 `GET /api/services/avatar/` 会得到 **200 + HTML**。旧实现只看 `res.ok`，
+   会把它当成"拿到空映射"（`state = ready`），界面显示编辑框可用、保存时炸出
+   `undefined` 用户名。现在非 JSON 一律抛错 → store 记 `unavailable`（粘性）。
+2. **保存前校验响应里真有 `username`**。服务端保证会带，但"绝不能把 undefined 当用户名
+   写进缓存"这条不赌宿主行为。
+3. **404 是正常状态**，不是错误页：`stores/avatars.ts` 拉到就永久标 `unavailable`，
+   个人页那一栏给一句人话（"这个部署没有启用点阵头像服务，设 `ICESPARK_AVATAR_ENABLED=true`
+   后重启后端"），其余功能一个像素都不受影响。
+
+### 70.5 Vite 侧清理
+
+删掉的：`icespark/avatar-route.ts`、`icespark/avatar-skill.md`（迁到 `builtin/`）、
+`vite.config.ts` 里的 `icesparkAvatarRoute` 插件与它的 import、`icespark/avatars.local.json`
+（数据已搬走，路径仍留在 `.gitignore` 里防旧工作副本误提交）。
+
+`e2e/runtime-gates.spec.ts` 那道「后端调用必须在 `/api/` 下」的例外清单随之清空
+（`OWN_ROUTES = ['/avatar']` 删除）—— 门恢复成零例外。
+
+### 70.6 门与验收
+
+- `e2e/avatar.spec.ts` 的"服务本身"那条改成**先探一下**（`GET` 拿到 404 就 `test.skip`）：
+  默认关闭是正常状态，不能靠环境变量判断"跑测的人是怎么起后端的"。
+- 实测两种后端状态：
+  - **启用**（`ICESPARK_AVATAR_ENABLED=true`）：7/7 通过，含真请求那条（公开读 / 单条 404 /
+    无令牌 401 / 假令牌 401 / `skill.md` 两种大小写都是 `text/plain` 且正文含四个端点）。
+  - **默认关闭**：6 passed / 1 skipped，其余 UI 用例（打桩）全绿 —— 退化路径不影响编辑与展示。
+- 单测 112 条通过；`vue-tsc`、oxlint、eslint 干净。

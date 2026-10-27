@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { scanViolations } from './a11y-known'
 
-import { booted, press } from './helpers'
+import { booted, press, isOptionalServiceNoise } from './helpers'
 
 /**
  * P5 外链管理页（`/admin/links`）的用例（架构 §23.4 口径）。
@@ -156,7 +156,10 @@ test('外链管理：超管深链接直接打开，两条外链都渲染出来',
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(String(error)))
   page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text())
+    if (message.type() !== 'error') return
+    // 可选服务（点阵头像）默认关闭时的那条探针 404 不算页面报错（架构 §70）
+    if (isOptionalServiceNoise(message.location().url)) return
+    errors.push(message.text())
   })
 
   await page.goto('/admin/links')

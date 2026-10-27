@@ -163,7 +163,14 @@ test('真实登录后登出：菜单回到未登录，本地两把键都清空',
  * 用例自己收拾现场：先读一份原来的（可能没有），跑完再放回去 ——
  * 本机那份 `avatars.local.json` 是维护者的手改文件，不该被测试留下脚印。
  */
-test('真实令牌：点阵头像能存、公开读得到、界面里看得见、能删', async ({ page }) => {
+test('真实令牌：点阵头像能存、公开读得到、界面里看得见、能删', async ({ page, request }) => {
+  // 这条服务默认关闭（架构 §70）：没启用时下面每次写都会 404，与其红不如明说跳过。
+  const probe = await request.get('/api/services/avatar/')
+  test.skip(
+    probe.status() === 404,
+    '后端没有启用点阵头像服务（ICESPARK_AVATAR_ENABLED=true）—— 跳过真令牌链路',
+  )
+
   await page.goto('/')
   await booted(page)
   await realLogin(page)
@@ -173,7 +180,7 @@ test('真实令牌：点阵头像能存、公开读得到、界面里看得见�
   const me = await page.request.get('/api/auth/me', { headers: { Authorization: `Bearer ${token}` } })
   const username = ((await me.json()) as { username: string }).username
   const auth = { Authorization: `Bearer ${token}` }
-  const url = `/avatar/${encodeURIComponent(username)}`
+  const url = `/api/services/avatar/${encodeURIComponent(username)}`
 
   // 先记下现场（可能 404 = 原来没配过）
   const before = await page.request.get(url)
@@ -181,7 +188,7 @@ test('真实令牌：点阵头像能存、公开读得到、界面里看得见�
 
   // 下标 6 = blue700(#1B5A7D)：与「名字哈希那张脸」和纯白都不同，画布上一眼能认出来
   const rows = Array.from({ length: 16 }, () => '6'.repeat(16))
-  const saved = await page.request.post('/avatar', { headers: auth, data: { rows } })
+  const saved = await page.request.post('/api/services/avatar/', { headers: auth, data: { rows } })
   expect(saved.status(), '真令牌应当能存').toBe(200)
   expect(((await saved.json()) as { username: string }).username).toBe(username)
 
@@ -206,10 +213,10 @@ test('真实令牌：点阵头像能存、公开读得到、界面里看得见�
 
   // 收拾现场：原来有就放回去，原来没有就删掉
   if (beforeRows) {
-    const restore = await page.request.post('/avatar', { headers: auth, data: { rows: beforeRows } })
+    const restore = await page.request.post('/api/services/avatar/', { headers: auth, data: { rows: beforeRows } })
     expect(restore.status()).toBe(200)
   } else {
-    const removed = await page.request.delete('/avatar', { headers: auth })
+    const removed = await page.request.delete('/api/services/avatar/', { headers: auth })
     expect(removed.status()).toBe(200)
     const gone = await page.request.get(url)
     expect(gone.status(), '删掉之后公开读应当 404').toBe(404)

@@ -96,3 +96,26 @@ export async function press(page: Page, key: string): Promise<void> {
     .toBe(true)
   await page.keyboard.press(key)
 }
+
+/**
+ * 可选服务未启用时的那条 404，不算页面故障。
+ *
+ * 点阵头像是**默认关闭**的后端内置服务（`/api/services/avatar/`，架构 §70）。
+ * 前端每次进站都会拉一次整份映射 —— 后端没开这个服务时必然 404，而这是**部署的正常状态**
+ * （前端会静默退到「图片头像 → 名字哈希」，个人页给一句人话）。
+ *
+ * 但它会污染「零报错 / 零失败请求」这类门：
+ *   · 浏览器把它记成 `console.error("Failed to load resource: … 404")`，
+ *   · `page.on('response')` 也会看到一条 404。
+ * 所以这里统一给一个判据，各处门引它一次，而不是每个 spec 各写一遍正则
+ * （那种复制品迟早会漂移，也会让"新加一个可选服务"变成改十处）。
+ *
+ * 判据用**请求 URL**（`message.location().url` 指向那条 404），不解析文案 ——
+ * 浏览器给的中文/英文文案不保证稳定。
+ */
+export const OPTIONAL_SERVICE_URL = /\/api\/services\/avatar\/?(?:[?#]|$)/
+
+/** 这个 URL（或带这个 URL 的 console 位置）是不是可选服务的探针请求 */
+export function isOptionalServiceNoise(url: string | undefined): boolean {
+  return typeof url === 'string' && OPTIONAL_SERVICE_URL.test(url)
+}

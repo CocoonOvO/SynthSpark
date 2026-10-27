@@ -89,7 +89,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 - **E2E（旧）**：Playwright（`frontend/playwright.config.ts`，`testDir: ./e2e`）。用 `npx playwright test` 运行——README 里的 `npm run test:e2e` **在 package.json 中并不存在**；dev server 由配置自动拉起（5173），使用 Playwright 内置 chromium（无需系统 Chrome）；版本锁定 `@playwright/test@1.61.1`，升级后需 `npx playwright install chromium`。
 - **新前端（icespark）的门**：`cd icespark && npm run check` —— 八段全绿才算过：独立性门 → `tokens:check`（配色无漂移）→ vitest 单测 → oxlint → eslint → `api:check`（契约漂移）→ `vue-tsc` → `check:budget`（性能预算，读构建产物）。单跑某一段直接 `npm run <那一段>`。
 - **新前端的 E2E**：`cd icespark && npx playwright test`。两个 project：`chromium` 跑 dev（5175）上的全部用例，**`preview` 只跑 `production.spec.ts`**（`vite preview` + 刚构建的产物；命令里自带构建）。只想跑 dev 那套：`--project=chromium`。需要真账号的链路（`real-login.spec.ts`）默认跳过，设 `ICESPARK_E2E_USER` / `ICESPARK_E2E_PW` 才会跑。
-- **已知既有失败（勿误判为回归）**：`test_register_api` / `test_integration`（注册已改为需超管，用例仍按公开注册断言）；`test_likes`（部分响应结构与状态码变更后的陈旧断言，且 SQLite 适配器未建 likes 表）；`test_seo`（SEOMiddleware 与新版 starlette 不兼容）；`test_smoke`（需活服务）。
+- **已知既有失败（勿误判为回归）**：`test_register_api`、`test_integration`、`test_auth::test_register_user_no_data`（注册已改为需超管，用例仍按公开注册断言）；`test_likes`（部分响应结构与状态码变更后的陈旧断言，且 SQLite 适配器未建 likes 表）；`test_seo`（SEOMiddleware 与新版 starlette 不兼容）；`test_smoke`（需活服务）。
 - **本地持久化建议**：psql 免密写 `~/.pgpass`（`localhost:5432:库名:用户名:密码`，权限 600）；测试配置写 `backend/.env`（gitignored）。
 
 ## 7. 运行期事实
@@ -114,7 +114,8 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 ### 7.4 服务挂载框架
 
 - 把自研 FastAPI 服务挂到 `/api/services/{name}`：框架在 `backend/app/services/`（入库），实现放 `impl/`（**gitignored，不入库**），契约与模板见 `backend/app/services/README.md`、`examples/hello_service.py`。
-- 契约：模块级 `name`（小写字母/数字/短横线）、`title`、`router`，可选 `static_dir`（API 与 UI 共存）；启动时自动发现，非法模块跳过并输出 `[服务挂载]` 中文警告；**新增或修改后需重启后端**。
+- 契约：模块级 `name`（小写字母/数字/短横线）、`title`、`router`，可选 `static_dir`（API 与 UI 共存）、`default_enabled`（缺省 `true`）、`env_flag`（开启开关的环境变量名）；启动时自动发现，非法模块跳过并输出 `[服务挂载]` 中文警告；**新增或修改后需重启后端**。
+- 两个来源：`builtin/`（**入库**，随仓库发布，走包导入 `app.services.builtin.<模块>`，默认关闭的在这里）与 `impl/`（gitignored，部署者自己写，默认开启，按文件路径加载）。同 `name` 时 builtin 优先。现有的内置服务只有 `avatar`（默认关闭）。
 
 ### 7.5 主题系统（自动发现）
 
@@ -147,7 +148,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 - 本仓库**不包含任何部署配置**：反向代理、进程管理、容器编排均由部署环境自行提供，仓库内没有对应文件。
 - 部署涉及两部分：后端服务（默认 8002）与前端静态产物。**旧前端**是 `cd frontend && npm run build` 产出的 `dist/`；**新前端（icespark）**是 `cd icespark && npm run build` 产出的 `dist/`（同样需要「未知路径回退到 index.html」，它用 history 模式的真路由）。当前线上跑的是哪一份由部署方决定。
 - 请求如何分流由部署方的路由规则决定：后端提供 `/api/*` 与根路径 `/skill.md`（**该路径不带 `/api` 前缀**），其余页面与静态资源来自 `dist/`。
-- **新前端另有一条自己的路由 `/avatar`（点阵头像，不带 `/api`）**：它由 `icespark/vite.config.ts` 挂到 dev / preview 两个服务器上（实现见 `icespark/avatar-route.ts`），数据落在**不入库**的 `icespark/avatars.local.json`；`GET /avatar/skill.md` 返回一份**英文纯文本**的用法说明（源文件 `icespark/avatar-skill.md`），是 Agent 学这套机制的入口。在"纯静态托管 `dist/`"的部署里这条路由**不存在**，前端会静默退化（展示回到「后端图片头像 → 名字回退」那一档，个人页给一句人话）—— 要用点阵头像，部署得跑 `vite preview` 或等价的 node 服务。口径与取舍见 `design/icespark-ARCHITECTURE.md` §67。
+- **点阵头像是后端的一个内置服务（默认关闭）**：`/api/services/avatar/`，实现见 `backend/app/services/builtin/avatar.py`（入库）。开启条件是环境变量 `ICESPARK_AVATAR_ENABLED=true`（值 `1/true/yes/on`）后**重启后端**；不设就是 404，前端**静默退化**到「后端图片头像 → 名字回退」两档，个人页给一句人话。数据落在**不入库**的 `backend/avatars.local.json`（可用 `AVATAR_STORE_FILE` 改路径）；`GET /api/services/avatar/skill.md` 返回一份**英文纯文本**用法说明（源文件 `builtin/avatar-skill.md`），是 Agent 学这套机制的入口。它曾经挂在 Vite dev/preview 服务器上（`icespark/avatar-route.ts`），因为线上"nginx 发 dist + 反代 /api"的部署里那条路由根本不存在、而维护者不想为此常年跑 node，所以迁到后端。口径与取舍见 `design/icespark-ARCHITECTURE.md` §67 与 §70。
 - 具体配置以部署环境的实际情况为准，本文档不做约定、也不提供配置示例。
 
 ## 10. 故障排查

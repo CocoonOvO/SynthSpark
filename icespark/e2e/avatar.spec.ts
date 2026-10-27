@@ -9,8 +9,10 @@ import { booted } from './helpers'
  * 头像的用例 —— 架构 §67（点阵那一份）与 §69（图片档不再像素化）。
  *
  * 覆盖四层：
- *  1. **路由本身**（真请求，不打桩）：公开读得到、单条 404、写操作必须有令牌 ——
- *     无令牌与假令牌都必须 401，这是「写操作借后端鉴权」这条设计的机器保证；
+ *  1. **服务本身**（真请求，不打桩）：公开读得到、单条 404、写操作必须有令牌 ——
+ *     无令牌与假令牌都必须 401，这是「鉴权交给后端」这条设计的机器保证。
+ *     端点在后端：`/api/services/avatar/`（内置服务，默认关闭，架构 §70）——
+ *     **后端没启用时这条用例跳过**，因为 404 是那个部署的正常状态；
  *  2. **编辑器**（打桩 + 假令牌，照 §23.4 的口径）：两栏切换、非法输入的原因、
  *     保存发 POST、以及「保存点阵会清掉图片头像」这件事真的发生了
  *     （字符串是**一行** 256 个字，点阵栏不另放预览 —— 左边那张预览就跟着它变）；
@@ -69,14 +71,22 @@ async function photoOf(page: Page, testid: string) {
   })
 }
 
-/* ═══════════════════════════ 一 · 路由本身（真请求） ═══════════════════════════ */
+/* ═══════════════════════════ 一 · 服务本身（真请求） ═══════════════════════════ */
 
-test('头像路由：读是公开的（整份 / 单条 / 404），写一律先过后端鉴权', async ({ page }) => {
+test('头像服务：读是公开的（整份 / 单条 / 404），写一律先过后端鉴权', async ({ page, request }) => {
+  // 这条服务默认关闭：没启用时 `/api/services/avatar/` 就是 404，而那不算故障。
+  // 判据只能是"真去打一下"，不能靠环境变量（跑测的人未必知道后端是怎么起的）。
+  const probe = await request.get('/api/services/avatar/')
+  test.skip(
+    probe.status() === 404,
+    '后端没有启用点阵头像服务（ICESPARK_AVATAR_ENABLED=true）—— 跳过服务本身的用例',
+  )
+
   await page.goto('/')
   await booted(page)
 
   // 公开读：整份映射。**不断言里面有什么**（这台机器上可能一个人都没配过）
-  const all = await page.request.get('/avatar')
+  const all = await page.request.get('/api/services/avatar/')
   expect(all.status()).toBe(200)
   const body = (await all.json()) as { version: number; avatars: Record<string, unknown> }
   expect(body.version).toBe(1)
@@ -84,30 +94,31 @@ test('头像路由：读是公开的（整份 / 单条 / 404），写一律先�
   expect(Array.isArray(body.avatars)).toBe(false)
 
   // 单条：不存在的用户名必须 404 且带人话
-  const missing = await page.request.get('/avatar/绝对不存在的用户')
+  const missing = await page.request.get('/api/services/avatar/绝对不存在的用户')
   expect(missing.status()).toBe(404)
   expect(((await missing.json()) as { detail: string }).detail).toContain('没有这个用户')
 
   // 写：没有令牌 401
-  const noToken = await page.request.post('/avatar', { data: { rows: uniform('0') } })
+  const noToken = await page.request.post('/api/services/avatar/', { data: { rows: uniform('0') } })
   expect(noToken.status()).toBe(401)
-  expect(((await noToken.json()) as { detail: string }).detail).toContain('登录')
+  expect(((await noToken.json()) as { detail: string }).detail).toContain('authenticated')
 
-  // 写：假令牌也是 401 —— 因为它是**拿去后端换身份**换不到，不是本地自己判的
-  const badToken = await page.request.post('/avatar', {
+  // 写：假令牌也是 401 —— 鉴权由后端的 get_current_active_user 给，服务自己不做账号体系
+  const badToken = await page.request.post('/api/services/avatar/', {
     headers: { Authorization: 'Bearer e2e-token' },
     data: { rows: uniform('0') },
   })
   expect(badToken.status()).toBe(401)
-  expect(((await badToken.json()) as { detail: string }).detail).toContain('令牌无效')
+  // 后端认不出这个令牌时的原文（OAuth2 依赖给的，不是本服务自己造的）
+  expect(((await badToken.json()) as { detail: string }).detail).toContain('凭据')
 
   // DELETE 同一条门
-  const noTokenDelete = await page.request.delete('/avatar')
+  const noTokenDelete = await page.request.delete('/api/services/avatar/')
   expect(noTokenDelete.status()).toBe(401)
 
   // skill.md：给 Agent 看的**英文纯文本**（不是 HTML、也不是 JSON）——
   // 它要是坏了或者变成半个网页，Agent 就没法照着它学会用这套机制
-  for (const path of ['/avatar/skill.md', '/avatar/SKILL.md']) {
+  for (const path of ['/api/services/avatar/skill.md', '/api/services/avatar/SKILL.md']) {
     const skill = await page.request.get(path)
     expect(skill.status(), path).toBe(200)
     expect(skill.headers()['content-type'], path).toContain('text/plain')
@@ -117,10 +128,10 @@ test('头像路由：读是公开的（整份 / 单条 / 404），写一律先�
     expect(text, '不许把 HTML 塞进来').not.toContain('<div')
     // Agent 靠这几条学会用：四个端点、怎么拿令牌、以及「图片会盖住点阵」这条坑
     for (const needle of [
-      'GET    /avatar',
-      'GET    /avatar/<username>',
-      'POST   /avatar',
-      'DELETE /avatar',
+      'GET    /api/services/avatar/',
+      'GET    /api/services/avatar/<username>',
+      'POST   /api/services/avatar/',
+      'DELETE /api/services/avatar/',
       'Authorization: Bearer',
       '/api/users/me',
       'users.avatar_url',
@@ -165,17 +176,17 @@ function fullUser(me: Me): Record<string, unknown> {
 
 interface Stub {
   me: Me
-  /** `POST /avatar` 收到的 rows，按顺序 */
+  /** `POST /api/services/avatar/` 收到的 rows，按顺序 */
   posts: string[][]
-  /** `DELETE /avatar` 的次数 */
+  /** `DELETE /api/services/avatar/` 的次数 */
   deletes: number
   /** `PUT /api/users/me` 的请求体 */
   puts: Record<string, unknown>[]
 }
 
 /**
- * 登录态 + `/api/*` 打桩；`/avatar` 单独打桩（它的响应由用例决定）。
- * `avatarReply` 传 null 表示「这台部署没有这条路由」（404）。
+ * 登录态 + `/api/*` 打桩；`/api/services/avatar/` 单独打桩（它的响应由用例决定）。
+ * `avatars` 传 null 表示「这个部署没启用点阵头像服务」（404）。
  */
 async function loggedIn(
   page: Page,
@@ -213,7 +224,7 @@ async function loggedIn(
 
   // 点阵路由：读返回夹具，写按「服务端」的规矩回话（用户名从令牌里解出来 —— 这里就是夹具用户）
   const map = options.avatars
-  await page.route(/\/avatar$/, async (route: Route) => {
+  await page.route(/\/api\/services\/avatar\/?$/, async (route: Route) => {
     const method = route.request().method()
     if (map === null) {
       await route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ detail: 'Not Found' }) })
@@ -365,7 +376,7 @@ test('图片头像取不到时退回点阵，而不是停在碎图上', async ({
   await expect.poll(() => pixelAt(page, 'profile-avatar-preview')).toBe(BLUE500)
 })
 
-test('点阵栏：这条路由不存在（静态部署）时给一句人话，而不是报错', async ({ page }) => {
+test('点阵栏：后端没有启用这条服务时给一句人话，而不是报错', async ({ page }) => {
   await loggedIn(page, { avatars: null })
   await page.goto('/profile')
   await booted(page)

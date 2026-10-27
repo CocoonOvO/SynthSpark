@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright'
 import { expect, test, type Page } from '@playwright/test'
-import { press } from './helpers'
+import { press, isOptionalServiceNoise } from './helpers'
 
 import { scanViolations } from './a11y-known'
 
@@ -28,7 +28,10 @@ test('产物：自检播完落主页，外壳三段与底栏小字都在', async
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(String(error)))
   page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text())
+    if (message.type() !== 'error') return
+    // 可选服务（点阵头像）默认关闭时的那条探针 404 不算页面报错（架构 §70）
+    if (isOptionalServiceNoise(message.location().url)) return
+    errors.push(message.text())
   })
 
   await page.goto('/')

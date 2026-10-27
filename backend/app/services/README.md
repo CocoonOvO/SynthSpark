@@ -11,6 +11,9 @@ backend/app/services/
 ├── examples/              # 契约模板（入库，供参考）
 │   └── hello_service.py
 ├── README.md              # 本文件（规范）
+├── builtin/               # 【入库】随仓库发布的**内置服务**（默认关闭）
+│   ├── avatar.py          #   点阵头像（ICESPARK_AVATAR_ENABLED 开启）
+│   └── avatar-skill.md
 └── impl/                  # 【gitignored】你的服务实现放这里，不入库
     ├── my_tool.py
     └── my_game/
@@ -18,7 +21,13 @@ backend/app/services/
             └── index.html
 ```
 
-- **框架进 git，实现不入 git**：`impl/` 目录已被 `.gitignore` 忽略，clone 仓库的人按本规范自行编写自己的服务。
+- **两个来源，同一套契约**：
+  - `builtin/`：仓库自带的内置服务（入库），**默认关闭**，由模块声明 `default_enabled = False`
+    与 `env_flag`（开启开关的环境变量名）。它们走**包导入**（`app.services.builtin.<模块>`），
+    所以模块里可以 `from ...routers.auth import get_current_active_user` 这样引用后端已有能力。
+  - `impl/`：部署者自己写的服务（gitignored），默认开启，按文件路径加载独立模块
+    （`__package__` 为空，**不能写相对导入**）。
+  - 同 `name` 时 builtin 先占位，impl 会被判重复并跳过。
 - 新增/修改服务后**重启后端**生效（启动时自动发现）。
 
 ## 服务契约（模块级变量）
@@ -30,7 +39,21 @@ backend/app/services/
 | `name` | ✅ | 唯一ID，仅允许小写字母/数字/短横线（如 `my-game`），决定挂载 URL `/api/services/{name}/` |
 | `title` | ✅ | 显示名称（字符串） |
 | `router` | ✅ | `fastapi.APIRouter` 实例，你的业务接口 |
-| `static_dir` | ⚠️ | 可选，UI 静态目录名；解析顺序：模块同名子目录（`impl/{模块名}/{static_dir}`）→ 模块所在目录（`impl/{static_dir}`） |
+| `static_dir` | ⚠️ | 可选，UI 静态目录名；解析顺序：模块同名子目录（`{来源目录}/{模块名}/{static_dir}`）→ 模块所在目录（`{来源目录}/{static_dir}`） |
+| `default_enabled` | ⚠️ | 可选，缺省 `true`；`false` 表示**默认关闭**（内置服务用） |
+| `env_flag` | ⚠️ | 可选，开启开关的环境变量名；`default_enabled=False` 时只有它置 `1/true/yes/on` 才挂载 |
+
+### 默认关闭怎么写
+
+```python
+name = "avatar"
+title = "点阵头像"
+default_enabled = False          # 不写 = True（impl/ 里的服务不用管这个字段）
+env_flag = "ICESPARK_AVATAR_ENABLED"
+```
+
+关闭是**正常状态**，不是错误：registry 会打一行 info 并完全不注册路由（请求得到 404）。
+前端必须把"这条服务不在"当成一个可退化的情形处理。
 
 示例见 `examples/hello_service.py`（复制到 `impl/` 改写成自己的即可）。
 

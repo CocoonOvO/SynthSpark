@@ -259,8 +259,9 @@ function removeAvatar(): void {
  *     并且**明说**做了（否则用户会以为自己的图片还在）；
  *   · 反过来清掉点阵不会碰图片：图片还在的话，展示自然回到图片。
  *
- * 存储不在后端：这份点阵由 icespark 自己的 `/avatar` 路由管（本地文件、不入库），
- * 而且那条路由在静态部署里可能根本不存在 —— 那时 `gridAvailable` 为假，这一栏给一句人话。
+ * 存储是一份后端本地文件（不入库）：这份点阵由后端的**内置服务**管，
+ * `/api/services/avatar/`，**默认关闭**（`ICESPARK_AVATAR_ENABLED`）。没启用的部署
+ * 请求会 404 —— 那时 `gridAvailable` 为假，这一栏给一句人话，其余功能不受影响。
  */
 type AvatarMode = 'photo' | 'pixels'
 
@@ -338,7 +339,7 @@ function onGridInput(): void {
   gridNotice.value = ''
 }
 
-/** 保存点阵：借后端令牌鉴权由 `stores/avatars` 那条链路负责 */
+/** 保存点阵：令牌由 `stores/avatars` 那条链路带上，鉴权在后端 */
 async function saveGrid(): Promise<void> {
   if (gridBusy.value) return
   const parsed = parseGridInput(gridText.value)
@@ -807,8 +808,9 @@ onUnmounted(off)
             <!-- 点阵这一栏：预览 + 字符串 + 保存 / 清除 -->
             <template v-else>
               <p v-if="!gridAvailable" class="hint" data-testid="avatar-grid-unavailable">
-                这台部署没有点阵头像服务（{{ avatars.error || '取不到 /avatar' }}）。
-                它由 icespark 自己的服务器提供；只用静态托管 dist 的部署里不存在这一条路由。
+                这个部署没有启用点阵头像服务（{{ avatars.error || '取不到 /api/services/avatar/' }}）。
+                它是后端的一个内置服务，默认关闭；要启用就在部署环境设
+                ICESPARK_AVATAR_ENABLED=true 后重启后端。
               </p>
               <template v-else>
                 <!-- 字符串一行装完（256 个字）：左边那张预览就在跟着它变，所以这里不再放第二个预览 -->
