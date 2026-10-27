@@ -1,8 +1,8 @@
-// 构建工具自身（vite.config.ts / eslint.config.ts / avatar-route.ts）的 tsconfig：
+// 构建工具自身（vite.config.ts / eslint.config.ts / vitest.config.ts / playwright.config.ts）的 tsconfig：
 // 跑在 Node 里，不要 DOM 类型
 {
   "extends": "@tsconfig/node24/tsconfig.json",
-  "include": ["vite.config.*", "eslint.config.*", "vitest.config.*", "avatar-route.*"],
+  "include": ["vite.config.*", "eslint.config.*", "vitest.config.*", "playwright.config.*"],
   "compilerOptions": {
     "module": "preserve",
     "moduleResolution": "bundler",
