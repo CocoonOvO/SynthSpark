@@ -6,27 +6,32 @@ import { scanViolations } from './a11y-known'
 import { booted } from './helpers'
 
 /**
- * 点阵头像（icespark 自己那份）的用例 —— 架构 §67。
+ * 头像的用例 —— 架构 §67（点阵那一份）与 §69（图片档不再像素化）。
  *
- * 覆盖三层：
+ * 覆盖四层：
  *  1. **路由本身**（真请求，不打桩）：公开读得到、单条 404、写操作必须有令牌 ——
  *     无令牌与假令牌都必须 401，这是「写操作借后端鉴权」这条设计的机器保证；
  *  2. **编辑器**（打桩 + 假令牌，照 §23.4 的口径）：两栏切换、非法输入的原因、
  *     保存发 POST、以及「保存点阵会清掉图片头像」这件事真的发生了
  *     （字符串是**一行** 256 个字，点阵栏不另放预览 —— 左边那张预览就跟着它变）；
- *  3. **展示优先级**（图片 → 点阵 → 名字）：同时有两张时图片赢，把图片清掉就看到点阵。
+ *  3. **展示优先级**（图片 → 点阵 → 名字）：同时有两张时图片赢，把图片清掉就看到点阵，
+ *     图片**加载失败**时退到点阵（而不是一路掉到名字哈希，更不是停在碎图上）；
+ *  4. **图片档不被像素化**（§69，2026-10-26 修的那条）：自定义头像出的是真 `<img>` ——
+ *     原分辨率、原配色、`image-rendering` 不是 `pixelated`，头像槽里**没有画布**。
  *
- * 画布读像素是同一套 `PixelAvatar` 的输出：`0` = paper(#FFFFFF)、`5` = blue500(#3D9BD0)，
- * 所以「全 5 的点阵」画出来是纯 #3D9BD0，「纯白图片」量化后是纯 #FFFFFF —— 两者一眼可分。
+ * 画布读像素是同一套 `PixelAvatar` 的输出：`0` = paper(#FFFFFF)、`5` = blue500(#3D9BD0)、
+ * `7` = ink(#123A52)。图片档不比像素（它是原图，比的是「是不是 IMG、尺寸对不对、有没有被降采样」）。
  */
 
 const BLUE500 = '61,155,208' // 调色板下标 5
 const INK = '18,58,82' // 调色板下标 7
-const WHITE = '255,255,255'
 
-/** 一张 1×1 纯白 PNG（data URL）：走「图片头像」那条路，量化后画布就是纯白 */
+/** 一张 1×1 纯白 PNG（data URL）：图片档原样显示，用来证明这一档**不经过画布** */
 const WHITE_PNG =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'
+
+/** 一个解不出来的「图片」：浏览器的加载一定失败，不需要后端配合就能走到错误分支 */
+const BROKEN_PNG = 'data:image/png;base64,AAAA'
 
 /** 造一张清一色某下标、能过校验的 16×16 */
 const uniform = (ch: string): string[] => Array.from({ length: 16 }, () => ch.repeat(16))
@@ -42,6 +47,26 @@ async function pixelAt(page: Page, testid: string, x = 0, y = 0): Promise<string
     },
     [x, y],
   )
+}
+
+/**
+ * 图片档的现场 —— 它必须是**真 `<img>`**：原图地址、原分辨率、没被硬边缘放大。
+ * 这三项就是「自定义头像显示正常」的机器判据（§69）；配色不用另测：
+ * 只要这一档里没有画布，就没有任何地方能把颜色量化掉。
+ */
+async function photoOf(page: Page, testid: string) {
+  return page.locator(`[data-testid="${testid}"]`).evaluate((el) => {
+    const img = el as HTMLImageElement
+    const cs = getComputedStyle(img)
+    return {
+      tag: img.tagName,
+      mode: img.dataset.avatarMode ?? '',
+      src: img.getAttribute('src') ?? '',
+      natural: [img.naturalWidth, img.naturalHeight] as [number, number],
+      rendering: cs.imageRendering,
+      fit: cs.objectFit,
+    }
+  })
 }
 
 /* ═══════════════════════════ 一 · 路由本身（真请求） ═══════════════════════════ */
@@ -234,7 +259,7 @@ test('两栏切换：没有图片头像但有配过点阵时，默认就落在�
   await expect(page.locator('[data-testid="avatar-mode-pixels"]')).toHaveAttribute('aria-pressed', 'true')
   // 字符串是**一行** 256 个字（页面上的写法），不是十六行
   await expect(page.locator('[data-testid="avatar-grid-text"]')).toHaveValue('5'.repeat(256))
-  await expect.poll(() => pixelAt(page, 'profile-avatar-canvas')).toBe(BLUE500)
+  await expect.poll(() => pixelAt(page, 'profile-avatar-preview')).toBe(BLUE500)
 
   // 切回图片栏：文件框在，点阵编辑框不在
   await page.click('[data-testid="avatar-mode-photo"]')
@@ -253,9 +278,12 @@ test('点阵栏：非法输入给得出原因、保存发 POST、并把会盖住
   await booted(page)
   await expect(page.locator('[data-testid="profile-form"]')).toBeVisible()
 
-  // 有图片头像时默认看图片那一栏，而且预览就是那张图（量化成纯白）
+  // 有图片头像时默认看图片那一栏，而且预览就是那张图本身（真 <img>，不是量化成纯白的画布）
   await expect(page.locator('[data-testid="avatar-mode-photo"]')).toHaveAttribute('aria-pressed', 'true')
-  await expect.poll(() => pixelAt(page, 'profile-avatar-canvas')).toBe(WHITE)
+  const photo = await photoOf(page, 'profile-avatar-preview')
+  expect(photo.tag, '有图片头像时预览必须是 <img>').toBe('IMG')
+  expect(photo.src).toBe(WHITE_PNG)
+  expect(photo.natural).toEqual([1, 1])
 
   await page.click('[data-testid="avatar-mode-pixels"]')
   await expect(page.locator('[data-testid="avatar-grid-shadow-hint"]')).toBeVisible()
@@ -274,13 +302,67 @@ test('点阵栏：非法输入给得出原因、保存发 POST、并把会盖住
 
   expect(stub.posts).toEqual([uniform('7')])
   expect(stub.puts, '为了让它显示出来，必须把图片头像清掉').toEqual([{ avatar_url: '' }])
-  // 图片被清掉、点阵生效：预览从「纯白的图」变成「全 7 的点阵」（ink）
-  await expect.poll(() => pixelAt(page, 'profile-avatar-canvas')).toBe(INK)
+  // 图片被清掉、点阵生效：预览从「那张图」换回画布，铺的是全 7 的点阵（ink）
+  await expect(page.locator('[data-testid="profile-avatar-preview"]')).toHaveAttribute(
+    'data-avatar-mode',
+    'pixels',
+  )
+  await expect.poll(() => pixelAt(page, 'profile-avatar-preview')).toBe(INK)
 
   // 清除点阵 → DELETE 一次
   await page.click('[data-testid="avatar-grid-clear"]')
   await expect(page.locator('[data-testid="avatar-grid-ok"]')).toContainText('已清掉')
   expect(stub.deletes).toBe(1)
+})
+
+test('自定义图片头像：原图直出（真分辨率 / 真配色），不经过点阵画布', async ({ page }) => {
+  // 造一张 24×24 的三色 PNG：它要是被过一遍画布，就只剩 16×16 和调色板里的 8 个色
+  await page.goto('/')
+  const png = await page.evaluate(() => {
+    const c = document.createElement('canvas')
+    c.width = 24
+    c.height = 24
+    const g = c.getContext('2d')!
+    g.fillStyle = '#E4002B'
+    g.fillRect(0, 0, 24, 12)
+    g.fillStyle = '#00A651'
+    g.fillRect(0, 12, 12, 12)
+    g.fillStyle = '#0057B8'
+    g.fillRect(12, 12, 12, 12)
+    return c.toDataURL('image/png')
+  })
+
+  await loggedIn(page, { me: { ...ME, avatar_url: png }, avatars: {} })
+  await page.goto('/profile')
+  await booted(page)
+  await expect(page.locator('[data-testid="profile-form"]')).toBeVisible()
+
+  const photo = await photoOf(page, 'profile-avatar-preview')
+  expect(photo.tag, '自定义头像必须是真 <img>，不是量化过的画布').toBe('IMG')
+  expect(photo.mode).toBe('photo')
+  expect(photo.src, '显示的就该是上传的那张图').toBe(png)
+  expect(photo.natural, '分辨率必须还是原图的 24×24，不能被降到 16').toEqual([24, 24])
+  expect(photo.rendering, '照片不许被硬边缘放大（那是点阵的规矩）').not.toBe('pixelated')
+  expect(photo.fit, '等比裁进方形槽位，不拉伸').toBe('cover')
+  // 「这一档里没有画布」就是「配色没被量化」的机器保证：调色板只活在 canvas 那条路上
+  await expect(page.locator('[data-testid="profile-avatar-field"] canvas')).toHaveCount(0)
+})
+
+test('图片头像取不到时退回点阵，而不是停在碎图上', async ({ page }) => {
+  await loggedIn(page, {
+    me: { ...ME, avatar_url: BROKEN_PNG },
+    avatars: { e2e_user: uniform('5') },
+  })
+  await page.goto('/profile')
+  await booted(page)
+  await expect(page.locator('[data-testid="profile-form"]')).toBeVisible()
+
+  // 图坏了就换回画布，而且是**点阵**那一档（全 5 = blue500），没有一路掉到名字哈希
+  await expect(page.locator('[data-testid="profile-avatar-preview"]')).toHaveAttribute(
+    'data-avatar-mode',
+    'pixels',
+  )
+  await expect.poll(() => pixelAt(page, 'profile-avatar-preview')).toBe(BLUE500)
 })
 
 test('点阵栏：这条路由不存在（静态部署）时给一句人话，而不是报错', async ({ page }) => {

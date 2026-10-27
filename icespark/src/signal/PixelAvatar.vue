@@ -1,19 +1,28 @@
 <script setup lang="ts">
 /**
- * PixelAvatar：把任意头像经 canvas 降采样 + 色彩量化，统一成「机器居民」
- * 这是全站统一视觉的关键一环：无论原图多现代，进站后都是同一台机器的像素公民
+ * PixelAvatar：全站唯一的头像渲染点。
  *
- * 三档取值，**优先级就是参数顺序**（架构 §67）：
- *   1. `src` —— 后端记住的图片头像（`users.avatar_url`），先降采样再量化；
- *   2. `rows` —— icespark 自己那份点阵头像（十六行 × 十六个调色板下标），直接铺格子；
+ * 三档取值，**优先级就是参数顺序**（架构 §67.4 / §69）：
+ *   1. `src` —— 后端记住的图片头像（`users.avatar_url`）：**原图直出**，出的是 `<img>`；
+ *   2. `rows` —— icespark 自己那份点阵头像（十六行 × 十六个调色板下标），画布铺格子；
  *   3. 都没有 —— 名字哈希出来的那张脸（`drawFallback`）。
  * 前两档同时传进来时**图片优先**，这条规则只写在这里一处，调用方不必各自判断。
  *
+ * ── 2026-10-26 口径修正（架构 §69）──────────────────────────────────────────
+ * 早先的实现把**任何**头像都过一遍 canvas：「缩到 16×16 + 逐像素量化到 8 色调色板」。
+ * 于是用户自己上传的照片也被改掉了分辨率与配色 —— 那不是「自定义头像」，是「被站点改造成
+ * 点阵的另一张图」。用户要的是上传什么就显示什么，所以图片档现在**不碰画布**：
+ *   · 原分辨率、原配色（浏览器怎么渲染 JPEG/PNG 就怎么显示），GIF 的帧也还在；
+ *   · 只有点阵与名字哈希两档走 canvas —— 它们本来就是量化之后的产物；
+ *   · 图片加载失败（404 / 坏文件）→ `photoBroken` 置真，退回下一档（点阵 → 名字哈希），
+ *     绝不停在一张碎图上。
+ * 因此：`size` 只对 canvas 那两档有意义（画布的内部逻辑分辨率），`display` 是三档共用的边长。
+ *
  * 与样机的唯一差异：生产版 tsconfig 开了 `noUncheckedIndexedAccess`，
- * `palette[i]` 与像素数组下标会被推断成 `T | undefined`，因此下面补了 9 个 `!`。
- * 这些断言**纯属类型层**（下标由调色板非空契约与循环边界保证），运行时与样机逐行一致。
+ * `palette[i]` 与像素数组下标会被推断成 `T | undefined`，因此下面补了几个 `!`。
+ * 这些断言**纯属类型层**（下标由调色板非空契约与循环边界保证）。
  */
-import { ref, watch, onMounted } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import { GRID_COLS, GRID_ROWS, rowToIndexes, type AvatarRows } from './pixel-grid'
 
@@ -23,9 +32,9 @@ const props = withDefaults(
     /** icespark 自己的点阵头像（十六行 × 十六个字符） */
     rows?: AvatarRows | null
     name: string
-    /** 输出像素尺寸（正方形） */
+    /** 画布内部分辨率（只对点阵 / 名字哈希两档有意义） */
     size?: number
-    /** 显示尺寸 */
+    /** 显示尺寸（正方形） */
     display?: number
     palette: string[]
   }>(),
@@ -33,6 +42,15 @@ const props = withDefaults(
 )
 
 const canvasRef = ref<HTMLCanvasElement | null>(null)
+/** 图片档加载失败：退回点阵 / 名字哈希，绝不停在碎图上 */
+const photoBroken = ref(false)
+
+/** 现在真正要显示的那张图；空串 = 这一档不生效（交给画布） */
+const photoSrc = computed(() => (props.src && !photoBroken.value ? props.src : ''))
+const showPhoto = computed(() => photoSrc.value !== '')
+
+/** 三档共用的方形槽位（图片走 object-fit: cover 等比裁进这个方块） */
+const boxStyle = computed(() => ({ width: `${props.display}px`, height: `${props.display}px` }))
 
 /** 无头像时：用名字哈希生成一台机器的「身份图案」 */
 function hashHue(name: string): number {
@@ -85,94 +103,90 @@ function drawFallback(ctx: CanvasRenderingContext2D, s: number) {
   ctx.fillRect(s - 5, Math.floor(s / 2) - 1, 2, 2)
 }
 
-/** 把 rgb 量化到最近的调色板颜色（像素风的色彩纪律） */
-function quantize(r: number, g: number, b: number): string {
-  let best = props.palette[0]!
-  let bestD = Infinity
-  for (const hex of props.palette) {
-    const cr = parseInt(hex.slice(1, 3), 16)
-    const cg = parseInt(hex.slice(3, 5), 16)
-    const cb = parseInt(hex.slice(5, 7), 16)
-    const d = (r - cr) ** 2 + (g - cg) ** 2 + (b - cb) ** 2
-    if (d < bestD) {
-      bestD = d
-      best = hex
-    }
-  }
-  return best
-}
-
-/** 三档优先级只在这一个函数里判：图片 → 点阵 → 名字回退 */
+/**
+ * 画布两档：图片档下画布根本不在 DOM 里（`v-else`），所以这里拿不到就直接跳过。
+ * 图片加载失败 / 图片被清掉之后画布才重新挂上，那时由下面 flush: 'post' 的 watch 补画。
+ */
 function render() {
   const canvas = canvasRef.value
   if (!canvas) return
-  const s = props.size
+  const s = Math.max(1, Math.floor(props.size))
   canvas.width = s
   canvas.height = s
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   ctx.imageSmoothingEnabled = false
 
-  if (!props.src) {
-    if (props.rows?.length) drawGrid(ctx, s)
-    else drawFallback(ctx, s)
-    return
-  }
-
-  const img = new Image()
-  img.crossOrigin = 'anonymous'
-  img.onload = () => {
-    // 先缩到 s×s（关掉平滑 = 硬采样）
-    ctx.clearRect(0, 0, s, s)
-    ctx.drawImage(img, 0, 0, s, s)
-    try {
-      const data = ctx.getImageData(0, 0, s, s)
-      const px = data.data
-      for (let i = 0; i < px.length; i += 4) {
-        if (px[i + 3]! < 128) {
-          px[i] = px[i + 1] = px[i + 2] = 255
-          px[i + 3] = 255
-          continue
-        }
-        const c = quantize(px[i]!, px[i + 1]!, px[i + 2]!)
-        px[i] = parseInt(c.slice(1, 3), 16)
-        px[i + 1] = parseInt(c.slice(3, 5), 16)
-        px[i + 2] = parseInt(c.slice(5, 7), 16)
-        px[i + 3] = 255
-      }
-      ctx.putImageData(data, 0, 0)
-    } catch {
-      // 跨域图片无法读像素时，保留降采样结果（依然是像素风）
-    }
-  }
-  // 图片挂了就退到下一档（点阵），而不是一路掉到名字哈希
-  img.onerror = () => {
-    if (props.rows?.length) drawGrid(ctx, s)
-    else drawFallback(ctx, s)
-  }
-  img.src = props.src
+  if (props.rows?.length) drawGrid(ctx, s)
+  else drawFallback(ctx, s)
 }
 
+/** 图片这一档换了地址就重新给一次机会（上一张坏掉不该连累下一张） */
+watch(
+  () => props.src,
+  () => {
+    photoBroken.value = false
+  },
+)
+
 onMounted(render)
-// rows 也要在监听的清单里：点阵头像换一块，画布得跟着重画
-watch(() => [props.src, props.rows, props.name, props.size], render)
+/**
+ * 画布是在 `v-else` 分支里挂上的，所以必须在 DOM 更新之后再画（`flush: 'post'`）：
+ * 默认的 pre 时机会拿到上一轮那个已经被卸载的 canvas（ref 是 null），于是「图片挂掉 → 退回点阵」
+ * 这条路上画布会一直是空白。
+ */
+watch(() => [showPhoto.value, props.rows, props.name, props.size], () => render(), {
+  flush: 'post',
+})
 </script>
 
 <template>
-  <canvas
-    ref="canvasRef"
-    class="pixel-avatar bevel"
-    :style="{ width: `${display}px`, height: `${display}px` }"
+  <!--
+    图片档：**原图直出**。这里刻意不做任何降采样 / 调色板量化 ——
+    用户上传的照片就该按它自己的分辨率和配色显示（架构 §69）。
+  -->
+  <img
+    v-if="showPhoto"
+    class="pixel-avatar pixel-avatar-photo bevel"
+    :src="photoSrc"
+    :style="boxStyle"
     :title="name"
+    alt=""
+    decoding="async"
+    data-avatar-mode="photo"
+    @error="photoBroken = true"
+  />
+
+  <!-- 点阵 / 名字哈希：像素画布 -->
+  <canvas
+    v-else
+    ref="canvasRef"
+    class="pixel-avatar pixel-avatar-grid bevel"
+    :style="boxStyle"
+    :title="name"
+    data-avatar-mode="pixels"
   />
 </template>
 
 <style scoped>
 .pixel-avatar {
   display: block;
-  /* 关键：像素画布放大时必须硬边缘 */
+  background: var(--paper);
+}
+
+/*
+ * 图片档：`cover` 让任意长宽比的照片等比裁进方形槽位（不拉伸、不变形），
+ * `image-rendering: auto` 显式写一遍 —— 别让将来有人把 `pixelated` 挪到公共类上，
+ * 那会把照片重新变成马赛克。
+ */
+.pixel-avatar-photo {
+  object-fit: cover;
+  image-rendering: auto;
+}
+
+/* 点阵 / 名字哈希：画布内部分辨率远小于显示尺寸，放大时必须硬边缘 */
+.pixel-avatar-grid {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
-  background: var(--paper);
 }
 </style>

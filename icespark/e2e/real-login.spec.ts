@@ -197,7 +197,7 @@ test('真实令牌：点阵头像能存、公开读得到、界面里看得见�
   await expect(page.locator('[data-testid="avatar-mode-pixels"]')).toHaveAttribute('aria-pressed', 'true')
   await expect
     .poll(() =>
-      page.locator('[data-testid="profile-avatar-canvas"]').evaluate((el) => {
+      page.locator('[data-testid="profile-avatar-preview"]').evaluate((el) => {
         const d = (el as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, 1, 1).data
         return [d[0], d[1], d[2]].join(',')
       }),

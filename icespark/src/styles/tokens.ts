@@ -150,7 +150,11 @@ export function paletteVars(palette: Palette): Record<string, string> {
   }
 }
 
-/** canvas 头像量化用的调色板序列（P5 的 PixelAvatar 用） */
+/**
+ * 点阵 / 名字哈希头像用的调色板序列（`PixelAvatar` 的画布两档，架构 §67.3）。
+ * 字符表 = 这个数组的下标顺序，`0..7` 一一对应，别的地方不另发明映射。
+ * 图片头像（`src`）**不用**它：那一档原图直出，配色不经过这里（§69）。
+ */
 export function avatarPalette(palette: Palette): string[] {
   return [
     palette.paper,

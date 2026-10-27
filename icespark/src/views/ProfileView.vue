@@ -722,6 +722,8 @@ onUnmounted(off)
       <!--
         头像：两栏 —— 图片（后端 `avatar_url`）/ 点阵（icespark 自己的 `/avatar`，架构 §67）。
         左边那张预览永远是**当前生效**的那张：图片 → 点阵 → 名字哈希，优先级只写在 PixelAvatar 里。
+        `testid` 叫 preview 而不是 canvas：图片档现在出的是真 `<img>`（原分辨率 / 原配色，§69），
+        只有点阵与名字哈希两档才是画布。
       -->
       <div class="field" data-testid="profile-avatar-field">
         <span class="field-cap">头像</span>
@@ -729,7 +731,7 @@ onUnmounted(off)
           <PixelAvatar
             class="avatar-pv"
             aria-hidden="true"
-            data-testid="profile-avatar-canvas"
+            data-testid="profile-avatar-preview"
             :src="avatarMode === 'pixels' ? null : form.avatar_url || null"
             :rows="avatarMode === 'pixels' ? gridPreview : myRows"
             :name="user?.username || 'account'"

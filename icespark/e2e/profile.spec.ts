@@ -325,7 +325,7 @@ test('/profile：可见 h1 只有一个、h1→h2 不跳级、装饰层不进无
   expect(await page.locator('h2').allInnerTexts()).toEqual(['基本资料', '修改密码'])
 
   // 装饰层：头像是给眼睛看的（相邻字段已经写清了信息），不许进无障碍树
-  await expect(page.locator('[data-testid="profile-avatar-canvas"]')).toHaveAttribute(
+  await expect(page.locator('[data-testid="profile-avatar-preview"]')).toHaveAttribute(
     'aria-hidden',
     'true',
   )

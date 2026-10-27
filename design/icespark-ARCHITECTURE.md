@@ -4690,3 +4690,61 @@ zone: back | list | panel | save | reload
    现在的口径是不加。
 2. 旧前端（`frontend/`）的页脚仍读 `copyright` / `slogan` / `links`：icespark 这边一旦迁移并保存，
    旧前端那三格会变空（共享同一份后台配置）。当前判断是旧前端已退役，若要保留得单独说。
+
+## 69. 图片头像不再像素化：`src` 档原图直出（2026-10-26，已实施）
+
+§67 落地时 `PixelAvatar` 对**任何**头像都走同一条路：先画到 16×16 画布，再逐像素
+量化到 `avatarPalette()` 的 8 个色。点阵与名字哈希两档本来就活在这个世界里，没问题；
+但**用户自己上传的图片头像也被一起改掉了**——那不是"自定义头像"，是"被站点改造成点阵的另一张图"。
+
+### 69.1 用户口径
+
+> 配实际效果与原始头像不同，而是很糊，看起来配色和像素都被修改成 avatar 相近了。
+
+这句话就是判据：上传什么，就该显示什么。
+
+### 69.2 三档现在的分工
+
+| 档 | 传什么 | 怎么渲染 | 用不用调色板 |
+| --- | --- | --- | --- |
+| 图片（`users.avatar_url`） | `src` | 真 `<img>`，原分辨率原配色，`object-fit: cover` 裁进方形槽位 | **不用** |
+| 点阵（icespark 自己那份） | `rows` | canvas 铺格子（它本来就是量化后的产物） | 用 |
+| 都没有 | `name` | canvas 画名字哈希脸（现行为） | 用 |
+
+- 优先级仍是 **图片 → 点阵 → 名字哈希**，且只写在 `PixelAvatar` 一处。
+- 图片加载失败（404 / 坏文件）→ `photoBroken` 置真，退回**点阵**（有的话）再退名字哈希，
+  绝不停在一张碎图上；`props.src` 变化时重置，上一张坏掉不连累下一张。
+- `size` 从此只对 canvas 两档有意义（画布内部逻辑分辨率），`display` 是三档共用的边长。
+
+### 69.3 实现的三个坑（都已处理）
+
+1. **画布在 `v-else` 分支里**：图片档时 canvas 不在 DOM。所以重画必须
+   `flush: 'post'` —— 默认 pre 时机会拿到上一轮已卸载的 canvas（ref 是 null），
+   「图片挂掉 → 退回点阵」这条路上画布会一直空白。
+2. **`bevel` 的 inset 阴影在 `<img>` 上会被内容盖住**：只留外圈 border 可见，
+   观感与画布档略有差异，属可接受（内容绘制在阴影之上，这是 CSS 绘制顺序）。
+3. **缩放的糊来自非整数倍**：这一档不量化了，但 `cover` 把任意尺寸裁进 24 / 28 / 72 px
+   仍会平滑缩放，这是浏览器行为，不是量化（`image-rendering: auto` 显式写一遍，
+   防将来有人把 `pixelated` 挪到公共类上）。
+
+### 69.4 门与验收
+
+- `e2e/avatar.spec.ts` 新增一条「自定义图片头像：原图直出」：造一张 24×24 三色 PNG，
+  断言出的是 `<img>`、`naturalWidth/Height` 仍是 24、`imageRendering` 不是 `pixelated`、
+  槽位里没有 canvas；另有一条「图片取不到时退回点阵而不是停在碎图上」。
+- 既有用例里读画布像素的断言改成按 `data-avatar-mode` 分流
+  （`profile-avatar-canvas` → `profile-avatar-preview`，图片档比的是 tag / natural / fit）。
+- 实测：上传 48×48 → 列表 24 / 详情 28 / 用户页 72 / 个人页 64 四个展示点
+  全部 `data-avatar-mode="photo"`，零失败请求。
+
+### 69.5 这笔改动曾长时间停在本地（教训）
+
+改动做完当天只在本地验证，**没有提交、没有推送**；第二天线上看的仍是旧构建，
+于是「头像很糊、配色变了」被当成新 bug 重查了一遍。远程抓产物才是判据：
+
+```
+GET /assets/PixelAvatar-*.js  → 有 getImageData / crossOrigin，无 data-avatar-mode
+GET /assets/PixelAvatar-*.css → 只有 image-rendering: pixelated
+```
+
+结论：**"修好了"的判据是产物上有没有那个标记，不是本地 dev 绿不绿。**
