@@ -85,6 +85,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 
 - **后端**：`cd backend && uv run pytest`。测试库连接串**不硬编码**，由 `TEST_DATABASE_URL` 提供（如 `postgresql+asyncpg://用户:密码@localhost:5432/synthspark_test`）；未设置则回退读 `backend/.env`，都没有时依赖 DB 的用例自动跳过。单文件：`uv run pytest tests/test_posts.py`。
 - **冒烟测试**：`tests/test_smoke.py` 需要 8002 活服务，超管账号由 `SMOKE_SUPERUSER_USERNAME` / `SMOKE_SUPERUSER_PASSWORD` 提供，未设置则跳过。
+- **计数口径**：`tests/test_group_tag_counts.py` 三条（标签实时篇数 / 删文章递减与「缓存列写 0 也拦得住删除」/ 分组同一口径）。它们**不复用** `auth_headers` —— 那个 fixture 靠 `POST /api/auth/register` 造号，而注册已改为需超管，它会直接 skip；这批用例自带 `user_headers`（直接写库建号）。
 - **前端（旧，`frontend/`）**：`cd frontend && npm run test:unit`（vitest）。
 - **E2E（旧）**：Playwright（`frontend/playwright.config.ts`，`testDir: ./e2e`）。用 `npx playwright test` 运行——README 里的 `npm run test:e2e` **在 package.json 中并不存在**；dev server 由配置自动拉起（5173），使用 Playwright 内置 chromium（无需系统 Chrome）；版本锁定 `@playwright/test@1.61.1`，升级后需 `npx playwright install chromium`。
 - **新前端（icespark）的门**：`cd icespark && npm run check` —— 八段全绿才算过：独立性门 → `tokens:check`（配色无漂移）→ vitest 单测 → oxlint → eslint → `api:check`（契约漂移）→ `vue-tsc` → `check:budget`（性能预算，读构建产物）。单跑某一段直接 `npm run <那一段>`。
@@ -124,7 +125,27 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 - Vite `import.meta.glob` 编译期扫描；非法主题跳过并输出 `[主题系统]` 警告；新增主题后 dev 需重启，`npm run build` 自动扫描。页面判断主题能力用 `themeHasBehavior(id, 'matrix-rain')`，**禁止硬编码主题 id**。
 - 默认主题由站点配置 `site.defaultTheme` 决定（仅首次访问用户生效）。已知坑：`MarkdownRenderer.vue` 的 `background: transparent` **必须带 `!important`**，否则被 milkdown base 的实色背景压过（frostsugar 主题曾因此正文白块）。
 
-### 7.6 匿名评论与 IP 落库
+### 7.6 分组 / 标签的「篇数」口径
+
+`groups.post_count` / `tags.post_count` 是**缓存列**，靠业务代码 +1/-1 维护，脏过多次
+（删文章时 `post_tags` 对 `posts` 是 `ON DELETE CASCADE`，直接删 `posts` 只清关联表、
+没人管计数器 → 篇数越删越高；删用户级联删文章、并发保存、直接改库同理）。
+
+现在的口径（2026-10-27）：
+
+- **展示**按真实关联实时统计，**只算 `status='published'`**（与公开文章列表同口径，
+  数字要等于点进去能看到的篇数）；`GET /api/tags/` 连排序也在库里做
+  （`list_tags_with_counts`），否则"先按脏缓存取一页再改数字"跨页顺序仍然是错的。
+  统计 SQL 失败时才回退缓存列，不让页面整块空掉。
+- **删除守卫**用真实行数（标签看 `post_tags`、分组看 `posts`，**含草稿**）：
+  缓存列偏大/偏小都会误拦或误删。
+- **维护**仍在做，但删文章改为先 `get_post_tags` → 逐条 `remove_post_tag` 再删文章；
+  扣减带 `GREATEST(post_count - 1, 0)`，历史偏小的脏值不会压成负数。
+- 三个方法：`count_posts_by_group` / `count_posts_by_tag` / `list_tags_with_counts`，
+  `PostgresAdapter` 与 `SQLiteBizAdapter` 双方言各一份，口径必须一致。
+- 机器守门见 `tests/test_group_tag_counts.py`（两条 mutation 验证过：退回缓存列、跳过解绑，都会红）。
+
+### 7.7 匿名评论与 IP 落库
 
 - 评论创建鉴权为可选（`get_current_user_optional`）：未登录需填 `author_name`（1–50 字符，XSS 转义存储），可选 `author_email`（仅存储，不进任何响应）；登录用户提交的匿名字段被忽略。
 - 匿名评论按 IP 限流：24 小时 20 条 + 最小间隔 30 秒，超限 429；常量在 `backend/app/routers/comments.py` 顶部（`ANONYMOUS_COMMENT_DAILY_LIMIT` / `ANONYMOUS_COMMENT_MIN_INTERVAL`），时间比较用数据库相对时间规避时区坑。

@@ -3,7 +3,7 @@
 处理文章分组的CRUD操作
 """
 from datetime import datetime
-from typing import Annotated, List
+from typing import Annotated, List, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -14,6 +14,23 @@ from ..models.user import User
 from .auth import get_current_active_user
 
 router = APIRouter()
+
+
+async def _published_group_counts() -> Optional[dict[str, int]]:
+    """
+    实时统计各分组的已发布文章数
+
+    分组旁的数字要等于「点进去能看到的文章数」：公开列表固定只取
+    status=published（list_posts 的默认值），所以这里也只算已发布。
+    统计失败时返回 None，调用方回退到 groups.post_count 缓存列，不把接口打挂。
+    """
+    try:
+        result = await db_manager.db.count_posts_by_group(status="published")
+        if result.get("success"):
+            return {str(k): int(v) for k, v in (result.get("counts") or {}).items()}
+    except Exception as e:
+        print(f"[分组计数] 实时统计失败，回退缓存列: {e}")
+    return None
 
 
 @router.get("/", response_model=List[Group], summary="获取分组列表")
@@ -49,6 +66,13 @@ async def list_groups(
             )
         
         groups_data = result.get("data", [])
+
+        # 篇数以 posts 实时统计为准（缓存列只在统计失败时兜底）
+        counts = await _published_group_counts()
+        if counts is not None:
+            for group_data in groups_data:
+                group_data["post_count"] = counts.get(str(group_data["id"]), 0)
+
         return [Group(**group_data) for group_data in groups_data]
     except Exception as e:
         # 数据库操作异常，返回空列表
@@ -112,8 +136,12 @@ async def get_group(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="分组不存在"
         )
-    
-    return Group(**result["data"])
+
+    group_data = result["data"]
+    counts = await _published_group_counts()
+    if counts is not None:
+        group_data["post_count"] = counts.get(str(group_data["id"]), 0)
+    return Group(**group_data)
 
 
 @router.put("/{group_id}", response_model=Group, summary="更新分组")
@@ -189,7 +217,10 @@ async def delete_group(
     existing_group = existing_result["data"]
 
     # 检查分组是否被使用
-    if existing_group.get("post_count", 0) > 0:
+    # 以 posts 的真实行数为准：groups.post_count 是缓存列，脏了会误拦 / 误删
+    usage = await db_manager.db.count("posts", filters={"group_id": group_id})
+    used = usage.get("count", 0) if usage.get("success") else existing_group.get("post_count", 0)
+    if used > 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="分组正在被使用，无法删除"

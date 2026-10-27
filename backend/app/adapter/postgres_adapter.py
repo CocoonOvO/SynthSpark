@@ -664,6 +664,115 @@ class PostgresAdapter(BaseAdapter):
         row = await self._fetchrow(query, *values)
         
         return {"success": True, "count": row["count"]}
+
+    # ========== 分组 / 标签篇数（实时派生） ==========
+    #
+    # groups.post_count / tags.post_count 是缓存列，靠业务代码 +1/-1 维护；
+    # 删文章、删用户（级联删文章）、直接改库、并发保存都会让它和真实关联脱节。
+    # 展示用的篇数一律按 posts 实时统计，不再信任缓存列。
+
+    async def count_posts_by_group(self, status: Optional[str] = "published") -> dict[str, Any]:
+        """
+        按分组统计文章数
+
+        Args:
+            status: 只统计该状态的文章；传 None 表示全部状态
+
+        Returns:
+            {"success": True, "counts": {group_id: n}}
+        """
+        conditions = ["group_id IS NOT NULL"]
+        values: list[Any] = []
+        if status:
+            values.append(status)
+            conditions.append(f"status = ${len(values)}")
+
+        query = f"""
+            SELECT group_id, COUNT(*) AS count
+            FROM {self.schema}.posts
+            WHERE {" AND ".join(conditions)}
+            GROUP BY group_id
+        """
+        rows = await self._fetch(query, *values)
+        return {
+            "success": True,
+            "counts": {str(row["group_id"]): int(row["count"]) for row in rows},
+        }
+
+    async def count_posts_by_tag(self, status: Optional[str] = "published") -> dict[str, Any]:
+        """
+        按标签统计文章数（走 post_tags 关联表）
+
+        Args:
+            status: 只统计该状态的文章；传 None 表示全部状态
+
+        Returns:
+            {"success": True, "counts": {tag_id: n}}
+        """
+        conditions = []
+        values: list[Any] = []
+        if status:
+            values.append(status)
+            conditions.append(f"p.status = ${len(values)}")
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
+        query = f"""
+            SELECT pt.tag_id, COUNT(*) AS count
+            FROM {self.schema}.post_tags pt
+            JOIN {self.schema}.posts p ON p.id = pt.post_id
+            {where_clause}
+            GROUP BY pt.tag_id
+        """
+        rows = await self._fetch(query, *values)
+        return {
+            "success": True,
+            "counts": {str(row["tag_id"]): int(row["count"]) for row in rows},
+        }
+
+    async def list_tags_with_counts(
+        self,
+        limit: int = 100,
+        offset: int = 0,
+        status: Optional[str] = "published",
+    ) -> dict[str, Any]:
+        """
+        标签列表 + 实时篇数，按篇数倒序、名称正序
+
+        排序必须在库里完成：先按缓存列取一页再在应用层改数字，
+        跨页的顺序仍然是错的（缓存值偏大时尤其明显）。
+        """
+        status_clause = ""
+        values: list[Any] = []
+        if status:
+            values.append(status)
+            status_clause = f"WHERE p.status = ${len(values)}"
+        values.extend([limit, offset])
+        limit_idx = len(values) - 1
+        offset_idx = len(values)
+
+        query = f"""
+            SELECT t.id, t.name, t.description, t.color,
+                   COALESCE(c.cnt, 0) AS post_count,
+                   t.created_at
+            FROM {self.schema}.tags t
+            LEFT JOIN (
+                SELECT pt.tag_id, COUNT(*) AS cnt
+                FROM {self.schema}.post_tags pt
+                JOIN {self.schema}.posts p ON p.id = pt.post_id
+                {status_clause}
+                GROUP BY pt.tag_id
+            ) c ON c.tag_id = t.id
+            ORDER BY post_count DESC, t.name ASC
+            LIMIT ${limit_idx} OFFSET ${offset_idx}
+        """
+        rows = await self._fetch(query, *values)
+
+        data = []
+        for row in rows:
+            item = dict(row)
+            item["id"] = str(item["id"])
+            data.append(item)
+        return {"success": True, "data": data}
     
     async def init_schema(self) -> None:
         """初始化所有业务表"""
@@ -810,9 +919,10 @@ class PostgresAdapter(BaseAdapter):
                     f"DELETE FROM {self.schema}.post_tags WHERE post_id = $1 AND tag_id = $2",
                     post_id, tag_id
                 )
-                # 更新标签使用计数
+                # 更新标签使用计数（下限 0：历史脏数据可能已经偏小，
+                # 单纯 -1 会把它压成负数，GREATEST 保证不会）
                 await conn.execute(
-                    f"UPDATE {self.schema}.tags SET post_count = post_count - 1 WHERE id = $1",
+                    f"UPDATE {self.schema}.tags SET post_count = GREATEST(post_count - 1, 0) WHERE id = $1",
                     tag_id
                 )
         return {"success": True}

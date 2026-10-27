@@ -363,6 +363,88 @@ class SQLiteBizAdapter(BaseAdapter):
 
         return {"success": True, "count": row["count"]}
 
+    # ========== 分组 / 标签篇数（实时派生，与 PostgresAdapter 同口径） ==========
+
+    async def count_posts_by_group(self, status: Optional[str] = "published") -> dict[str, Any]:
+        """按分组统计文章数，返回 {group_id: n}"""
+        conditions = ["group_id IS NOT NULL"]
+        values: list[Any] = []
+        if status:
+            values.append(status)
+            conditions.append("status = ?")
+
+        query = f"""
+            SELECT group_id, COUNT(*) AS count
+            FROM posts
+            WHERE {" AND ".join(conditions)}
+            GROUP BY group_id
+        """
+        rows = await self._fetch(query, *values)
+        return {
+            "success": True,
+            "counts": {str(row["group_id"]): int(row["count"]) for row in rows},
+        }
+
+    async def count_posts_by_tag(self, status: Optional[str] = "published") -> dict[str, Any]:
+        """按标签统计文章数，返回 {tag_id: n}"""
+        conditions = []
+        values: list[Any] = []
+        if status:
+            values.append(status)
+            conditions.append("p.status = ?")
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
+        query = f"""
+            SELECT pt.tag_id, COUNT(*) AS count
+            FROM post_tags pt
+            JOIN posts p ON p.id = pt.post_id
+            {where_clause}
+            GROUP BY pt.tag_id
+        """
+        rows = await self._fetch(query, *values)
+        return {
+            "success": True,
+            "counts": {str(row["tag_id"]): int(row["count"]) for row in rows},
+        }
+
+    async def list_tags_with_counts(
+        self,
+        limit: int = 100,
+        offset: int = 0,
+        status: Optional[str] = "published",
+    ) -> dict[str, Any]:
+        """标签列表 + 实时篇数，按篇数倒序、名称正序"""
+        status_clause = ""
+        values: list[Any] = []
+        if status:
+            values.append(status)
+            status_clause = "WHERE p.status = ?"
+        values.extend([limit, offset])
+
+        query = f"""
+            SELECT t.id, t.name, t.description, t.color,
+                   COALESCE(c.cnt, 0) AS post_count,
+                   t.created_at
+            FROM tags t
+            LEFT JOIN (
+                SELECT pt.tag_id, COUNT(*) AS cnt
+                FROM post_tags pt
+                JOIN posts p ON p.id = pt.post_id
+                {status_clause}
+                GROUP BY pt.tag_id
+            ) c ON c.tag_id = t.id
+            ORDER BY post_count DESC, t.name ASC
+            LIMIT ? OFFSET ?
+        """
+        rows = await self._fetch(query, *values)
+
+        data = []
+        for row in rows:
+            item = dict(row)
+            item["id"] = str(item["id"])
+            data.append(item)
+        return {"success": True, "data": data}
+
     async def find_one(self, table: str, **filters) -> Optional[dict]:
         """根据条件查找单条数据"""
         if not filters:

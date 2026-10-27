@@ -712,7 +712,15 @@ async def delete_post(
     # 记录分组ID用于后续更新计数
     group_id = post_data.get("group_id")
 
-    # 删除文章（关联的标签关联会自动删除，标签计数会自动更新）
+    # 先解除标签关联，让 tags.post_count 跟着减回去。
+    # post_tags 对 posts 是 ON DELETE CASCADE：直接删 posts 只会清关联表，
+    # 不会触发任何计数维护，标签篇数会越删越高（历史脏数据就是这么来的）。
+    tags_result = await db_manager.db.get_post_tags(post_id)
+    if tags_result.get("success"):
+        for tag in tags_result["data"]:
+            await db_manager.db.remove_post_tag(post_id, tag["id"])
+
+    # 删除文章（剩余关联由外键级联清理）
     delete_result = await db_manager.db.delete("posts", post_id)
 
     if not delete_result.get("success"):

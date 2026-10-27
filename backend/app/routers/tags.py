@@ -3,7 +3,7 @@
 处理标签的CRUD操作
 """
 from datetime import datetime
-from typing import Annotated, List
+from typing import Annotated, List, Optional
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -14,6 +14,22 @@ from ..models.user import User
 from .auth import get_current_active_user
 
 router = APIRouter()
+
+
+async def _published_tag_counts() -> Optional[dict[str, int]]:
+    """
+    实时统计各标签的已发布文章数
+
+    与公开文章列表同口径（只算 status=published）：标签旁的数字应当等于
+    点进去能看到的文章数。失败时返回 None，调用方回退到缓存列。
+    """
+    try:
+        result = await db_manager.db.count_posts_by_tag(status="published")
+        if result.get("success"):
+            return {str(k): int(v) for k, v in (result.get("counts") or {}).items()}
+    except Exception as e:
+        print(f"[标签计数] 实时统计失败，回退缓存列: {e}")
+    return None
 
 
 @router.get("/", response_model=List[Tag], summary="获取标签列表")
@@ -34,6 +50,26 @@ async def list_tags(
         return []
     
     try:
+        # 篇数与排序都由库里的关联表现算：缓存列脏了只会让顺序错、数字也不会错
+        result = await db_manager.db.list_tags_with_counts(
+            limit=limit,
+            offset=skip,
+            status="published",
+        )
+
+        if not result.get("success"):
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="获取标签列表失败"
+            )
+
+        tags_data = result.get("data", [])
+        return [Tag(**tag_data) for tag_data in tags_data]
+    except HTTPException:
+        raise
+    except Exception as e:
+        # 实时统计这条 SQL 出问题（例如旧库缺 post_tags）时退回缓存列，不让列表整页空掉
+        print(f"[标签列表] 实时统计失败，回退缓存列: {e}")
         result = await db_manager.db.find(
             "tags",
             limit=limit,
@@ -41,18 +77,9 @@ async def list_tags(
             sort_by="post_count",
             sort_desc=True
         )
-        
         if not result.get("success"):
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="获取标签列表失败"
-            )
-        
-        tags_data = result.get("data", [])
-        return [Tag(**tag_data) for tag_data in tags_data]
-    except Exception as e:
-        # 数据库操作异常，返回空列表
-        return []
+            return []
+        return [Tag(**tag_data) for tag_data in result.get("data", [])]
 
 
 @router.post("/", response_model=Tag, summary="创建标签", status_code=status.HTTP_201_CREATED)
@@ -111,8 +138,12 @@ async def get_tag(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="标签不存在"
         )
-    
-    return Tag(**result["data"])
+
+    tag_data = result["data"]
+    counts = await _published_tag_counts()
+    if counts is not None:
+        tag_data["post_count"] = counts.get(str(tag_data["id"]), 0)
+    return Tag(**tag_data)
 
 
 @router.put("/{tag_id}", response_model=Tag, summary="更新标签")
@@ -187,7 +218,10 @@ async def delete_tag(
     existing_tag = existing_result["data"]
 
     # 检查标签是否被使用
-    if existing_tag.get("post_count", 0) > 0:
+    # 以 post_tags 的真实行数为准（含草稿）：缓存列偏大/偏小都会让守卫误判
+    usage = await db_manager.db.count("post_tags", filters={"tag_id": tag_id})
+    used = usage.get("count", 0) if usage.get("success") else existing_tag.get("post_count", 0)
+    if used > 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="标签正在被使用，无法删除"
