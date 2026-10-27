@@ -89,7 +89,13 @@ function detailOf(body: BodyRead): string {
 async function ensureJson(res: Response, url: string): Promise<unknown> {
   const body = await readBody(res)
   if (!res.ok) {
-    throw new ApiError(res.status, url, body.value ?? body.raw, detailOf(body) || `HTTP ${res.status}`)
+    // 404 在这条服务上只有一个含义：**这个部署没启用它**（默认关闭）。
+    // FastAPI 的裸文本 "Not Found" 会原样显示到个人页上，对用户没有信息量，所以在这里换掉。
+    const detail =
+      res.status === 404
+        ? '点阵头像服务未启用（默认关闭）'
+        : detailOf(body) || `HTTP ${res.status}`
+    throw new ApiError(res.status, url, body.value ?? body.raw, detail)
   }
   if (!body.isJson) {
     throw new ApiError(

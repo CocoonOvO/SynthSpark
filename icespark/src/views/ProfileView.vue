@@ -276,8 +276,20 @@ const gridEl = ref<HTMLTextAreaElement | null>(null)
 const myName = computed(() => user.value?.username ?? '')
 /** 我那一条点阵；没配过就是 null */
 const myRows = computed(() => avatars.rowsFor(myName.value))
-/** 这条路由在不在（静态部署里不在） */
+/** 这条服务启用了没有（默认关闭；没启用时 404） */
 const gridAvailable = computed(() => avatars.state !== 'unavailable')
+
+/**
+ * 提示后面括号里的技术细节。
+ *
+ * 404 的文案本身就是「点阵头像服务未启用」，与正文重复，所以那种情况不显示括号；
+ * 其它失败（握手失败、5xx、非 JSON）才把原因摊出来 —— 那些是真需要排查的。
+ */
+const gridErrorDetail = computed(() => {
+  const text = avatars.error
+  if (!text || text.includes('未启用')) return ''
+  return text
+})
 
 /** 编辑框里的文本与它的解析结果（解析失败要有能读的原因，不能悄悄吞） */
 const gridText = ref('')
@@ -808,9 +820,9 @@ onUnmounted(off)
             <!-- 点阵这一栏：预览 + 字符串 + 保存 / 清除 -->
             <template v-else>
               <p v-if="!gridAvailable" class="hint" data-testid="avatar-grid-unavailable">
-                这个部署没有启用点阵头像服务（{{ avatars.error || '取不到 /api/services/avatar/' }}）。
-                它是后端的一个内置服务，默认关闭；要启用就在部署环境设
-                ICESPARK_AVATAR_ENABLED=true 后重启后端。
+                这个部署没有启用点阵头像服务。它是后端的一个内置服务，默认关闭；
+                要启用就在部署环境设 ICESPARK_AVATAR_ENABLED=true 后重启后端。
+                <span v-if="gridErrorDetail" class="faint">（{{ gridErrorDetail }}）</span>
               </p>
               <template v-else>
                 <!-- 字符串一行装完（256 个字）：左边那张预览就在跟着它变，所以这里不再放第二个预览 -->
