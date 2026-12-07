@@ -1,6 +1,6 @@
 # SynthSpark 前端接口清单（icespark 新前端基线）
 
-> 本文从 `master` 后端代码实测整理，作为 **icespark** 新前端的接口契约与交接依据；2026-12-07 在 base `8486a2e1` 上重新核对了一遍。
+> 本文从 `master` 后端代码实测整理，作为 **icespark** 新前端的接口契约与交接依据；2026-12-07 在 base `8486a2e1` 上重新核对了一遍，随后在最终集成树 `9948ca9f` 上补核了文章可见性与 `/api/admin/database/test` 的鉴权/限流口径。
 > 后端权威定义在 `backend/app/routers/`，接口文档在 `DEBUG_MODE=true` 时可用 `GET /api/docs` 查看。
 > 现有 `frontend/src/api/` 是旧前端的封装，存在若干与后端不一致之处，见 [第 14 节](#14-旧前端-srcapi-与后端不一致清单)。
 
@@ -78,18 +78,25 @@
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
-| GET | `/api/posts/` | 可选 | 列表。参数见下，返回 `{items, total}` |
-| GET | `/api/posts/count` | 可选 | 返回 **`{"count": N}`**（**不是** `{total, published, draft}`） |
-| GET | `/api/posts/my` | 登录 | 我的文章，`skip`/`limit`/`status`，返回 `{items, total}` |
-| GET | `/api/posts/{post_id}` | 公开 | 详情（完整 `Post`） |
-| GET | `/api/posts/slug/{slug}` | 公开 | 按 slug 取详情 |
+| GET | `/api/posts/` | 可选 | 列表。未登录与非业务库超管**强制只返回 `published`**；返回 `{items, total}` |
+| GET | `/api/posts/count` | 可选 | 返回 **`{"count": N}`**（**不是** `{total, published, draft}`）；未登录与非业务库超管**只统计已发布** |
+| GET | `/api/posts/my` | 登录 | 我的文章（本人全部状态），`skip`/`limit`/`status`，返回 `{items, total}` |
+| GET | `/api/posts/{post_id}` | 可选 | 详情（完整 `Post`）。published 公开；draft/archived 仅作者或业务库超管，其余 404 |
+| GET | `/api/posts/slug/{slug}` | 可选 | 同上（按 slug 取详情） |
 | POST | `/api/posts/` | 登录 | 新建，201，返回 `Post` |
 | PUT | `/api/posts/{post_id}` | 登录 | 更新，返回 `Post` |
 | POST | `/api/posts/{post_id}/publish` | 登录 | 发布（**独立接口**，返回 `Post`） |
 | POST | `/api/posts/{post_id}/unpublish` | 登录 | 下架（**独立接口**，返回 `Post`） |
 | DELETE | `/api/posts/{post_id}` | 登录 | 删除 |
 
-**列表查询参数**：`skip=0`, `limit=20`（1–100）, `group_id?`（UUID，非法值 422）, `tag?`（**标签名，不是 tag_id**）, `author_id?`（UUID）, `status="published"`, `sort_by="updated_at"`（白名单：`updated_at`/`created_at`/`published_at`/`view_count`/`like_count`）, `sort_desc=true`。
+**可见性口径（2026-12-07 起）**：
+
+- 列表 `/api/posts/` 与计数 `/api/posts/count`：未登录、普通用户一律按 `status='published'` 过滤，`status` 参数（包括 `draft` / 空串）对他们无效；只有业务库超管传 `status` 才生效。草稿与归档走 `GET /api/posts/my`（登录，返回本人全部状态）。
+- 详情 `/api/posts/{post_id}` 与 `/api/posts/slug/{slug}` 为**可选鉴权**：published 公开；draft/archived 仅作者本人或业务库超管可见，其他访问与「文章不存在」返回相同的 404。
+- 只有 published 的读取会增加 `view_count`；draft/archived 被作者或超管读到也不涨浏览数。
+- OpenAPI 里这 4 个 GET 因使用可选鉴权依赖而带 `security: [{"OAuth2PasswordBearer": []}]` 标记；该依赖 `auto_error=False`，运行时无 token 仍可公开读 published（icespark 的 `schema.d.ts` 类型体不变，仅契约指纹随 security 变化）。
+
+**列表查询参数**：`skip=0`, `limit=20`（1–100）, `group_id?`（UUID，非法值 422）, `tag?`（**标签名，不是 tag_id**）, `author_id?`（UUID）, `status="published"`（仅业务库超管传入才生效，见上）, `sort_by="updated_at"`（白名单：`updated_at`/`created_at`/`published_at`/`view_count`/`like_count`）, `sort_desc=true`。
 
 > 注意：`tag` 过滤是在**分页之后**内存过滤的，本接口返回的 `total` 与分页都不按标签修正；需要标签维度的准确篇数时用 `GET /api/posts/count?tag=…`（它的统计包含标签过滤）。
 
@@ -266,7 +273,7 @@ URL 规则：`http(s)://` 绝对链接，或 `/` 开头的站内路径（可指�
 |------|------|------|------|
 | POST | `/api/admin/login` | 公开 | **JSON** `{username, password}`，返回超管 token（有效期 7 天） |
 | GET | `/api/admin/setup-status` | 公开 | 初始化向导用的安装状态 |
-| POST | `/api/admin/database/test` | 公开 | 测试连接串（向导在登录前调用） |
+| POST | `/api/admin/database/test` | 配置库超管 | 测试连接串。需配置库超管 token，与登录同档限流（默认 5 次/分钟，超限 429）；仅支持 PostgreSQL，连接 URL 只接受 `postgresql://` / `postgres://` 及其 `+asyncpg` 变体，其他 `db_type` / scheme 返回 422 |
 | GET | `/api/admin/me` | 超管 | 当前超管 |
 | POST | `/api/admin/logout` | 超管 | 登出（只记录日志，令牌仍有效至过期） |
 | GET/POST | `/api/admin/database` | 超管 | 读/写业务库连接配置 |
@@ -279,6 +286,7 @@ URL 规则：`http(s)://` 绝对链接，或 `/` 开头的站内路径（可指�
 | GET/PUT | `/api/admin/configs/{key}` | 超管 | 读写单个系统配置 |
 | GET | `/api/admin/audit-logs` | 超管 | 超管审计日志 |
 
+> `POST /api/admin/database/test` 需要配置库超管认证：初始化向导要先用 `POST /api/admin/login` 取配置库超管 token 再调用（业务库用户 token 无效，未认证 401，账号禁用 403）。
 > 旧前端只用到 §10 的站点配置：公开 `GET /api/site-config`、超管 `GET|PUT /api/admin/site-config`；站点配置审计与其余后台接口未接入。业务库不可用时超管仍能登录配置库。
 
 ---

@@ -20,10 +20,10 @@ description: "SynthSpark 博客 API 操作指南。Invoke when Agent 需要登�
 ## 2. 文章
 
 - 创建 `POST /posts/`（登录）：`title*`、`content*`、`introduction`、`cover_image`、`status`(draft/published/archived，默认 draft)、`slug`、`tags[]`、`group_id` → 201 返回 Post
-- 列表 `GET /posts/`（公开）：`skip`(默认 0)、`limit`(默认 20，1–100)、`group_id`(UUID)、`tag`、`author_id`(UUID)、`status`(默认 published)、`sort_by`(updated_at/created_at/published_at/view_count/like_count，默认 updated_at)、`sort_desc`(默认 true) → `{items[], total}`
-- 计数 `GET /posts/count`（公开）：`group_id`、`tag`、`status`(默认 published) → `{count}`
-- 我的 `GET /posts/my`（登录）：`skip`、`limit`(默认 20，1–100)、`status` → `{items[], total}`
-- 读 `GET /posts/{post_id}`、`GET /posts/slug/{slug}`（均公开）
+- 列表 `GET /posts/`（公开）：`skip`(默认 0)、`limit`(默认 20，1–100)、`group_id`(UUID)、`tag`、`author_id`(UUID)、`status`(默认 published，**仅业务库超管传入才生效**)、`sort_by`(updated_at/created_at/published_at/view_count/like_count，默认 updated_at)、`sort_desc`(默认 true) → `{items[], total}`；未登录与非业务库超管**一律只返回已发布**
+- 计数 `GET /posts/count`（公开）：`group_id`、`tag`、`status`(默认 published，同上只对超管生效) → `{count}`；未登录与非业务库超管只统计已发布
+- 我的 `GET /posts/my`（登录）：`skip`、`limit`(默认 20，1–100)、`status` → `{items[], total}`；本人草稿/归档只能从这里取
+- 读 `GET /posts/{post_id}`、`GET /posts/slug/{slug}`（公开，可选鉴权）：published 公开；draft/archived 仅作者本人或业务库超管可见，其他人一律 404（与「文章不存在」相同），且非 published 读取不增加浏览数
 - 改 `PUT /posts/{post_id}`（登录，作者或超管；字段全可选；传 `tags` 会**整体替换**标签关联）
 - 发布 `POST /posts/{post_id}/publish` ｜ 下架 `POST /posts/{post_id}/unpublish` ｜ 删 `DELETE /posts/{post_id}`（均登录，作者或超管）
 
@@ -77,7 +77,8 @@ description: "SynthSpark 博客 API 操作指南。Invoke when Agent 需要登�
 
 ## 8. 配置库超管（另一套鉴权）
 
-- `POST /admin/login`（公开，**JSON**）：`username`、`password` → 配置库超管令牌；`GET /admin/setup-status`（公开）→ 初始化状态；`POST /admin/database/test`（公开，初始化向导登录前测试连接）→ 测试结果
+- `POST /admin/login`（公开，**JSON**）：`username`、`password` → 配置库超管令牌；`GET /admin/setup-status`（公开）→ 初始化状态
+- `POST /admin/database/test`（**配置库超管** + 限流）：需先登录拿配置库超管令牌再调用（业务库用户令牌无效，未认证 401）；与登录同档限流（默认 5 次/分钟，超限 429）；仅支持 PostgreSQL，连接 URL 只接受 `postgresql://` / `postgres://` 及其 `+asyncpg` 变体（其他 db_type / scheme 返回 422）→ 测试结果
 - 其余 `/admin/*` 用**配置库超管**的 Bearer 令牌，不是业务库用户令牌：`GET /admin/me`、`POST /admin/logout`、`POST /admin/database`、`GET /admin/database`、`POST /admin/database/connect`、`GET /admin/database/init-status`、`POST /admin/database/init`、`POST /admin/database/switch`、`GET /admin/configs`、`GET|PUT /admin/configs/{key}`、`GET /admin/audit-logs`、`POST /admin/init-wizard/complete`
 - 业务库内容操作不需要这套令牌；细节以 `/api/docs` 为准
 

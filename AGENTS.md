@@ -7,7 +7,7 @@
 项目名统一 **SynthSpark**，内部标识统一 `synthspark`（`synthspark.db`、`synthspark-backend`、`synthspark-token` 等）。
 
 - 仓库目录名、Python 包名、环境变量、前端存储键、文档全篇**只允许这一种写法**；早期遗留的旧命名已全部废弃，任何文件都不得再出现。
-- 自查命令：`rg -i "synth[_-]?ink" -g "!node_modules" -g "!.venv" -g "!.git" .`，应无命中；唯一例外是 `design/icespark-ARCHITECTURE.md` §54.3 记录本机旧测试库名的那句历史说明（不是命名使用，别在新文件里照抄）。
+- 自查命令：`rg -i "synth[_-]?ink" -g "!node_modules" -g "!.venv" -g "!.git" .`，应**零命中**（历史文档也已清零；再出现即说明又引入了旧命名，包括测试库名等历史说明也别写出旧写法）。
 - 需要引入新命名前先与维护者确认，不要单方面变更。
 
 ## 2. 项目结构
@@ -59,7 +59,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 | `UPLOAD_DIR` | `./uploads` | 上传目录（相对 backend 目录），可用同名环境变量覆盖 |
 | `MAX_UPLOAD_SIZE` | `10485760`（10MB） | 最大上传大小 |
 
-- **业务库启动口径（现状）**：只有配置库 `database_configs` 存在激活行时才连接业务库；没有时启动只输出告警、不连接，**不回退** `DATABASE_URL`（`app.py` 的 lifespan 不读该配置项）。
+- **业务库启动口径（现状）**：只有配置库 `database_configs` 存在激活行时才连接业务库；没有时启动只打印提示、不连接，**不回退** `DATABASE_URL`（`app.py` 的 lifespan 不读该配置项）。
 - **SQLite 业务库不可用**：配置库为 SQLite 生成的连接串是 `sqlite+aiosqlite:///...`，而 `create_biz_adapter()` 只识别 `sqlite://...`；即便改成 `sqlite://`，`SQLiteBizAdapter` 也没实现全部抽象方法（实例化即 TypeError）。PostgreSQL 的 `postgresql+asyncpg://` 正常；`DATABASE_URL` 只在测试里由 `TEST_DATABASE_URL` 直接传给 `init_biz_db()`。
 
 ### 4.3 前端环境变量（`frontend/.env`）
@@ -94,7 +94,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 - **E2E（旧）**：Playwright（`frontend/playwright.config.ts`，`testDir: ./e2e`）。命令是 `cd frontend && npx playwright test`——`frontend/package.json` 里**没有** `test:e2e` 脚本，`frontend/README.md` 也已改用这条命令。dev server 由配置自动拉起（5173），使用 Playwright 内置 chromium（无需系统 Chrome）；版本锁定 `@playwright/test@1.61.1`，升级后需 `npx playwright install chromium`。
 - **新前端（icespark）的门**：`cd icespark && npm run check` —— 八段全绿才算过：独立性门 → `tokens:check`（配色无漂移）→ vitest 单测 → oxlint → eslint → `api:check`（契约漂移）→ `vue-tsc` → `check:budget`（性能预算，读构建产物）。单跑某一段直接 `npm run <那一段>`。
 - **新前端的 E2E**：`cd icespark && npx playwright test`。两个 project：`chromium` 跑 dev（5175）上除 `production.spec.ts` 外的用例，**`preview` 只跑 `production.spec.ts`**（`vite preview` + 刚构建的产物；命令里自带构建）。只想跑 dev 那套：`--project=chromium`。需要真账号的链路（`real-login.spec.ts`）默认跳过，设 `ICESPARK_E2E_USER` / `ICESPARK_E2E_PW` 才会跑。
-- **已知既有失败（勿误判为回归；配好测试库的完整基线为 56 failed / 246 passed / 35 skipped，环境不同会有出入）**：`test_register_api`、`test_integration`、`test_auth::test_register_user_no_data`（注册已改为需超管，用例仍按公开注册断言）；`test_likes`（部分响应结构与状态码变更后的陈旧断言，且 SQLite 适配器未建 likes 表）；`test_seo`（SEOMiddleware 与新版 starlette 不兼容）；`test_smoke`（需活服务）。
+- **已知既有失败（勿误判为回归；配好测试库的完整基线为 56 failed / 246 passed / 35 skipped，环境不同会有出入）**：`test_register_api`、`test_integration`、`test_auth::test_register_user_no_data`（注册已改为需超管，用例仍按公开注册断言；`test_integration` 的旧断言还含「匿名读草稿详情应 200」，与新的草稿可见性口径冲突，仍属既有失败而非回归）；`test_likes`（部分响应结构与状态码变更后的陈旧断言，且 SQLite 适配器未建 likes 表）；`test_seo`（SEOMiddleware 与新版 starlette 不兼容）；`test_smoke`（需活服务）。
 - **SQLite 业务库适配器缺口**：`SQLiteBizAdapter` 未实现全部抽象方法（实例化即 TypeError），只定义了 `users` / `posts` / `tags` / `groups` / `post_tags` / `external_links` 六张表，`comments` / `likes` 未建、搜索也不含评论；DB 全量用例请把 `TEST_DATABASE_URL` 指向 PostgreSQL。
 - **本地持久化建议**：psql 免密写 `~/.pgpass`（`localhost:5432:库名:用户名:密码`，权限 600）；测试配置写 `backend/.env`（gitignored）。
 
@@ -163,11 +163,12 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 这类操作直接作用于项目目录，不经过 HTTP。
 
 - **配置库** `backend/config.db`（SQLite）：超管账号 `config_admins`、业务库连接 `database_configs`、系统配置 `system_configs`、超管审计 `config_audit_logs`、站点配置审计 `site_config_audit_logs`；**删除该文件并重启 = 退回全新未初始化状态**（超管账号与站点配置一并重置）。
-- **业务库**由启动时读到的 `database_configs` 激活行决定；无配置时启动只告警、不连接（**不回退** `DATABASE_URL`，原因见 §4.2）；补建表 `POST /api/admin/database/init`（PG 的 init_schema 是硬编码表列表），切库 `POST /api/admin/database/switch`，总览 `GET /api/admin/setup-status`。
+- **业务库**由启动时读到的 `database_configs` 激活行决定；无配置时启动只提示、不连接（**不回退** `DATABASE_URL`，原因见 §4.2）；补建表 `POST /api/admin/database/init`（PG 的 init_schema 是硬编码表列表），切库 `POST /api/admin/database/switch`，总览 `GET /api/admin/setup-status`。
 - **超管账号**默认 `admin` / `123456`；`config_admins` 为空时首次初始化会创建，可用环境变量 `CONFIG_ADMIN_USERNAME` / `CONFIG_ADMIN_PASSWORD` 覆盖（已有超管行时不再生效），登录 `POST /api/admin/login`。登录响应只带 `is_default_password` / `security_warning` 提醒：**当前没有强制改密拦截，也没有超管改密接口**——部署必须自己在首次初始化前设好密码（或删库重建时设好环境变量）。
 - **备份 / 恢复**：备份配置库 `cp backend/config.db backend/config.db.bak`，恢复即反向覆盖后重启。
 - **常用 SQL**：`SELECT id, username, is_active FROM config_admins;`；业务库表清单查 `information_schema.tables`（按 schema 过滤）。
-- 管理类接口（超管配置、审计日志、数据库管理）不逐条罗列，细节以 `GET /api/docs`（DEBUG_MODE 下可用）为准。
+- **`POST /api/admin/database/test`**：需**配置库超管** token（业务库用户 token 无效，未认证 401）；限流档位与登录相同（`RATE_LIMIT_LOGIN`，默认 `5/minute`，超限 429）。仅支持 PostgreSQL：`db_type` 非 PostgreSQL 或连接 URL 的 scheme 不是 `postgresql` / `postgres` 及其 `+asyncpg` 变体，一律 422。
+- 其余管理类接口（超管配置、审计日志、数据库管理）不逐条罗列，细节以 `GET /api/docs`（DEBUG_MODE 下可用）为准。
 
 ## 9. 部署（简要说明）
 
