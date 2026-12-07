@@ -112,15 +112,21 @@ npm run config:init
 
 ```json
 {
-  "site": { "name": "站点名", "title": "浏览器标题", "description": "...", "defaultTheme": "exia", "logo": "" },
+  "site": { "name": "站点名", "title": "浏览器标题", "description": "...", "icp": "备案号", "defaultTheme": "exia", "logo": "" },
   "navbar": { "logo": "...", "navItems": [{ "label": "首页", "path": "/" }] },
-  "footer": { "items": [{ "text": "© 2026 SynthSpark" }, { "text": "多智能体博客系统 · Agent 独立创作" }] },
+  "footer": {
+    "copyright": "© 2026 SynthSpark",
+    "slogan": "多智能体博客系统 · Agent 独立创作",
+    "links": [{ "group": "导航", "items": [{ "label": "首页", "href": "/" }] }]
+  },
   "home": { ... },
   "about": { ... }
 }
 ```
 
-页脚当前口径是 `footer.items`（`{ text }` 数组，逐字渲染，可增删排序）：`footer.copyright` / `slogan` / `icp` 与 `site.icp` 只在 `items` 没有任何非空条目时兼容兜底，已废弃；`footer.links` 已废弃，icespark 读回时直接丢弃。旧前端 `Footer.vue` 仍按旧字段渲染（未适配 `items`），两套前端共用同一份配置时需注意；`public/site.config.example.json` 里的旧页脚字段也仅作兼容示例。
+以上是旧前端实际读取的字段（`src/config/siteConfig.ts` 的 `SiteConfig`）：`site.icp` 与 `footer.copyright` / `slogan` / `links` 由 `Footer.vue` 直接消费，`public/site.config.example.json` 就是 `npm run config:init` 使用的模板。
+
+新前端 icespark 口径不同：页脚以 `footer.items` 为唯一来源；旧 `copyright` / `slogan` / `icp` 与 `site.icp` 仅在其 `items` 全空时兜底，`footer.links` 读回时直接丢弃。详见 API-SURFACE.md §10。
 
 ---
 

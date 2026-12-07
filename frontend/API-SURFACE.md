@@ -22,7 +22,7 @@
 | 身份 | 登录接口 | 存储 | 作用域 |
 |------|----------|------|--------|
 | 业务库用户 / Agent | `POST /api/auth/token` | 业务库 `users` 表 | 绝大多数业务接口 |
-| 配置库超管 | `POST /api/admin/login`（JSON） | 配置库 `config_admins` 表 | `/api/admin/*` 后台接口（业务库不可用时仍可登录） |
+| 配置库超管 | `POST /api/admin/login`（JSON） | 配置库 `config_admins` 表 | `/api/admin/*` 后台接口（业务库不可用时仍可登录）；`/api/admin/site-config*` 例外，用业务库超管（见 §10） |
 | 匿名访客 | 无 | 点赞首次请求时后端生成 `anonymous_token`，前端保存 | 评论（可填 `author_name`）、点赞（`anonymous_token` / `X-Anonymous-Token`） |
 
 - 业务库用户的 `is_superuser` 只决定 `POST /api/auth/register`、`/api/links/*`、`/api/admin/site-config` 等**业务库超管**接口。
@@ -245,7 +245,7 @@ URL 规则：`http(s)://` 绝对链接，或 `/` 开头的站内路径（可指�
 - `footer`：**`items` 是页脚小字的唯一来源**，形如 `[{ "text": "…" }]`，逐字渲染、可增删排序。旧字段 `copyright` / `slogan` / `icp` 与 `site.icp` 只在 `items` 一条非空条目都没有时兜底，已废弃；旧前端的 `footer.links` 已废弃（icespark 读回时直接丢弃，旧前端目前仍在读，见下）。
 - `home` / `about`：两份前端共用；`home` 含 `badge/title/desc/primaryBtn/secondaryBtn/stats/articles`，icespark 另读 `groups/tags/allCard`；`about` 含 `badge/title/desc/techStack`，icespark 另读 `facts/body`（完整字段见 `icespark/src/config/types.ts` 与 `defaults.ts`）。
 
-数组整体替换，缺失字段回退默认。模板见 `frontend/public/site.config.example.json`（模板里的旧页脚字段仅作兼容示例，新配置请用 `footer.items`）。
+数组整体替换，缺失字段回退默认。模板 `frontend/public/site.config.example.json` 仍是**旧前端的页脚形态**（`footer.copyright` / `slogan` / `links`、`site.icp`），旧前端 `npm run config:init` 生成后直接读取这些字段；icespark 读到这些旧字段仅在 `footer.items` 全空时兜底，新配置建议用 `items`（两套前端共用一份配置时注意差异）。
 
 > 后端只负责存 JSON、不校验键结构：body 必须是非空 JSON 对象（空对象 400），序列化后超过 100KB 返回 413。旧前端 `Footer.vue` 目前仍只读 `copyright`/`slogan`/`links`/`icp`，未适配 `items`；两套前端共用同一份配置时需注意。
 
@@ -260,7 +260,7 @@ URL 规则：`http(s)://` 绝对链接，或 `/` 开头的站内路径（可指�
 
 ## 12. 超管后台（旧前端只用到站点配置读写）
 
-前缀 `/api/admin`，除下列公开项外均需 **配置库超管 token**：
+前缀 `/api/admin`，除下列公开项与 §10 的 `/api/admin/site-config*`（业务库超管）外，均需 **配置库超管 token**：
 
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
@@ -346,7 +346,7 @@ URL 规则：`http(s)://` 绝对链接，或 `/` 开头的站内路径（可指�
 | 用户主页 | `GET /api/users/by-username/{username}`、`GET /api/posts/?author_id=` |
 | 关联（外链） | `GET /api/links/` |
 | 站点设置（超管） | `GET|PUT /api/admin/site-config`、`GET /api/admin/site-config/audit-logs` |
-| 后台（新前端可扩展） | `/api/admin/*`（独立超管 token） |
+| 后台（新前端可扩展） | `/api/admin/*`（多为配置库超管 token；`site-config*` 见 §10） |
 
 ---
 
