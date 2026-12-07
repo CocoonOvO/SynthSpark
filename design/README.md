@@ -1,10 +1,11 @@
 # icespark 像素前端 · 设计样机与决议
 
-> 本目录是 **icespark 分支**的新前端设计样机与决策记录。
-> 样机已打通真实后端接口，用于确定视觉方向；方向定稿后再落为正式前端代码。
+> 本目录是 **icespark** 的设计样机与决策记录。
+> **样机已冻结**：正式版是仓库根目录的独立 app `icespark/`，全部页面与交互已由它接管；
+> 样机只作为视觉与交互的参考实现，不再修改。正式版入口、端口与启动命令见根目录 `README.md`，
+> 设计与偏差记录见 [`icespark-ARCHITECTURE.md`](./icespark-ARCHITECTURE.md)。
 >
-> **生产前端已开工**：仓库根目录的 `icespark/` 是独立 app，P0 骨架（构建 / 类型检查 / 独立性门 / 契约漂移门 / 骨架 e2e）已落地，
-> 见 [`icespark-ARCHITECTURE.md`](./icespark-ARCHITECTURE.md) §13。本文件继续只管样机这一摊。
+> 本文件保留样机阶段的历史决议与验收记录；其中「尚待确定」的条目已在 §8 按正式版现状逐项标注。
 
 ---
 
@@ -155,7 +156,7 @@ design/icespark-prototype/
 ├── e2e/gates.mjs               # 回归门：配色 / 焦点 / 术语 / 存储键 / 独立性（21 项断言）
 ├── e2e/round5.mjs              # 第五轮 8 条交互优化的专项验收（41 项断言）
 ├── e2e/round6.mjs              # 第六 / 七轮专项验收（50 项断言，含超管菜单、TAB 遍历、无封面版式、标题不截断）
-├── e2e/shots.mjs               # 出图脚本（29 张）
+├── e2e/shots.mjs               # 出图脚本（31 张）
 ├── scripts/seed-live-posts.py  # 给真实库补几篇带 8bit 像素封面的文章（可选、可重复执行）
 ├── src/styles/tokens.ts        # 唯一调色板（白底浅蓝）+ 场景定义
 ├── src/styles/pixel.css        # 像素铁律 + CRT 质感 + 唯一焦点样式 + 图片画框 + 翻页动效
@@ -182,7 +183,7 @@ design/icespark-prototype/
 └── src/scenes/                 # BootScene / HomeScene / ArticleListScene / LinksScene / AboutScene / ArticleScene
 ```
 
-跑起来：
+跑起来（样机已冻结，只在需要对照视觉 / 交互时启动）：
 
 ```bash
 cd design/icespark-prototype && npm install && npm run dev
@@ -276,9 +277,9 @@ cd design/icespark-prototype && npm install && npm run dev
 
 ## 7. 验证结论（已用无头浏览器实测）
 
-### 第四轮：七条反馈验收（本轮）
+### 第四轮：七条反馈验收
 
-四个可执行套件（都需要 5173 的 dev server）：
+四个验收套件 + 一个出图脚本（都需要跑在 5173 的样机 dev server；脚本里写死了该端口）：
 
 ```bash
 cd design/icespark-prototype
@@ -457,15 +458,22 @@ node e2e/shots.mjs     # 现场出图 31 张 → design/icespark-shots-v3/（本
 ### 样机阶段发现、正式开发需处理的问题
 
 1. ~~正文是 Markdown 原文未渲染~~ → **本轮已接 `markdown-it`**；正式版再加 DOMPurify + 代码高亮
+   → **正式版已加**：`signal/MarkdownBody.vue` 用 markdown-it + DOMPurify 白名单清洗，代码高亮由 `signal/highlight.ts`（highlight.js，懒加载）承担。
 2. `likes.getLikers` 等旧封装路径错误，见 `frontend/API-SURFACE.md` 第 14 节
+   → **正式版不再复用旧封装**：API 层由 `scripts/gen-api-types.mjs` 从后端 OpenAPI 生成 `src/api/schema.d.ts`，契约漂移门（`api:check`）守着。
 3. 头像量化依赖 canvas 读像素，跨域图会回退；正式版需后端支持同源或 CORS
+   → **已迁到后端内置服务**：点阵头像 `/api/services/avatar/`（默认关闭），前端静默退化到「图片头像 → 名字回退」，见架构 §67 / §70。
 4. ~~场景切换不改变 URL~~ → **第 5 轮已接 vue-router**：URL 直达、可分享、浏览器前进后退可用。
    ⚠️ 正式版**必须在部署端配 SPA 回退**（任何路径回 `index.html`），否则刷新 `/posts?page=2` 会 404；
    样机跑在 Vite dev server 上，它自带这条回退，所以样机上不会暴露这个坑
+   → **部署端 SPA 回退仍是上线前提**：正式版同样用 `createWebHistory`，见架构 §8 / §31。
 5. 像素字体为 738KB 全量版本，正式版应子集化到 **123KB**（见第 5 节）
+   → **仍未做**：正式版字体仍是 738.23KB 全量（预算线 800KB，见架构 §14.5 / §62）。
 6. ~~列表页返回靠应用内历史栈、浏览器后退键会退出站点~~ → **已解决**：Q/E、菜单行、浏览器后退键
    现在走的是同一条 `vue-router` 历史
+   → **正式版沿用**：同一条 `vue-router` 历史。
 7. 评论提交、文章编辑仍是演示入口：`POST /api/comments` 匿名可用，编辑器未实现（本轮只保留入口）
+   → **文章编辑已实现**（`/write`，P6）；**评论提交仍未实现**：正式版文章页只读评论，`POST /api/comments` 接口可用。
 
 ### 截图（31 张，跑 `e2e/shots.mjs` 现场出图到 `design/icespark-shots-v3/`；图不入库）
 
@@ -494,16 +502,30 @@ node e2e/shots.mjs     # 现场出图 31 张 → design/icespark-shots-v3/（本
 
 ## 8. 尚待确定
 
+> 样机已冻结。下列条目按正式版 `icespark/` 的现状逐项标注（2026-12）；标注「仍未做 / 维持现状」的，仍需维护者裁决。
+
 - **调色板 A / B 二选一**（或各取所长）—— 现在变量真的生效了，这一项才第一次真正可评
+  → **已定稿（P1）**：白底 + 浅蓝主体，正式版 `icespark/src/styles/tokens.ts` 只保留一套 `PALETTES.icespark`，颜色只许写在该文件（配色门守着）。
 - 8bit 音效默认静音的判断是否合适（现为首次交互询问）
+  → **正式版沿用**：默认关，首次交互弹「音效检查」询问（`icespark/src/machine/SoundPrompt.vue`）。
 - 未实现页面：作者页、个人中心、写作/编辑页、404、后台
+  → **已由正式版接管**：作者页 `/user/:username`（P4）、个人中心 `/profile`（P5）、写作/编辑 `/write/:key?`（P6）、404 `/:pathMatch(.*)*`（P3）、后台 `/admin/site`、`/admin/links`、`/admin/audit`（P5）。
 - 搜索目前是菜单里的一个模式，是否要提升为独立标签页（现在共 4 个 tab）
+  → **维持现状**：正式版仍是 4 个标签（主页 / 文章 / 关联 / 关于），搜索在暂停菜单里。
 - 移动端形态：窄屏下已做单列回退（`18-mobile-posts` 实测可用），但未做触摸手势
+  → **窄屏响应式已迁入正式版**（各页面有 `@media` 断点），**触摸手势仍未做**。
 - 每页条数是否要重新开放 8（需要先解决「焦点移动带动滚动」之外的整屏容量问题）
+  → **仍未开放**：正式版 `PAGE_SIZE_OPTIONS` 仍是 4 / 6。
 - 密码输入目前只有用户名 / 密码两项，未做注册与找回入口
+  → **仍未做**：正式版登录框仍只有用户名 / 密码；注册接口 `POST /api/auth/register` 仅业务库超管可调。
 - ~~**待用户确认**：「设置」是否要登录后才显示~~ → **已确认（第六轮）**：设置任何状态都能进，只是内容收窄为展示相关项
+  → **正式版沿用**：设置弹窗 3 行（音效 / 每页条数 / 动效）。
 - 标签行在窄屏是**横向滚动条**（`18-mobile-posts` 右侧会切掉一两个标签），是否要改成两行折行 / 折叠「更多」
+  → **正式版沿用横向滚动**（未改折行）。
 - ~~TAB 在文章详情页被消费但不动作~~ → **已确认并实现（第六轮）**：TAB 按 DOM 顺序遍历页面内链接
+  → **正式版同样交给原生 Tab 遍历**。
 - **菜单里那三个链接的落点**（`/write`、`/profile?tab=settings`、`/profile?tab=siteConfig`）沿用旧版路径；
   旧版 `ProfileView` 还不认 `?tab=`，正式版要么让 Profile 读这个参数，要么换成独立路由（`/admin/site` 之类）—— 需要维护者定一套
+  → **已定并落地（P5）**：账号与超管入口拆成独立页 `/write`、`/profile`、`/admin/site`、`/admin/links`、`/admin/audit`，不再用 `?tab=`。
 - 路由现在是 `createWebHistory`（真路径）。为兼容静态托管，是否改用 hash 模式（`#/posts`）需要部署方式定下来才能决定
+  → **已定稿**：正式版继续用 `createWebHistory`；代价仍是部署端必须配 SPA 回退（未知路径回 `index.html`），见架构 §8 / §31。
