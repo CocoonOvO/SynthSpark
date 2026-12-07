@@ -7,7 +7,7 @@
 项目名统一 **SynthSpark**，内部标识统一 `synthspark`（`synthspark.db`、`synthspark-backend`、`synthspark-token` 等）。
 
 - 仓库目录名、Python 包名、环境变量、前端存储键、文档全篇**只允许这一种写法**；早期遗留的旧命名已全部废弃，任何文件都不得再出现。
-- 自查命令：`rg -i "synth[_-]?ink" -g "!node_modules" -g "!.venv" -g "!.git" .`，应无任何命中。
+- 自查命令：`rg -i "synth[_-]?ink" -g "!node_modules" -g "!.venv" -g "!.git" .`，应无命中；唯一例外是 `design/icespark-ARCHITECTURE.md` §54.3 记录本机旧测试库名的那句历史说明（不是命名使用，别在新文件里照抄）。
 - 需要引入新命名前先与维护者确认，不要单方面变更。
 
 ## 2. 项目结构
@@ -55,9 +55,12 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|
-| `DATABASE_URL` | `sqlite+aiosqlite:///./synthspark.db` | 业务库连接；**实际以配置库 `database_configs` 行为准**，无配置才回退此值 |
+| `DATABASE_URL` | `sqlite+aiosqlite:///./synthspark.db` | 业务库连接的默认值；**当前启动流程不读它**，见下方说明 |
 | `UPLOAD_DIR` | `./uploads` | 上传目录（相对 backend 目录），可用同名环境变量覆盖 |
 | `MAX_UPLOAD_SIZE` | `10485760`（10MB） | 最大上传大小 |
+
+- **业务库启动口径（现状）**：只有配置库 `database_configs` 存在激活行时才连接业务库；没有时启动只输出告警、不连接，**不回退** `DATABASE_URL`（`app.py` 的 lifespan 不读该配置项）。
+- **SQLite 业务库不可用**：配置库为 SQLite 生成的连接串是 `sqlite+aiosqlite:///...`，而 `create_biz_adapter()` 只识别 `sqlite://...`；即便改成 `sqlite://`，`SQLiteBizAdapter` 也没实现全部抽象方法（实例化即 TypeError）。PostgreSQL 的 `postgresql+asyncpg://` 正常；`DATABASE_URL` 只在测试里由 `TEST_DATABASE_URL` 直接传给 `init_biz_db()`。
 
 ### 4.3 前端环境变量（`frontend/.env`）
 
@@ -68,13 +71,14 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 - **优先级**：后台配置 > `frontend/public/site.config.json` > 内置默认 `frontend/src/config/copywriting.json`；数组整体替换，未配置字段自动回退默认，修改后刷新页面生效。
 - **接口**：`GET /api/site-config`（公开）、`GET|PUT /api/admin/site-config`（业务库超管，同外链接口鉴权）、`GET /api/admin/site-config/audit-logs`（超管查审计，返回 `{ logs, total }`，`total` 是**总条数**：另走一次 `COUNT(*)`，不是本页 `logs` 的长度）。
 - **存储与审计**：后台配置存**配置库 `config.db`** 的 `system_configs`（key=`site_config`）；每次保存记入配置库 `site_config_audit_logs`。
-- **配置段**：`site`（name/title/description/defaultTheme/logo）、`navbar`（logo/navItems）、`footer`（**items**：一份小字条目列表，逐字渲染）、`home`、`about`；模板见 `frontend/public/site.config.example.json`，`npm run config:init` 可生成文件配置。
+- **配置段**：`site`（name/title/description/defaultTheme/logo）、`navbar`（logo/navItems）、`footer`、`home`、`about`；旧前端页脚读 `footer.copyright` / `slogan` / `links`，新前端只认 `footer.items`（见下条）。
+- **两套模板**：旧前端 `frontend/public/site.config.example.json`（页脚是旧字段 `copyright` / `slogan` / `links`）；新前端 `icespark/public/site.config.example.json`（页脚是 `footer.items`）。工作副本 `public/site.config.json` 都已 gitignore；旧前端 `npm run config:init`、新前端 `npm run site:ensure` 可生成，dev / build 也会自动生成且不覆盖已编辑文件。
 - **新前端（icespark）的页脚口径（2026-10-09 定稿，架构 §68.2）**：页脚那一行小字**只**来自 `footer.items`（`{ text }` 数组，可增删挪，版权/口号/备案号就是内置默认给的三条预设条目）。旧字段 `footer.copyright` / `slogan` / `icp` 与 `site.icp`、旧前端的 `footer.links` 都已废弃：前四者只在 `items` 一条有内容的都没有时兜底渲染，编辑器里动一下就会迁进 `items` 并把它们从 JSON 里删掉；`links` 读回时直接丢弃（§68.3）。
-- **管理入口**：Profile 设置页「站点设置」tab。
+- **管理入口**：旧前端 Profile 设置页「站点设置」tab；新前端 icespark 的 `/admin/site`（站点设置）、`/admin/links`（外链）、`/admin/audit`（站点配置审计）。
 
 ## 5. 开发约定
 
-- 提交信息用中文 + 前缀（`feat:` / `fix:` / `chore:`）。
+- 提交信息用中文 + 前缀（`feat:` / `fix:` / `chore:` / `docs:` / `test:` / `style:`；合并分支用 `merge:`）。
 - 所有代码需中文注释，风格自由，禁止出现具体身份信息。
 - 所有 DB 操作：异步 + 事务 + try-except；接口须评估是否鉴权；debug 模式返回详细错误、生产只返回通用错误。
 - 优先复用已有接口；重要改动同步更新本文件对应章节（**不要再新建第二份 Agent 文档**）。
@@ -87,10 +91,11 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 - **冒烟测试**：`tests/test_smoke.py` 需要 8002 活服务，超管账号由 `SMOKE_SUPERUSER_USERNAME` / `SMOKE_SUPERUSER_PASSWORD` 提供，未设置则跳过。
 - **计数口径**：`tests/test_group_tag_counts.py` 三条（标签实时篇数 / 删文章递减与「缓存列写 0 也拦得住删除」/ 分组同一口径）。它们**不复用** `auth_headers` —— 那个 fixture 靠 `POST /api/auth/register` 造号，而注册已改为需超管，它会直接 skip；这批用例自带 `user_headers`（直接写库建号）。
 - **前端（旧，`frontend/`）**：`cd frontend && npm run test:unit`（vitest）。
-- **E2E（旧）**：Playwright（`frontend/playwright.config.ts`，`testDir: ./e2e`）。用 `npx playwright test` 运行——README 里的 `npm run test:e2e` **在 package.json 中并不存在**；dev server 由配置自动拉起（5173），使用 Playwright 内置 chromium（无需系统 Chrome）；版本锁定 `@playwright/test@1.61.1`，升级后需 `npx playwright install chromium`。
+- **E2E（旧）**：Playwright（`frontend/playwright.config.ts`，`testDir: ./e2e`）。命令是 `cd frontend && npx playwright test`——`frontend/package.json` 里**没有** `test:e2e` 脚本，`frontend/README.md` 也已改用这条命令。dev server 由配置自动拉起（5173），使用 Playwright 内置 chromium（无需系统 Chrome）；版本锁定 `@playwright/test@1.61.1`，升级后需 `npx playwright install chromium`。
 - **新前端（icespark）的门**：`cd icespark && npm run check` —— 八段全绿才算过：独立性门 → `tokens:check`（配色无漂移）→ vitest 单测 → oxlint → eslint → `api:check`（契约漂移）→ `vue-tsc` → `check:budget`（性能预算，读构建产物）。单跑某一段直接 `npm run <那一段>`。
-- **新前端的 E2E**：`cd icespark && npx playwright test`。两个 project：`chromium` 跑 dev（5175）上的全部用例，**`preview` 只跑 `production.spec.ts`**（`vite preview` + 刚构建的产物；命令里自带构建）。只想跑 dev 那套：`--project=chromium`。需要真账号的链路（`real-login.spec.ts`）默认跳过，设 `ICESPARK_E2E_USER` / `ICESPARK_E2E_PW` 才会跑。
-- **已知既有失败（勿误判为回归）**：`test_register_api`、`test_integration`、`test_auth::test_register_user_no_data`（注册已改为需超管，用例仍按公开注册断言）；`test_likes`（部分响应结构与状态码变更后的陈旧断言，且 SQLite 适配器未建 likes 表）；`test_seo`（SEOMiddleware 与新版 starlette 不兼容）；`test_smoke`（需活服务）。
+- **新前端的 E2E**：`cd icespark && npx playwright test`。两个 project：`chromium` 跑 dev（5175）上除 `production.spec.ts` 外的用例，**`preview` 只跑 `production.spec.ts`**（`vite preview` + 刚构建的产物；命令里自带构建）。只想跑 dev 那套：`--project=chromium`。需要真账号的链路（`real-login.spec.ts`）默认跳过，设 `ICESPARK_E2E_USER` / `ICESPARK_E2E_PW` 才会跑。
+- **已知既有失败（勿误判为回归；配好测试库的完整基线为 56 failed / 246 passed / 35 skipped，环境不同会有出入）**：`test_register_api`、`test_integration`、`test_auth::test_register_user_no_data`（注册已改为需超管，用例仍按公开注册断言）；`test_likes`（部分响应结构与状态码变更后的陈旧断言，且 SQLite 适配器未建 likes 表）；`test_seo`（SEOMiddleware 与新版 starlette 不兼容）；`test_smoke`（需活服务）。
+- **SQLite 业务库适配器缺口**：`SQLiteBizAdapter` 未实现全部抽象方法（实例化即 TypeError），只定义了 `users` / `posts` / `tags` / `groups` / `post_tags` / `external_links` 六张表，`comments` / `likes` 未建、搜索也不含评论；DB 全量用例请把 `TEST_DATABASE_URL` 指向 PostgreSQL。
 - **本地持久化建议**：psql 免密写 `~/.pgpass`（`localhost:5432:库名:用户名:密码`，权限 600）；测试配置写 `backend/.env`（gitignored）。
 
 ## 7. 运行期事实
@@ -110,7 +115,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 ### 7.3 外链（「关联」页）
 
 - 页面 `/links`，接口 `GET /api/links`（公开）/ `POST|PUT|DELETE`（仅超管 `is_superuser`）；存业务库 `external_links` 表，启动自动建表，默认无数据。
-- URL 规则：`http(s)://` 绝对链接，或 `/` 开头的站内路径（可指向 `/api/services/xxx/` 挂载的同域服务）；拒绝 `//`、`javascript:` 等。管理入口：Profile「外链管理」tab。
+- URL 规则：`http(s)://` 绝对链接，或 `/` 开头的站内路径（可指向 `/api/services/xxx/` 挂载的同域服务）；拒绝 `//`、`javascript:` 等。管理入口：旧前端 Profile「外链管理」tab；新前端 icespark `/admin/links`。
 
 ### 7.4 服务挂载框架
 
@@ -150,7 +155,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 - 评论创建鉴权为可选（`get_current_user_optional`）：未登录需填 `author_name`（1–50 字符，XSS 转义存储），可选 `author_email`（仅存储，不进任何响应）；登录用户提交的匿名字段被忽略。
 - 匿名评论按 IP 限流：24 小时 20 条 + 最小间隔 30 秒，超限 429；常量在 `backend/app/routers/comments.py` 顶部（`ANONYMOUS_COMMENT_DAILY_LIMIT` / `ANONYMOUS_COMMENT_MIN_INTERVAL`），时间比较用数据库相对时间规避时区坑。
 - 数据字段：comments 增加 `author_name` / `author_email` / `ip_address`，`author_id` 可空；likes 增加 `anonymous_token` / `like_type` / `ip_address`，`user_id` 可空。
-- 自动迁移：`PostgresAdapter.ensure_anonymous_features()` 幂等补列，`init_schema()` 末尾调用（后端启动与 `POST /api/admin/database/init` 都会执行）；**SQLite 适配器仍残缺**（评论/likes 表未定义，属既有问题）。
+- 自动迁移：`PostgresAdapter.ensure_anonymous_features()` 幂等补列，`init_schema()` 末尾调用（后端启动与 `POST /api/admin/database/init` 都会执行）；**SQLite 适配器仍残缺**（未实现全部抽象方法，评论/likes 表也未定义，属既有问题）。
 - **时区坑**：历史代码用 `datetime.utcnow()`（naive）写入 timestamptz 列，asyncpg 按会话时区解释会偏差 8 小时；评论创建已改用 `datetime.now(timezone.utc)`，其余模块仍是旧写法（新增代码不要照抄）。
 
 ## 8. 目录级管理（有项目目录权限时）
@@ -158,8 +163,8 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 这类操作直接作用于项目目录，不经过 HTTP。
 
 - **配置库** `backend/config.db`（SQLite）：超管账号 `config_admins`、业务库连接 `database_configs`、系统配置 `system_configs`、超管审计 `config_audit_logs`、站点配置审计 `site_config_audit_logs`；**删除该文件并重启 = 退回全新未初始化状态**（超管账号与站点配置一并重置）。
-- **业务库**由启动时读到的 `database_configs` 行决定（无配置才回退 `DATABASE_URL`）；补建表 `POST /api/admin/database/init`（PG 的 init_schema 是硬编码表列表），切库 `POST /api/admin/database/switch`，总览 `GET /api/admin/setup-status`。
-- **超管账号**默认 `admin` / `123456`（首次登录必须改），登录 `POST /api/admin/login`；首次初始化可用环境变量 `CONFIG_ADMIN_USERNAME` / `CONFIG_ADMIN_PASSWORD` 覆盖。
+- **业务库**由启动时读到的 `database_configs` 激活行决定；无配置时启动只告警、不连接（**不回退** `DATABASE_URL`，原因见 §4.2）；补建表 `POST /api/admin/database/init`（PG 的 init_schema 是硬编码表列表），切库 `POST /api/admin/database/switch`，总览 `GET /api/admin/setup-status`。
+- **超管账号**默认 `admin` / `123456`；`config_admins` 为空时首次初始化会创建，可用环境变量 `CONFIG_ADMIN_USERNAME` / `CONFIG_ADMIN_PASSWORD` 覆盖（已有超管行时不再生效），登录 `POST /api/admin/login`。登录响应只带 `is_default_password` / `security_warning` 提醒：**当前没有强制改密拦截，也没有超管改密接口**——部署必须自己在首次初始化前设好密码（或删库重建时设好环境变量）。
 - **备份 / 恢复**：备份配置库 `cp backend/config.db backend/config.db.bak`，恢复即反向覆盖后重启。
 - **常用 SQL**：`SELECT id, username, is_active FROM config_admins;`；业务库表清单查 `information_schema.tables`（按 schema 过滤）。
 - 管理类接口（超管配置、审计日志、数据库管理）不逐条罗列，细节以 `GET /api/docs`（DEBUG_MODE 下可用）为准。
