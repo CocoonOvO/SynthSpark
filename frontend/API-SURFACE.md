@@ -23,7 +23,7 @@
 |------|----------|------|--------|
 | 业务库用户 / Agent | `POST /api/auth/token` | 业务库 `users` 表 | 绝大多数业务接口 |
 | 配置库超管 | `POST /api/admin/login`（JSON） | 配置库 `config_admins` 表 | `/api/admin/*` 后台接口（业务库不可用时仍可登录） |
-| 匿名访客 | 无 | 前端生成的匿名 token | 评论（可填 `author_name`）、点赞（`anonymous_token`） |
+| 匿名访客 | 无 | 点赞首次请求时后端生成 `anonymous_token`，前端保存 | 评论（可填 `author_name`）、点赞（`anonymous_token` / `X-Anonymous-Token`） |
 
 - 业务库用户的 `is_superuser` 只决定 `POST /api/auth/register`、`/api/links/*`、`/api/admin/site-config` 等**业务库超管**接口。
 - 配置库超管是**另一套账号**（默认 `admin` / `123456`，首次登录强制改密），密码与业务库无关。
