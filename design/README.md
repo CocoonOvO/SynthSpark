@@ -466,9 +466,9 @@ node e2e/shots.mjs     # 现场出图 31 张 → design/icespark-shots-v3/（本
 4. ~~场景切换不改变 URL~~ → **第 5 轮已接 vue-router**：URL 直达、可分享、浏览器前进后退可用。
    ⚠️ 正式版**必须在部署端配 SPA 回退**（任何路径回 `index.html`），否则刷新 `/posts?page=2` 会 404；
    样机跑在 Vite dev server 上，它自带这条回退，所以样机上不会暴露这个坑
-   → **部署端 SPA 回退仍是上线前提**：正式版同样用 `createWebHistory`，见架构 §8 / §31。
+   → **部署端 SPA 回退仍是上线前提**：正式版同样用 `createWebHistory`，见架构 §8 / §36。
 5. 像素字体为 738KB 全量版本，正式版应子集化到 **123KB**（见第 5 节）
-   → **仍未做**：正式版字体仍是 738.23KB 全量（预算线 800KB，见架构 §14.5 / §62）。
+   → **仍未做**：正式版字体仍是 738.23KB 全量（预算线 800KB，见架构 §14.5 / §30.1）。
 6. ~~列表页返回靠应用内历史栈、浏览器后退键会退出站点~~ → **已解决**：Q/E、菜单行、浏览器后退键
    现在走的是同一条 `vue-router` 历史
    → **正式版沿用**：同一条 `vue-router` 历史。
@@ -528,4 +528,4 @@ node e2e/shots.mjs     # 现场出图 31 张 → design/icespark-shots-v3/（本
   旧版 `ProfileView` 还不认 `?tab=`，正式版要么让 Profile 读这个参数，要么换成独立路由（`/admin/site` 之类）—— 需要维护者定一套
   → **已定并落地（P5）**：账号与超管入口拆成独立页 `/write`、`/profile`、`/admin/site`、`/admin/links`、`/admin/audit`，不再用 `?tab=`。
 - 路由现在是 `createWebHistory`（真路径）。为兼容静态托管，是否改用 hash 模式（`#/posts`）需要部署方式定下来才能决定
-  → **已定稿**：正式版继续用 `createWebHistory`；代价仍是部署端必须配 SPA 回退（未知路径回 `index.html`），见架构 §8 / §31。
+  → **已定稿**：正式版继续用 `createWebHistory`；代价仍是部署端必须配 SPA 回退（未知路径回 `index.html`），见架构 §8 / §36。

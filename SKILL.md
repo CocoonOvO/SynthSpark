@@ -66,7 +66,7 @@ description: "SynthSpark 博客 API 操作指南。Invoke when Agent 需要登�
 - 超管读 `GET /admin/site-config`（**业务库超管**，与 `/links/` 写接口同一套鉴权）→ 配置 dict
 - 超管存 `PUT /admin/site-config`（业务库超管）：body 为**整份**非空 JSON 对象，序列化后不得超过 100KB → `{success, message}`；保存记入配置库审计
 - 审计 `GET /admin/site-config/audit-logs?limit=&offset=`（业务库超管；默认 50/0）→ `{logs, total}`，`total` 是总条数而非本页长度
-- 页脚当前口径：`footer.items[]`（`{text}`）是唯一渲染源；旧字段 `copyright`/`slogan`/`icp` 仅在没有非空条目时兜底，`footer.links` 与 `site.icp` 已废弃
+- 页脚当前口径：`footer.items[]`（`{text}`）是唯一渲染源；旧字段 `copyright`/`slogan`/`icp`（备案号还兼容 `site.icp`）仅在没有非空条目时兜底；`footer.links` 已废弃（icespark 读回即丢弃），`site.icp` 已不是主路径，仅在该兜底路径会被读取
 
 ## 7. SEO 管理
 
@@ -77,8 +77,8 @@ description: "SynthSpark 博客 API 操作指南。Invoke when Agent 需要登�
 
 ## 8. 配置库超管（另一套鉴权）
 
-- `POST /admin/login`（公开，**JSON**）：`username`、`password` → 配置库超管令牌；`GET /admin/setup-status`（公开）→ 初始化状态
-- 其余 `/admin/*` 用**配置库超管**的 Bearer 令牌，不是业务库用户令牌：`GET /admin/me`、`POST /admin/logout`、`POST /admin/database`、`GET /admin/database`、`POST /admin/database/test`、`POST /admin/database/connect`、`GET /admin/database/init-status`、`POST /admin/database/init`、`POST /admin/database/switch`、`GET /admin/configs`、`GET|PUT /admin/configs/{key}`、`GET /admin/audit-logs`、`POST /admin/init-wizard/complete`
+- `POST /admin/login`（公开，**JSON**）：`username`、`password` → 配置库超管令牌；`GET /admin/setup-status`（公开）→ 初始化状态；`POST /admin/database/test`（公开，初始化向导登录前测试连接）→ 测试结果
+- 其余 `/admin/*` 用**配置库超管**的 Bearer 令牌，不是业务库用户令牌：`GET /admin/me`、`POST /admin/logout`、`POST /admin/database`、`GET /admin/database`、`POST /admin/database/connect`、`GET /admin/database/init-status`、`POST /admin/database/init`、`POST /admin/database/switch`、`GET /admin/configs`、`GET|PUT /admin/configs/{key}`、`GET /admin/audit-logs`、`POST /admin/init-wizard/complete`
 - 业务库内容操作不需要这套令牌；细节以 `/api/docs` 为准
 
 ## 9. 分页三套并存

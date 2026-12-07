@@ -221,7 +221,7 @@ npm run dev
 后台配置（config.db） > 文件配置（public/site.config.json） > 内置默认（旧前端 copywriting.json / 新前端 defaults.ts）
 ```
 
-两个前端共用后台这一层的存储与接口，但读取的字段形状不同：**新前端 icespark 以 `footer.items` 为准**，旧前端仍读旧的 `footer.copyright` / `slogan` / `links` 与 `site.icp`。
+两个前端共用后台这一层的存储与接口，但读取的字段形状不同：**新前端 icespark 以 `footer.items` 为准**；`items` 一条有内容的都没有时，它才用旧字段兜底（`copyright` / `slogan` / `footer.icp` / `site.icp`）。旧前端仍按旧形状读 `footer.copyright` / `slogan` / `links` 与 `site.icp`。
 
 ### 方式一：后台管理页（推荐）
 
@@ -246,13 +246,13 @@ npm run dev
 
 | 配置段 | 字段 |
 |--------|------|
-| `site` | `name`（浏览器标题中的站点名）、`description`（页面 meta description）由 icespark 使用；`title` / `logo` / `icp` / `defaultTheme` 仅旧前端使用，icespark 不读 |
+| `site` | `name`（浏览器标题中的站点名）、`description`（页面 meta description）由 icespark 使用；`title` / `logo` / `defaultTheme` 仅旧前端（icespark 渲染路径不读）；`icp` 旧前端读，icespark 仅在 `footer.items` 全空时作页脚兜底（旧口径，编辑器迁移时删除） |
 | `navbar` | `navItems[]`（`label` / `path`，icespark 按 `path` 对齐四个标签文字）；`logo` 仅旧前端使用 |
 | `footer` | `items[]`（`{ text }`，**唯一渲染源**，逐字渲染、可增删排序）；旧字段 `copyright` / `slogan` / `icp` 仅在 `items` 一条有内容的都没有时兜底；`footer.links` 仅旧前端使用，icespark 读回即丢弃 |
 | `home` | `title`、`desc`、`stats`、`articles`、`groups`、`tags`、`allCard` 由 icespark 渲染；`badge` / `primaryBtn` / `secondaryBtn` 为旧前端字段，保留但不渲染 |
 | `about` | `facts[]`、`body`（markdown）由 icespark 渲染；`badge` / `title` / `desc` / `techStack` 为旧前端字段，保留但不渲染 |
 
-**页脚口径（2026-10-09 定稿）**：版权、口号、备案号不是三栏，而是 `footer.items` 里的预设条目；编辑器（icespark 站点设置）打开页脚段时，若 `items` 为空而旧字段有值，会就地迁成条目，保存后旧字段从 JSON 中删除。旧字段只在 `items` 全空时兜底渲染，且 `footer.links` 在 icespark 里读回即丢弃。
+**页脚口径（2026-10-09 定稿）**：版权、口号、备案号不是三栏，而是 `footer.items` 里的预设条目；编辑器（icespark 站点设置）打开页脚段时，若 `items` 为空而旧字段有值，会就地迁成条目，保存后旧字段从 JSON 中删除。旧字段只在 `items` 全空时兜底渲染（备案号还兼容 `site.icp`），且 `footer.links` 在 icespark 里读回即丢弃。
 
 ### 覆盖规则
 
