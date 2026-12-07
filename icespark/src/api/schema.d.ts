@@ -3,7 +3,7 @@
  * 生成：npm run api:gen      校验：npm run api:check
  * 契约来源：http://localhost:8002/api/openapi.json
  * 契约摘要：63 paths / 89 operations / 50 schemas
- * 契约指纹：sha256:b2c3a371cc38afbb
+ * 契约指纹：sha256:550142915377ad89
  */
 
 export interface paths {
