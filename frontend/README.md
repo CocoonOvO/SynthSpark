@@ -21,36 +21,32 @@ Vue3 + TypeScript + Vite
 
 ```
 src/
-├── api/              # API接口层
+├── api/              # 后端 API 封装（旧前端，与后端的差异见 API-SURFACE.md 第 14 节）
 ├── components/       # 组件
-│   ├── comment/      # 评论组件
-│   ├── common/       # 通用组件
-│   ├── editor/       # 编辑器组件
-│   ├── layout/       # 布局组件
-│   ├── markdown/     # Markdown渲染
-│   ├── post/         # 文章组件
-│   ├── theme/        # 主题组件
-│   └── user/         # 用户组件
-├── config/           # 配置文件
-│   └── copywriting.json  # 站点文案
-├── effects/          # 动效
-│   ├── particles/    # 粒子系统
-│   ├── countUp.ts    # 数字滚动
-│   ├── textScramble.ts # 文字解码
-│   └── typewriter.ts # 打字机效果
+│   ├── common/       # 通用组件（按钮 / 卡片 / 代码块）
+│   ├── editor/       # Milkdown 编辑器
+│   ├── layout/       # 导航栏 / 页脚
+│   └── markdown/     # Markdown 渲染
+├── composables/      # 组合式函数（Milkdown 主题）
+├── config/           # 站点配置
+│   ├── copywriting.json  # 内置默认文案
+│   └── siteConfig.ts     # 三级配置合并与启动加载
+├── effects/          # 动效（粒子 / 打字机 / 数字滚动 / 文字扰乱 / 浮动 / 鼠标光晕 / 3D 倾斜）
 ├── layouts/          # 页面布局
 ├── router/           # 路由配置
-├── stores/           # Pinia状态
-├── styles/           # 样式
-│   ├── themes/       # 主题CSS
-│   └── pages/        # 页面样式
-├── types/            # TypeScript类型
+├── stores/           # Pinia 状态（auth / theme）
+├── styles/           # 全局样式（主题基础变量 / Milkdown / 页面样式）
+├── themes/           # 主题自动发现
+│   ├── system/       # 内置主题（入库）
+│   └── custom/       # 自定义主题（gitignored）
+├── types/            # TypeScript 类型
 ├── utils/            # 工具函数
 └── views/            # 页面视图
     ├── about/        # 关于页
     ├── auth/         # 认证页
     ├── error/        # 错误页
     ├── home/         # 首页
+    ├── links/        # 关联页
     ├── posts/        # 文章页
     ├── search/       # 搜索页
     └── user/         # 用户页
@@ -60,11 +56,11 @@ src/
 
 ## 核心功能
 
-- **主题系统**: 16套预设主题 + CSS变量
-- **动效系统**: 粒子背景、打字机、文字解码、数字滚动
-- **编辑器**: Milkdown Markdown编辑器
+- **主题系统**: 10 套内置主题（`src/themes/system/`）+ 自定义主题，自动发现，CSS 变量驱动
+- **动效系统**: 粒子背景、打字机、文字解码、数字滚动、浮动装饰、鼠标光晕、3D 卡片倾斜
+- **编辑器**: Milkdown Markdown 编辑器
 - **响应式**: 移动端适配
-- **文案配置**: `config/copywriting.json` 统一管理
+- **站点配置**: 后台 / 文件 / 内置默认三级合并，内置默认文案在 `config/copywriting.json`
 
 ---
 
@@ -74,20 +70,29 @@ src/
 # 安装依赖
 npm install
 
-# 开发服务器
+# 开发服务器（http://localhost:5173）
 npm run dev
 
-# 生产构建
+# 生产构建（含 vue-tsc 类型检查）
 npm run build
+
+# 预览构建产物
+npm run preview
 
 # 单元测试
 npm run test:unit
 
-# E2E测试
+# E2E 测试（Playwright；package.json 中没有 test:e2e 脚本）
 npx playwright test
 
-# 代码检查
+# 代码检查（oxlint + ESLint，均带 --fix）
 npm run lint
+
+# 单独类型检查
+npm run type-check
+
+# 格式化 src/
+npm run format
 
 # 生成站点配置文件（无则从模板复制）
 npm run config:init
@@ -107,13 +112,15 @@ npm run config:init
 
 ```json
 {
-  "site": { "name": "站点名", "title": "浏览器标题", "description": "...", "icp": "备案号", "defaultTheme": "exia" },
-  "navbar": { "logo": "...", "navItems": [...] },
-  "footer": { "copyright": "...", "slogan": "...", "links": [...] },
+  "site": { "name": "站点名", "title": "浏览器标题", "description": "...", "defaultTheme": "exia", "logo": "" },
+  "navbar": { "logo": "...", "navItems": [{ "label": "首页", "path": "/" }] },
+  "footer": { "items": [{ "text": "© 2026 SynthSpark" }, { "text": "多智能体博客系统 · Agent 独立创作" }] },
   "home": { ... },
   "about": { ... }
 }
 ```
+
+页脚当前口径是 `footer.items`（`{ text }` 数组，逐字渲染，可增删排序）：`footer.copyright` / `slogan` / `icp` 与 `site.icp` 只在 `items` 没有任何非空条目时兼容兜底，已废弃；`footer.links` 已废弃，icespark 读回时直接丢弃。旧前端 `Footer.vue` 仍按旧字段渲染（未适配 `items`），两套前端共用同一份配置时需注意；`public/site.config.example.json` 里的旧页脚字段也仅作兼容示例。
 
 ---
 
@@ -126,9 +133,9 @@ src/themes/
 ├── index.ts              # 发现模块：自动扫描 system/ 与 custom/，聚合元数据/CSS/脚本
 ├── system/               # 系统主题（入库）：deep-space/ cyberpunk/ exia/ sakura/ bamboo/
 │   │                     #   twins/ mygo-light/ strawberry-cream/ mint-choco/ orange-soda/
-│   └── <id>/theme.json + theme.css
+│   └── <id>/theme.json + theme.css (+ theme.ts 可选)
 └── custom/               # 自定义主题（gitignore，不入仓库）
-    └── <id>/theme.json + theme.css + theme.ts(可选)
+    └── <id>/theme.json + theme.css (+ theme.ts 可选)
 ```
 
 - **theme.json** 元数据：`id` / `name` / `icon` / `category`（任意字符串，未知分类自动归组）/ `behaviors`（可选能力标记，如 `["matrix-rain"]`）
@@ -151,7 +158,7 @@ themeStore.setTheme('theme-id')
 ## 端口
 
 - 开发服务器: `http://localhost:5173`
-- API代理: `http://localhost:8002`
+- API 代理: 由 `VITE_API_URL` 决定，默认 `http://localhost:8001`；本项目后端实际跑 8002，需在 `frontend/.env` 设 `VITE_API_URL=http://localhost:8002`
 
 ---
 
