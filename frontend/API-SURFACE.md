@@ -26,7 +26,7 @@
 | 匿名访客 | 无 | 点赞首次请求时后端生成 `anonymous_token`，前端保存 | 评论（可填 `author_name`）、点赞（`anonymous_token` / `X-Anonymous-Token`） |
 
 - 业务库用户的 `is_superuser` 只决定 `POST /api/auth/register`、`/api/links/*`、`/api/admin/site-config` 等**业务库超管**接口。
-- 配置库超管是**另一套账号**（默认 `admin` / `123456`，首次登录强制改密），密码与业务库无关。
+- 配置库超管是**另一套账号**（默认 `admin` / `123456`），密码与业务库无关。登录响应会带 `is_default_password` / `security_warning` 提醒，但当前**没有强制改密拦截，也没有超管改密接口**；部署方应通过 `CONFIG_ADMIN_USERNAME` / `CONFIG_ADMIN_PASSWORD` 环境变量在首次初始化时设置，或直接修改配置库来更换密码，不要依赖“首次登录强制改密”。
 
 ### 动态挂载与静态资源
 
