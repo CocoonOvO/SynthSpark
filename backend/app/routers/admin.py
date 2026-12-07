@@ -610,7 +610,8 @@ async def test_database_connection(
     测试数据库连接
 
     用于在保存配置前测试连接是否可用。此接口需配置库超管认证，
-    且仅支持 PostgreSQL，连接 URL 仅允许 postgresql:// 或 postgres:// 协议。
+    且仅支持 PostgreSQL，连接 URL 仅允许 postgresql://、postgres://
+    及其 +asyncpg 变体协议。
 
     Args:
         request: FastAPI请求对象（供限流使用）
@@ -633,10 +634,10 @@ async def test_database_connection(
 
     if payload.url:
         scheme = urlparse(payload.url.strip()).scheme.lower()
-        if scheme not in {"postgresql", "postgres"}:
+        if scheme not in {"postgresql", "postgres", "postgresql+asyncpg", "postgres+asyncpg"}:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="数据库连接 URL 仅支持 postgresql:// 或 postgres:// 协议"
+                detail="数据库连接 URL 仅支持 PostgreSQL 协议（postgresql://、postgres:// 及 +asyncpg 变体）"
             )
 
     try:

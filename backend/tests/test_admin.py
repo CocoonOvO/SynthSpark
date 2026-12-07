@@ -209,17 +209,21 @@ async def test_database_test_rejects_business_token(admin_client, monkeypatch):
     [
         "postgresql://synthspark:secret@db.internal:5432/synthspark",
         "postgres://synthspark:secret@db.internal:5432/synthspark",
+        "postgresql+asyncpg://synthspark:secret@db.internal:5432/synthspark",
+        "postgres+asyncpg://synthspark:secret@db.internal:5432/synthspark",
     ],
 )
 async def test_database_test_admin_reaches_connection_attempt(admin_client, monkeypatch, url):
     calls = []
+    connects = []
 
     class _Adapter:
         def __init__(self, dsn, schema="public"):
+            self.dsn = dsn
             calls.append(dsn)
 
         async def connect(self):
-            return None
+            connects.append(self.dsn)
 
         async def disconnect(self):
             return None
@@ -234,6 +238,7 @@ async def test_database_test_admin_reaches_connection_attempt(admin_client, monk
     assert response.status_code == status.HTTP_200_OK
     assert response.json()["success"] is True
     assert calls == [url]
+    assert connects == [url]
 
 
 @pytest.mark.asyncio
@@ -290,7 +295,7 @@ async def test_database_test_rejects_non_postgresql_db_type(admin_client, monkey
         "mysql://synthspark:secret@db.internal:3306/synthspark",
         "sqlite:///./synthspark.db",
         "http://127.0.0.1:8002/api/admin/setup-status",
-        "postgresql+asyncpg://synthspark:secret@db.internal:5432/synthspark",
+        "file:///etc/passwd",
     ],
 )
 async def test_database_test_rejects_non_postgresql_url_scheme(admin_client, monkeypatch, url):
