@@ -55,10 +55,10 @@ export async function fetchPost(key: string): Promise<Post> {
   const slugPath = `/posts/slug/${encodeURIComponent(key)}`
 
   try {
-    return await getJson<Post>(looksLikeId ? idPath : slugPath)
+    return await getJson<Post>(looksLikeId ? idPath : slugPath, { auth: true })
   } catch {
     // 两个接口都失败时这里会抛出第二个错误，由 store 决定怎么退化
-    return await getJson<Post>(looksLikeId ? slugPath : idPath)
+    return await getJson<Post>(looksLikeId ? slugPath : idPath, { auth: true })
   }
 }
 

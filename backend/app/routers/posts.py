@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from ..db_manager import db_manager
 from ..models.post import Post, PostCreate, PostUpdate, PostListItem, PostListResponse
 from ..models.user import User
-from .auth import get_current_active_user, get_current_active_superuser
+from .auth import get_current_active_user, get_current_active_superuser, get_current_user_optional
 from ..utils.slug import generate_slug, is_valid_slug
 
 router = APIRouter()
@@ -151,8 +151,15 @@ async def get_post_list_item(post_data: dict) -> PostListItem:
     return PostListItem(**post_data)
 
 
+def _can_view_unpublished(post: Post, current_user: Optional[User]) -> bool:
+    if current_user is None:
+        return False
+    return post.author_id == current_user.id or current_user.is_superuser
+
+
 @router.get("/", response_model=PostListResponse, summary="获取文章列表")
 async def list_posts(
+    current_user: Annotated[Optional[User], Depends(get_current_user_optional)],
     skip: int = Query(0, ge=0, description="跳过数量"),
     limit: int = Query(20, ge=1, le=100, description="返回数量"),
     group_id: Optional[UUID] = Query(None, description="按分组筛选（UUID）"),
@@ -175,7 +182,9 @@ async def list_posts(
     """
     # 构建筛选条件
     filters = {}
-    if status:
+    if not (current_user and current_user.is_superuser):
+        filters["status"] = "published"
+    elif status:
         filters["status"] = status
     # 转成字符串再下传：asyncpg 会按 UUID 列自动解析，
     # 而 SQLite 系适配器（测试库）不认 uuid.UUID 对象
@@ -235,6 +244,7 @@ async def list_posts(
 
 @router.get("/count", summary="获取文章数量")
 async def count_posts(
+    current_user: Annotated[Optional[User], Depends(get_current_user_optional)],
     group_id: Optional[UUID] = Query(None, description="按分组筛选（UUID）"),
     tag: Optional[str] = Query(None, description="按标签筛选"),
     status: Optional[str] = Query("published", description="文章状态")
@@ -246,7 +256,9 @@ async def count_posts(
     """
     # 构建筛选条件
     filters = {}
-    if status:
+    if not (current_user and current_user.is_superuser):
+        filters["status"] = "published"
+    elif status:
         filters["status"] = status
     if group_id:
         filters["group_id"] = str(group_id)
@@ -345,7 +357,8 @@ async def get_my_posts(
 
 @router.get("/{post_id}", response_model=Post, summary="获取文章详情")
 async def get_post(
-    post_id: str
+    post_id: str,
+    current_user: Annotated[Optional[User], Depends(get_current_user_optional)]
 ) -> Post:
     """
     获取指定文章的详细内容
@@ -360,16 +373,24 @@ async def get_post(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="文章不存在"
         )
+
+    if post.status != "published" and not _can_view_unpublished(post, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文章不存在"
+        )
     
     # 增加浏览计数
-    await db_manager.db.increment_view_count(post_id)
+    if post.status == "published":
+        await db_manager.db.increment_view_count(post_id)
     
     return post
 
 
 @router.get("/slug/{slug}", response_model=Post, summary="通过slug获取文章")
 async def get_post_by_slug(
-    slug: str
+    slug: str,
+    current_user: Annotated[Optional[User], Depends(get_current_user_optional)]
 ) -> Post:
     """
     通过slug获取文章详情
@@ -398,9 +419,16 @@ async def get_post_by_slug(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="文章不存在"
         )
+
+    if post.status != "published" and not _can_view_unpublished(post, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文章不存在"
+        )
     
     # 增加浏览计数
-    await db_manager.db.increment_view_count(post_id)
+    if post.status == "published":
+        await db_manager.db.increment_view_count(post_id)
     
     return post
 
