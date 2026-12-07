@@ -3604,7 +3604,7 @@ login-submit → Shift+Tab → 还是 login-submit（不动）
 
 ### 54.3 顺带发现（未处理，属部署/环境侧）
 
-本机 PostgreSQL 里还留着一个 `synthink_test` 数据库（**旧命名**，§1 已废弃的那种）。
+本机 PostgreSQL 里还留着一个按**旧命名**（§1 已废弃写法）拼的测试库。
 它不在仓库里、也没有任何代码引用（`.env` 的 `TEST_DATABASE_URL` 指向 `synthspark_test`），
 所以不影响任何门；要不要删掉由维护者定（删库是不可逆操作，不擅自做）。
 

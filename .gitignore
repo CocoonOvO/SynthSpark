@@ -129,7 +129,9 @@ t_data.py
 reset_seo_tables.py
 
 # Demo files
+# 复数/单数都挡：前者是已删除的旧演示目录，后者是本机遗留的空壳（仅 node_modules 缓存）
 frontend-demos/
+frontend-demo/
 query/
 design-system/
 
@@ -182,7 +184,7 @@ design/icespark-prototype/scripts/_covers/
 design/icespark-shots*/
 
 # icespark 生产前端：源码、生成物（src/api/schema.d.ts、tokens.generated.css）与锁文件入库；
-# 依赖、构建/测试产物、像素字体（756KB 二进制，由 scripts/ensure-font.mjs 备好）不入库
+# 依赖、构建/测试产物不入库（像素字体的口径见下）
 icespark/dist/
 icespark/test-results/
 icespark/playwright-report/
