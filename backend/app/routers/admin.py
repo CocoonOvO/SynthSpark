@@ -9,8 +9,11 @@ Attributes:
 """
 from datetime import datetime
 from typing import Optional, List, Dict, Any
+from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from pydantic import BaseModel, Field
+from slowapi import Limiter
+from slowapi.util import get_remote_address
 
 from ..config_db import (
     config_db_manager, ConfigAdmin, config_admin_auth,
@@ -23,6 +26,8 @@ from ..utils.ip import get_client_ip  # 统一IP获取（原本地实现已迁�
 
 
 router = APIRouter(prefix="/admin", tags=["Admin - 超管配置"])
+
+database_test_limiter = Limiter(key_func=get_remote_address)
 
 
 def format_datetime(dt: Optional[datetime]) -> Optional[str]:
@@ -586,36 +591,65 @@ async def create_database_config(
     "/database/test",
     response_model=TestConnectionResponse,
     summary="测试数据库连接",
-    description="测试数据库连接是否可用。公开接口，无需认证。",
+    description="测试数据库连接是否可用，仅支持 PostgreSQL。需配置库超管认证。",
     responses={
-        200: {"description": "测试完成", "model": TestConnectionResponse}
+        200: {"description": "测试完成", "model": TestConnectionResponse},
+        401: {"description": "未认证或令牌无效"},
+        403: {"description": "账号已被禁用"},
+        422: {"description": "数据库类型或连接 URL 不受支持"},
+        429: {"description": "请求过于频繁"}
     }
 )
+@database_test_limiter.limit(get_settings().RATE_LIMIT_LOGIN)
 async def test_database_connection(
-    request: DatabaseConfigRequest
+    request: Request,
+    payload: DatabaseConfigRequest,
+    admin: ConfigAdmin = Depends(require_config_admin)
 ) -> TestConnectionResponse:
     """
     测试数据库连接
-    
-    用于在保存配置前测试连接是否可用。此接口无需认证。
-    
+
+    用于在保存配置前测试连接是否可用。此接口需配置库超管认证，
+    且仅支持 PostgreSQL，连接 URL 仅允许 postgresql://、postgres://
+    及其 +asyncpg 变体协议。
+
     Args:
-        request: 数据库配置请求数据
-        
+        request: FastAPI请求对象（供限流使用）
+        payload: 数据库配置请求数据
+        admin: 当前登录的超管（通过依赖注入获取）
+
     Returns:
         TestConnectionResponse: 连接测试结果
+
+    Raises:
+        HTTPException: 422 - 数据库类型或连接 URL 不受支持
     """
     settings = get_settings()
+
+    if payload.db_type != DatabaseType.POSTGRESQL:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="仅支持 PostgreSQL 数据库"
+        )
+
+    if payload.url:
+        scheme = urlparse(payload.url.strip()).scheme.lower()
+        if scheme not in {"postgresql", "postgres", "postgresql+asyncpg", "postgres+asyncpg"}:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="数据库连接 URL 仅支持 PostgreSQL 协议（postgresql://、postgres:// 及 +asyncpg 变体）"
+            )
+
     try:
         config = DatabaseConfig(
             name="test",
-            db_type=request.db_type,
-            host=request.host,
-            port=request.port,
-            database=request.database,
-            username=request.username,
-            password=request.password,
-            url=request.url
+            db_type=payload.db_type,
+            host=payload.host,
+            port=payload.port,
+            database=payload.database,
+            username=payload.username,
+            password=payload.password,
+            url=payload.url
         )
         
         # 尝试连接
