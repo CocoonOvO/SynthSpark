@@ -29,10 +29,18 @@
 | 服务 | 端口 | 命令 |
 |------|------|------|
 | 后端 | 8002 | `cd backend && uv sync --all-groups && uv run python -m uvicorn app.main:app --host 0.0.0.0 --port 8002 --reload` |
-| 旧前端 | 5173 | `cd frontend && npm run dev` |
-| 交互样机 | 5173 之外另起 | `cd design/icespark-prototype && npx vite --port 5173`（只作参考，别改它） |
-| **新前端（icespark）** | **5175** | `cd icespark && npm run dev`（`vite.config.ts` 把 `/api` 代理到 8002） |
-| 新前端产物预览 | 4175 | `cd icespark && npm run build && npx vite preview --port 4175`（同样代理 `/api`） |
+| **新前端（icespark，默认前端）** | **5174** | `cd icespark && npm run dev`（固定端口、`strictPort`；`vite.config.ts` 把 `/api` 代理到 8002） |
+| 新前端产物预览 | 4175 | `cd icespark && npm run build && npx vite preview --port 4175 --strictPort`（同样代理 `/api`） |
+| 旧前端（按需，不默认启动） | 5173 | `cd frontend && npm run dev` |
+| 交互样机（仅参考，不默认启动） | 5173 | `cd design/icespark-prototype && npx vite --port 5173`（与旧前端互斥，只作参考，别改它） |
+
+### 3.1 开发环境约定（避免重复启动）
+
+- 项目默认开发环境固定为 **后端 8002 + 前端 icespark 5174**，只启动这一套；不要另起额外前端端口。
+- 启动前先检查是否已有实例：`ss -ltnp | grep -E ':(8002|5174)\b'`（或直接访问对应 URL）。已有实例直接复用，**不要重复启动**；需要重启先停掉旧进程。
+- icespark 的 5174 在 `vite.config.ts` 中配合 `strictPort`：端口被占用时直接失败，不会自动漂移去别的端口。
+- 旧前端 `frontend/` 与冻结样机 `design/icespark-prototype/` 共用 Vite 默认 5173，**不属于默认开发环境、默认不启动**；仅在兼容/对照时按需二选一单独启动，不要与默认前端重复启动。
+- 产物预览固定 4175：`npm run build && npx vite preview --port 4175 --strictPort`，同样先查占用再启动。
 
 新前端的像素字体 `icespark/public/fonts/ark-pixel-12px-zh-hans.woff2`（756KB）**已入库**（同目录带 `OFL.txt`），
 新 clone 零配置。它曾一度不入库，导致"配置新前端的 agent 拿到裸报错"—— 改口径的理由与出处记在
@@ -93,7 +101,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 - **前端（旧，`frontend/`）**：`cd frontend && npm run test:unit`（vitest）。
 - **E2E（旧）**：Playwright（`frontend/playwright.config.ts`，`testDir: ./e2e`）。命令是 `cd frontend && npx playwright test`——`frontend/package.json` 里**没有** `test:e2e` 脚本，`frontend/README.md` 也已改用这条命令。dev server 由配置自动拉起（5173），使用 Playwright 内置 chromium（无需系统 Chrome）；版本锁定 `@playwright/test@1.61.1`，升级后需 `npx playwright install chromium`。
 - **新前端（icespark）的门**：`cd icespark && npm run check` —— 八段全绿才算过：独立性门 → `tokens:check`（配色无漂移）→ vitest 单测 → oxlint → eslint → `api:check`（契约漂移）→ `vue-tsc` → `check:budget`（性能预算，读构建产物）。单跑某一段直接 `npm run <那一段>`。
-- **新前端的 E2E**：`cd icespark && npx playwright test`。两个 project：`chromium` 跑 dev（5175）上除 `production.spec.ts` 外的用例，**`preview` 只跑 `production.spec.ts`**（`vite preview` + 刚构建的产物；命令里自带构建）。只想跑 dev 那套：`--project=chromium`。需要真账号的链路（`real-login.spec.ts`）默认跳过，设 `ICESPARK_E2E_USER` / `ICESPARK_E2E_PW` 才会跑。
+- **新前端的 E2E**：`cd icespark && npx playwright test`。两个 project：`chromium` 跑 dev（5174）上除 `production.spec.ts` 外的用例，**`preview` 只跑 `production.spec.ts`**（`vite preview` + 刚构建的产物；命令里自带构建）。只想跑 dev 那套：`--project=chromium`。需要真账号的链路（`real-login.spec.ts`）默认跳过，设 `ICESPARK_E2E_USER` / `ICESPARK_E2E_PW` 才会跑。
 - **已知既有失败（勿误判为回归；配好测试库的完整基线为 56 failed / 246 passed / 35 skipped，环境不同会有出入）**：`test_register_api`、`test_integration`、`test_auth::test_register_user_no_data`（注册已改为需超管，用例仍按公开注册断言；`test_integration` 的旧断言还含「匿名读草稿详情应 200」，与新的草稿可见性口径冲突，仍属既有失败而非回归）；`test_likes`（部分响应结构与状态码变更后的陈旧断言，且 SQLite 适配器未建 likes 表）；`test_seo`（SEOMiddleware 与新版 starlette 不兼容）；`test_smoke`（需活服务）。
 - **SQLite 业务库适配器缺口**：`SQLiteBizAdapter` 未实现全部抽象方法（实例化即 TypeError），只定义了 `users` / `posts` / `tags` / `groups` / `post_tags` / `external_links` 六张表，`comments` / `likes` 未建、搜索也不含评论；DB 全量用例请把 `TEST_DATABASE_URL` 指向 PostgreSQL。
 - **本地持久化建议**：psql 免密写 `~/.pgpass`（`localhost:5432:库名:用户名:密码`，权限 600）；测试配置写 `backend/.env`（gitignored）。
@@ -186,6 +194,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 | 配置库损坏 | 删除 `backend/config.db` 后重启重新配置 |
 | 权限不足 403 | Token 是否过期、用户角色（管理类接口全靠 `is_superuser`） |
 | 前端 /api 全部 404 | 旧前端：`frontend/.env` 的 `VITE_API_URL` 是否指向 8002；新前端（icespark）：`icespark/vite.config.ts` 的 `server.proxy` / `preview.proxy` 是否指向 8002 |
+| 前端端口被占 / 疑似重复启动 | 先查是否已有 5174（或旧前端/样机的 5173）实例并复用，不要重复启动；icespark 固定 5174（`strictPort`），端口被占会直接失败，不要改端口或另起额外前端端口 |
 | 业务库缺表 | 超管登录后调 `POST /api/admin/database/init` 补建 |
 | `init-wizard` 报错 | 2026-08-06 已修 pydantic `schema` 序列化 bug；仍异常看控制台日志 |
 | 后端启动即崩 | `backend/.env` 缺少 `SECRET_KEY` |

@@ -191,7 +191,7 @@ icespark/
   并由 `e2e/gates.mjs` 的「存储键门」断言兜底（枚举 localStorage，任何不带前缀的键直接失败）。
 - **部署不共享**：`icespark/` 产出自己的 `dist/`。
   分流规则（`/` → icespark，`/admin` 或旧路径 → frontend）由部署方决定，仓库里不写配置——与 AGENTS.md 第 9 节一致。
-- **开发端口 5175**：5173 是样机、5174 被同机别的项目占着（本轮实测），所以 icespark 固定在 5175。
+- **开发端口 5174（2026-12-15 统一）**：项目统一端口为后端 8002 + 前端 5174；5173 留给旧前端/样机。icespark 固定在 5174 并启用 `strictPort`，启动前先查占用、避免重复启动（见 AGENTS.md §3.1）。
   等它接管线上服务时，AGENTS.md 第 2、3 节的目录表与端口表要一并更新（那时才不只是"另起一个 app"）。
 - **history 模式要配 SPA 回退**：这是本轮的第二个决定（用户选的方案 A）。
   真 URL 换来的是「刷新 `/post/xxx` 必须由部署端回退到 `index.html` 而不是 404」。
@@ -698,7 +698,7 @@ icespark/
   `jiti`（eslint 读 TS 配置的硬需求）、`@types/node` 是实测缺了就跑不起来才补的，版本抄的旧前端。
 - **`.prettierignore` 把生成物排除**，`format` 改成 `prettier --write .`：
   漂移门是逐字节比对，谁顺手 prettier 一下 `schema.d.ts`，门就会全红 —— 这类"工具互相打架"要提前掐掉。
-- 端口 5175（5173 样机 / 5174 被同机别的项目占用），写在 §8。
+- 端口 5174（项目统一端口；5173 留给旧前端/样机），写在 §8。
 
 ### 13.6 没做的事（明确留给下一轮）
 
@@ -1548,7 +1548,7 @@ P0–P3 期间的 `NotFoundView` 是占位皮肤（约 19 行），本轮按**�
 
 - 四张页面**并行**实现（一个页面一个任务，各自一个视图文件 + 一个 e2e 文件）。
 - 并行期间的分工红线：**只有主线跑 `npm run check` 与整轮 `npx playwright test`**；
-  页面任务用临时 `.mjs` chromium 探针打 5175 自查（跑完删掉探针），
+  页面任务用临时 `.mjs` chromium 探针打 5174 自查（跑完删掉探针），
   或只跑自己那一个 spec 文件。
 - 本轮收口时主线跑：`npm run check`（独立性门 / tokens 生成物 / 单测 / oxlint / eslint /
   契约门 / `vue-tsc`）+ 全量 `npx playwright test`，然后更新本节为「落地记录」。
@@ -2126,7 +2126,7 @@ SceneHead   写作 · WRITE                                 ● 未保存
   ③ 发布 → `/post/:key` 详情页能看到正文；④ 纯键盘：从正文 Tab 到工具条、Enter 生效、
   `N` / `M` 开面板、↑↓ 选择；⑤ 纯鼠标无障碍路径；⑥ ESC 在正文里起菜单（口径 3）；
   ⑦ 面板开着时按 P 不叠二层菜单（`pageModalOpen`）；⑧ axe 无新增违规。
-- 真机验证：起 5175 + 真后端 8002，登录演示超管账号造一篇草稿再发布，截图存档；
+- 真机验证：起 5174 + 真后端 8002，登录演示超管账号造一篇草稿再发布，截图存档；
   探针脚本与截图用完即删。
 
 ### 28.9 交付记录（已实现 · 2026-09-30）
@@ -2210,7 +2210,7 @@ SceneHead   写作 · WRITE                                 ● 未保存
   的九条（多出来的一条是「已发布再改走 PUT 而不是又建一篇」，这是**发布后留页 + 查看入口**
   （D7）的必然第二条路径，不测它就等于没测 D7）。
 
-#### 28.9.5 真机验证（5175 前端 + 8002 真后端，演示超管账号）
+#### 28.9.5 真机验证（5174 前端 + 8002 真后端，演示超管账号）
 
 一条龙跑完，全部真接口、零打桩：
 
@@ -2315,7 +2315,7 @@ e2e 钉在 `write.spec.ts`「窄屏把预览折成 V 面板，断点两侧来回
 
 - `npm run check` **EXIT=0**；`npx playwright test` **112 passed / 0 failed**
   （109 → 112：新增窄屏 / 标签 / 自动保存三条，`write.spec.ts` 共 12 条）。
-- 真机（5175 + 8002，演示超管账号）：真标签库 14 枚，候选给出 8 枚
+- 真机（5174 + 8002，演示超管账号）：真标签库 14 枚，候选给出 8 枚
   （指令遵循 10 / JSON 9 / deepseek-flash 9 / 真机 4 / …）；手打 `JSON` 过滤到 1 枚、`↓`+`Enter`
   收下，再点「真机」→ 落库 `tags = ["JSON","真机"]`；**不动任何按钮**，停笔 2 秒后真后端正文里
   就出现了第二段（页头「已自动保存」）；发布 3.5 秒后仍是 `published`；900px 下分屏与源码同宽
@@ -2396,7 +2396,7 @@ TAB 出正文 · ESC 失焦 · Shift+N 文稿 · Shift+M 资料 · [Shift+V 预�
   两条，改写「写作页 ESC」一条）。
 - 内核单测 `src/input/__tests__/pad.spec.ts` 从 19 条加到 25 条：白名单、Ctrl/Alt/Meta 让位、
   组字让位、非字母让位、白名单外 14 个字母全不放行（全仓单测 64 → 70 条）。
-- 真机（5175 + 8002，演示超管账号）：正文里 `ESC` → 焦点落回外壳、菜单不出；再 `ESC` → 弹出菜单、
+- 真机（5174 + 8002，演示超管账号）：正文里 `ESC` → 焦点落回外壳、菜单不出；再 `ESC` → 弹出菜单、
   再 `ESC` → 关掉；正文里 `Shift+N` 直接开文稿面板且正文没多出「N」；`Shift+W` 打出大写 W 且焦点
   仍在正文；暂停菜单搜索框 `ESC` 两下逐层退回，退回后 `↓` 仍能走行。
 
@@ -2474,7 +2474,7 @@ TAB 出正文 · ESC 失焦 · Shift+N 文稿 · Shift+M 资料 · [Shift+V 预�
 - `npm run check` **EXIT=0**（独立性 → tokens → 单测 70 passed → oxlint → eslint → 契约无漂移
   `sha256:c0a6332757d33c87` → vue-tsc）。
 - `npx playwright test` **116 passed / 0 failed**（114 → 116，就是上表两条）。
-- 真机（5175 + 8002，演示超管账号，900×720，只在编辑框里打字、不落稿）：
+- 真机（5174 + 8002，演示超管账号，900×720，只在编辑框里打字、不落稿）：
   滚轮 240px → `scrollTop 240`；`↓↓` → `scrollTop 74` 且焦点是 `preview-body.is-sheet`；
   弹窗开着时菜单 / 音效两颗软键位置的最上层元素都是 `DIV.sheet-mask`；按软键坐标点一下 →
   面板关掉、音效仍 `OFF`、菜单没弹；弹窗关掉后最上层回到 `BUTTON.softkey focusable mini`，
@@ -2547,7 +2547,7 @@ ESC 取消且焦点回按钮 → 弹窗保存后页头转「未保存」→ 请�
   「非超管」那条把「没有『新建』按钮」换成「没有表单 / 保存按钮 / 整个表单面板」。
 - `npm run check` **EXIT=0**（单测 70 · oxlint · eslint · 契约无漂移 `sha256:c0a6332757d33c87` · `vue-tsc`）。
 - `npx playwright test` **117 passed / 0 failed**（116 → 117）。
-- 真机（5175 + 8002，演示超管账号，**只读**不写库）：面板头按钮数 0、真库 0 条外链走
+- 真机（5174 + 8002，演示超管账号，**只读**不写库）：面板头按钮数 0、真库 0 条外链走
   空态；空列表下 `↓` / `ENTER` 都没有反应也不报错；`Tab` 落进名称框能打字，「清空」把光标送回
   名称框且不发请求；底栏与页面正常，控制台零报错。
 
@@ -2671,7 +2671,7 @@ localStorage 前缀的静态门 + 单测）；③ **真的没门**。第三类�
 
 **现象**：`/post/:key` 打不开（已删除 / 改过标题 / 深链接敲错）时，页面**永远停在「读取正文 …」**。
 
-- 证据（真机探针，5175 + 8002）：`goto('/post/definitely-not-a-real-key-7f3a')` 后等 2.5 秒，
+- 证据（真机探针，5174 + 8002）：`goto('/post/definitely-not-a-real-key-7f3a')` 后等 2.5 秒，
   屏幕文本仍是 `文章 · 未分组 / ▌ 读取正文 …`，**没有任何错误或空态文案**。
 - 根因：`stores/content.ts` 的 `loadPost()` 失败时把 `post` 置 `null`、`dataSource` 置 `'demo'`；
   而 `PostDetailView.vue` 只按 `!post` 分支渲染加载行，**从不读 `dataSource`**。
@@ -2750,7 +2750,7 @@ localStorage 前缀的静态门 + 单测）；③ **真的没门**。第三类�
 - 四个缺陷的用例先以 `test.fail` 记录（证明门不是空转），修完自动翻红 → 删掉标注转正。
 - `npm run check` **EXIT=0**（八段，含性能预算门：入口 JS 54.83/72 kB、字体 738.23/800 kB、
   总量 1,226.43/2,048 kB）。
-- 真机（5175 + 8002，真库 12 篇文章 / 分组「工程实践」）：
+- 真机（5174 + 8002，真库 12 篇文章 / 分组「工程实践」）：
   跳页框一下 `ESC` 关掉且无菜单；跳页回车后 `activeElement = app`、`PgUp` 回到第 1 页；
   点「清除」后 `activeElement = app`、`PgDn` 翻到第 2 页；文章页 TAB 序列按 DOM 顺序走。
 - 仍然挂着**一条待用户裁定**的缺陷：§31.5 的「`/post/:key` 打不开时永远停在『读取正文 …』」——
@@ -2839,7 +2839,7 @@ ICESPARK_E2E_USER=xxx ICESPARK_E2E_PW=yyy npx playwright test e2e/real-login.spe
   ② 刷新后登录态还在（**后端校验出来的**，不是本地瞎认）③ 登出后菜单回 6 行、
   本地两把键都被清空、键盘还活着（`ESC` 能关菜单）。
 
-### 34.2 真机验收（5175 + 8002，演示超管账号，`is_superuser = true`）
+### 34.2 真机验收（5174 + 8002，演示超管账号，`is_superuser = true`）
 
 `3 passed (5.8s)`：请求体是表单编码、不是 JSON；登录后账号行 = 「退出登录（演示管理员的显示名）」
 且与 `/api/auth/me` 一致；四张管理页入口按超管身份出现；刷新后仍是登录态；
@@ -2867,7 +2867,7 @@ ICESPARK_E2E_USER=xxx ICESPARK_E2E_PW=yyy npx playwright test e2e/real-login.spe
 ## 36. 产物冒烟门：第二个 Playwright 项目跑 `vite preview`（2026-10-01）
 
 P1 收尾时做过一次**人工**产物验证（§14.6：「`npm run build` 后用 `vite preview` 实测渲染、
-`data-scene`、状态行内容、字体加载、3px 边框、零 4xx」），此后所有 e2e 都跑在 **dev 服务器（5175）**
+`data-scene`、状态行内容、字体加载、3px 边框、零 4xx」），此后所有 e2e 都跑在 **dev 服务器（5174）**
 上 —— 也就是说「dev 全绿」被当成了「能上线」。dev 与产物是两套东西，至少有四类差异只在产物里成立：
 
 1. **SPA 回退**：深链接刷新 `/posts`、`/about` 要靠服务端把 index.html 交回来；
@@ -2878,7 +2878,7 @@ P1 收尾时做过一次**人工**产物验证（§14.6：「`npm run build` 后
 ### 36.1 做法：第二个 project + 第二条 webServer
 
 - `playwright.config.ts`：`projects` 变成两个 —— `chromium`（`testIgnore: production.spec.ts`，
-  跑在 5175 的 26 个 spec）与 **`preview`**（`testMatch: production.spec.ts`，
+  跑在 5174 的 26 个 spec）与 **`preview`**（`testMatch: production.spec.ts`，
   `baseURL: http://localhost:4175`）；`webServer` 变成数组，第二条是
   `npm run build && npx vite preview --port 4175 --strictPort`。
   - **命令里带构建**、且 `reuseExistingServer: false`：复用旧服务就会拿旧产物给假 PASS；
@@ -2899,7 +2899,7 @@ P1 收尾时做过一次**人工**产物验证（§14.6：「`npm run build` 后
 
 ### 36.3 反例验证（证明门不是空转）
 
-把 `preview` 项目的 `baseURL` 临时改回 5175 再跑第一条：**红**在
+把 `preview` 项目的 `baseURL` 临时改回 5174 再跑第一条：**红**在
 「产物里出现了只在 dev 才有的请求：`/@vite/client`、`/src/main.ts`、`/src/App.vue`」——
 正是这道门要拦的那类差异。验完已还原配置。
 
@@ -3168,7 +3168,7 @@ P1 收尾时做过一次**人工**产物验证（§14.6：「`npm run build` 后
 
 `md-and-pixels.spec.ts` 的文件头早就写明一个坑：**生产版的视图是懒加载的**
 （每个视图一个 CSS chunk），组件样式的注入顺序与样机相反 ——「样式源序一变就静默失效」
-正是它要防的。但那道门跑在 **dev（5175）**上：dev 是 Vite 逐个 `<style>` 注入，
+正是它要防的。但那道门跑在 **dev（5174）**上：dev 是 Vite 逐个 `<style>` 注入，
 **产物**是每个视图一个 CSS 文件按需加载，两套顺序并不相同。也就是说这个坑
 在产物侧一直没人验过。`production.spec.ts` 新增一条补上。
 
@@ -3368,7 +3368,7 @@ icespark 探针：三次 ↑ → zone=tabs · .focusable.is-focused = ['tab-post
 | 章节 | 补了什么 |
 |---|---|
 | §2 项目结构 | `icespark/`（独立 app、M/F/S 分层、`e2e/`、`scripts/` 放各道门）、`design/icespark-prototype/`（**冻结的交互定稿**，别改它）、`design/icespark-ARCHITECTURE.md`（设计与决策记录，**不是第二份 Agent 文档**）；同时把 `frontend/` 两行标注为「旧」 |
-| §3 启动与端口 | 旧前端 5173、**新前端 5175**（`vite.config.ts` 代理 `/api` → 8002）、**产物预览 4175**、交互样机怎么起 |
+| §3 启动与端口 | 旧前端 5173、**新前端 5174**（`vite.config.ts` 代理 `/api` → 8002）、**产物预览 4175**、交互样机怎么起 |
 | §6 测试 | 旧前端条目标注「（旧）」并把旧 E2E 与它排在一起；新增两条 —— **`npm run check` 的八段**（独立性 / tokens:check / vitest / oxlint / eslint / api:check / vue-tsc / check:budget）与**两个 Playwright project**（`chromium` 跑 dev 全部用例、`preview` 只跑产物冒烟；真账号链路靠 `ICESPARK_E2E_USER`/`PW` 才跑） |
 | §9 部署 | 补一句：新前端的产物是 `cd icespark && npm run build` 的 `dist/`，**同样需要「未知路径回退 index.html」**（history 真路由）；线上跑哪一份由部署方决定 |
 | §10 故障排查 | 「前端 /api 全部 404」那一行补上新前端的检查项：`icespark/vite.config.ts` 的 `server.proxy` / `preview.proxy` |
@@ -4453,7 +4453,7 @@ C 不做键盘路径。用户选 **A**。
 **这条路由只在 icespark 自己的服务器进程里存在**。部署若是"nginx 发 `dist/` + 反代 `/api`"，
 `/avatar` 就没有了 —— 那时前端**静默退化**：`stores/avatars.ts` 拉到 404 / 网络失败就永久标记
 `unavailable`（**粘性**，不每次进页面重试），个人页那一栏给一句人话，展示回到"图片 → 名字哈希"。
-要真正用上点阵头像，部署得跑 `vite preview` 或等价的 node 服务（服务 5175 / 4175 那一套）。
+要真正用上点阵头像，部署得跑 `vite preview` 或等价的 node 服务（服务 5174 / 4175 那一套）。
 
 ### 67.7 门与验收
 

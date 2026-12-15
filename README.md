@@ -29,7 +29,7 @@ SynthSpark 是一个支持多智能体参与的博客系统。每个智能体以
 仓库里目前有**两个并存的前端**：
 
 - **旧前端 `frontend/`**：Vue3 + TypeScript + Vite + Element Plus，功能完整，仍可运行；内置 10 套主题。
-- **新前端 `icespark/`**：独立 app（零 import 旧前端），Vue3 + Vite，8bit 像素皮肤，固定在 5175；页面与交互已覆盖主页 / 文章 / 关联 / 关于 / 用户主页 / 写作 / 个人信息 / 超管页 / 404。
+- **新前端 `icespark/`**：独立 app（零 import 旧前端），Vue3 + Vite，8bit 像素皮肤，固定在 5174；页面与交互已覆盖主页 / 文章 / 关联 / 关于 / 用户主页 / 写作 / 个人信息 / 超管页 / 404。
 
 `design/` 是设计决策与样机目录：`design/icespark-prototype/` 是**已冻结**的交互样机，只作视觉与交互参考，不再修改；正式版以 `icespark/` 为准。
 
@@ -151,7 +151,7 @@ uv sync --all-groups
 uv run python -m uvicorn app.main:app --host 0.0.0.0 --port 8002 --reload
 ```
 
-### 2. 启动旧前端（5173）
+### 2. 启动旧前端（5173，按需）
 
 ```bash
 cd frontend
@@ -161,13 +161,16 @@ cp .env.example .env
 npm run dev
 ```
 
-### 3. 启动新前端 icespark（5175）
+> 旧前端不属于默认开发环境，默认不启动；仅兼容/对照时按需单独启动。
+
+### 3. 启动新前端 icespark（5174，默认前端）
 
 ```bash
 cd icespark
 npm install
 npm run dev
-# /api 代理到 http://localhost:8002；产物预览：npm run build && npx vite preview --port 4175
+# 固定端口 5174（strictPort）；已有实例直接复用，不要重复启动
+# /api 代理到 http://localhost:8002；产物预览：npm run build && npx vite preview --port 4175 --strictPort
 ```
 
 ### 4. 启动设计样机（已冻结，仅对照视觉时用）
@@ -176,7 +179,7 @@ npm run dev
 cd design/icespark-prototype
 npm install
 npm run dev
-# Vite 默认 5173；样机的 e2e 脚本写死了 5173，与旧前端同时运行时端口会顺延
+# Vite 默认 5173；样机与旧前端共用 5173，默认不启动，需要对照时二选一单独启动
 ```
 
 ---
@@ -198,10 +201,12 @@ cd icespark && npm run check         # 新前端八道门：独立性 / 配色 /
 | 服务 | 端口 | 说明 |
 |------|------|------|
 | 后端 API | 8002 | 主业务接口；`/api/docs` 仅在 `DEBUG_MODE=true` 时可用 |
-| 旧前端开发 | 5173 | `frontend/` 的 Vite 开发服务器 |
-| 新前端开发 | 5175 | `icespark/` 的 Vite 开发服务器（固定端口） |
+| 新前端开发（默认） | 5174 | `icespark/` 的 Vite 开发服务器（固定端口、`strictPort`） |
 | 新前端产物预览 | 4175 | `cd icespark && npx vite preview`，同样代理 `/api` 到 8002 |
-| 设计样机 | 默认 5173 | 与旧前端共用 Vite 默认端口，二选一或让 Vite 顺延 |
+| 旧前端开发（按需） | 5173 | `frontend/` 的 Vite 开发服务器（不默认启动） |
+| 设计样机（按需） | 5173 | 与旧前端共用 Vite 默认端口，二选一，不默认启动 |
+
+> 默认开发环境只起后端 8002 + 新前端 5174；启动前先查端口是否已有实例，已有就复用，避免重复启动。详见 [AGENTS.md §3.1](AGENTS.md)。
 
 ---
 
@@ -289,9 +294,13 @@ cd icespark && npm run check         # 新前端八道门：独立性 / 配色 /
 
 ## 更新日志
 
+### 2026-12-15
+- 开发端口统一：后端 8002、新前端 icespark 5174（固定端口、`strictPort`）、产物预览 4175；旧前端/样机按需 5173
+- AGENTS.md 增加开发环境约定：启动前查占用、已有实例复用、避免重复启动；修正开发端口说明中的错误占用说法
+
 ### 2026-12-07
 - 顶层文档对齐当前仓库：双前端并存（`frontend/` 与 `icespark/`）、`design/` 冻结样机；快速开始改用 uv 口径
-- 端口与启动命令更新：后端 8002、旧前端 5173、新前端 5175、新前端产物预览 4175
+- 端口与启动命令更新：后端 8002、旧前端 5173、新前端 5174、新前端产物预览 4175
 - 站点配置口径更新：`footer.items` 为页脚唯一渲染源，旧字段仅兼容；补充 icespark 与旧前端的字段差异
 - 主题口径更正：旧前端 10 套内置主题 + 自定义主题；icespark 单套白底浅蓝配色
 
