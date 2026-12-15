@@ -13,7 +13,7 @@ import { booted } from './helpers'
  * 这一份补的就是它，手法照后端 `tests/test_smoke.py`：**凭据从环境变量来，没有就跳过**
  * （跳过而不是假绿），文件里不写任何账号密码。
  *
- * 跑法（真后端 8002 + dev 5175 都在）：
+ * 跑法（真后端 8002 + dev 5174 都在）：
  *
  * ```bash
  * cd icespark

@@ -15,8 +15,8 @@ export default defineConfig({
   workers: process.env.CI ? 1 : undefined,
   reporter: 'list',
   use: {
-    // dev 端口 5175：5173 是样机，5174 被同机其他项目占用
-    baseURL: 'http://localhost:5175',
+    // dev 端口 5174（项目统一端口）：5173 留给旧前端/样机
+    baseURL: 'http://localhost:5174',
     trace: 'on-first-retry',
   },
   projects: [
@@ -43,7 +43,7 @@ export default defineConfig({
   webServer: [
     {
       command: 'npm run dev',
-      url: 'http://localhost:5175',
+      url: 'http://localhost:5174',
       reuseExistingServer: !process.env.CI,
     },
     {

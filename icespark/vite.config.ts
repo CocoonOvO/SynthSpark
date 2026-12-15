@@ -69,8 +69,9 @@ export default defineConfig(({ mode }) => {
     },
 
     server: {
-      // 5173 是样机、5174 被同机其他项目占用，icespark 固定在 5175
-      port: 5175,
+      // 5173 留给旧前端/样机，icespark 固定 5174（项目统一端口，见 AGENTS.md 第 3.1 节）
+      port: 5174,
+      strictPort: true,
       proxy: {
         '/api': {
           target: apiTarget,
@@ -81,6 +82,7 @@ export default defineConfig(({ mode }) => {
 
     preview: {
       port: 4175,
+      strictPort: true,
       // 与 `server.proxy` 同一份：部署时 `/api` 由反向代理分流（AGENTS.md 第 9 节），
       // 本地 `npm run preview` 要验证**打包产物**就得让它也能打到真后端 ——
       // e2e 的 `preview` 项目（`e2e/production.spec.ts`）跑的就是这个服务。
