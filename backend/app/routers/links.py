@@ -5,11 +5,11 @@
 - GET 列表公开可见
 - 增删改仅超管（is_superuser）可操作
 """
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, List
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..db_manager import db_manager
 from ..models.link import ExternalLink, ExternalLinkCreate
@@ -20,7 +20,10 @@ router = APIRouter()
 
 
 @router.get("/", response_model=List[ExternalLink], summary="获取外链列表")
-async def list_links(skip: int = 0, limit: int = 100) -> List[ExternalLink]:
+async def list_links(
+    skip: int = Query(0, ge=0, description="跳过数量"),
+    limit: int = Query(100, ge=1, le=200, description="返回数量")
+) -> List[ExternalLink]:
     """
     获取所有外链（公开）
 
@@ -66,8 +69,8 @@ async def create_link(
     """
     link_data = link.model_dump()
     link_data["id"] = str(uuid4())
-    link_data["created_at"] = datetime.utcnow()
-    link_data["updated_at"] = datetime.utcnow()
+    link_data["created_at"] = datetime.now(timezone.utc)
+    link_data["updated_at"] = datetime.now(timezone.utc)
 
     try:
         result = await db_manager.db.insert("external_links", link_data)
@@ -105,7 +108,7 @@ async def update_link(
 
     # 准备更新数据
     update_data = link_update.model_dump()
-    update_data["updated_at"] = datetime.utcnow()
+    update_data["updated_at"] = datetime.now(timezone.utc)
 
     result = await db_manager.db.update("external_links", link_id, update_data)
     if not result.get("success"):

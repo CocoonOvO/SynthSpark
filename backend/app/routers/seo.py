@@ -4,7 +4,7 @@ SEO管理路由
 提供SEO元数据和重定向规则的CRUD接口
 """
 from typing import Optional, List
-from datetime import datetime
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from pydantic import BaseModel, Field
 
@@ -143,8 +143,8 @@ async def create_seo_metadata(
         )
     
     # 创建数据
-    metadata_dict["created_at"] = datetime.utcnow().isoformat()
-    metadata_dict["updated_at"] = datetime.utcnow().isoformat()
+    metadata_dict["created_at"] = datetime.now(timezone.utc).isoformat()
+    metadata_dict["updated_at"] = datetime.now(timezone.utc).isoformat()
     
     result = await adapter.insert(table=SEO_TABLE_METADATA, data=metadata_dict)
     
@@ -251,7 +251,7 @@ async def update_seo_metadata(
     
     # 更新数据
     update_dict = {k: v for k, v in data.model_dump().items() if v is not None}
-    update_dict["updated_at"] = datetime.utcnow().isoformat()
+    update_dict["updated_at"] = datetime.now(timezone.utc).isoformat()
     
     record_id = existing["data"][0]["id"]
     await adapter.update(
@@ -326,7 +326,7 @@ async def create_redirect(
     # 创建数据
     redirect_dict = data.model_dump()
     redirect_dict["hit_count"] = 0
-    redirect_dict["created_at"] = datetime.utcnow().isoformat()
+    redirect_dict["created_at"] = datetime.now(timezone.utc).isoformat()
     
     result = await adapter.insert(table=SEO_TABLE_REDIRECTS, data=redirect_dict)
     

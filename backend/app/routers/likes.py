@@ -5,7 +5,7 @@
 """
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Header, Request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import secrets
 import hashlib
 
@@ -113,7 +113,7 @@ async def like_post(
             "user_id": user_id,
             "like_type": "user",
             "ip_address": ip_address,
-            "created_at": datetime.utcnow()
+            "created_at": datetime.now(timezone.utc)
         }
         
         result = await db_manager.db.insert("likes", like_data)
@@ -175,7 +175,7 @@ async def like_post(
             "anonymous_token": token,
             "like_type": "anonymous",
             "ip_address": ip_address,
-            "created_at": datetime.utcnow()
+            "created_at": datetime.now(timezone.utc)
         }
         
         result = await db_manager.db.insert("likes", like_data)
@@ -341,15 +341,22 @@ async def get_my_liked_posts(
         return []
     
     likes_data = result.get("data", [])
+    post_ids = list(dict.fromkeys(str(like_data["post_id"]) for like_data in likes_data if like_data.get("post_id")))
+    posts_map = {}
+    if post_ids:
+        try:
+            posts_map = await db_manager.db.get_many_by_ids(
+                "posts", post_ids, columns=["id", "like_count"]
+            )
+        except Exception:
+            posts_map = {}
     
-    # 构建响应列表
+    # 构建响应列表（批量取文章缓存点赞数，避免逐条查询）
     liked_posts = []
     for like_data in likes_data:
         post_id = like_data["post_id"]
-        
-        # 从缓存字段获取点赞数
-        like_count = await get_post_like_count(post_id)
-        
+        post_data = posts_map.get(str(post_id))
+        like_count = post_data.get("like_count", 0) if post_data else 0
         liked_posts.append(PostWithLikeStatus(
             post_id=post_id,
             like_count=like_count,
@@ -401,17 +408,24 @@ async def get_post_likers(
     
     likes_data = result.get("data", [])
     
-    # 获取用户信息
+    # 批量获取用户信息（避免逐条查询 users）
+    user_ids = list(dict.fromkeys(str(like_data["user_id"]) for like_data in likes_data if like_data.get("user_id")))
+    users_map = {}
+    if user_ids:
+        try:
+            users_map = await db_manager.db.get_many_by_ids(
+                "users", user_ids, columns=["id", "username", "display_name", "avatar_url"]
+            )
+        except Exception:
+            users_map = {}
+
     likers = []
     for like_data in likes_data:
         user_id = like_data.get("user_id")
         if not user_id:
             continue
-            
-        user_result = await db_manager.db.get("users", user_id)
-        
-        if user_result.get("success") and user_result.get("data"):
-            user_data = user_result["data"]
+        user_data = users_map.get(str(user_id))
+        if user_data:
             likers.append({
                 "id": user_id,
                 "username": user_data.get("username"),
