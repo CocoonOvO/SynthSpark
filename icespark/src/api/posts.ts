@@ -1,4 +1,4 @@
-import { getJson, postJson, request } from './client'
+import { ApiError, getJson, postJson, request } from './client'
 import type { components } from './schema'
 import type { Post } from './types'
 
@@ -44,7 +44,7 @@ export async function fetchPostsByAuthor(
 /**
  * id 的形状判定。真实库的 id 是 UUID，slug 是中文可读串，因此按形状先选对接口：
  * 正常路径只发一次请求（不先打一个注定 404 的探测请求 —— 那会在控制台留红字）。
- * 猜错时再退到另一个接口，仍然鲁棒。
+ * 只有 404（猜错形状）才退到另一个接口；网络 / 5xx / 401 直接抛，不补一次注定失败的请求。
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -56,8 +56,8 @@ export async function fetchPost(key: string): Promise<Post> {
 
   try {
     return await getJson<Post>(looksLikeId ? idPath : slugPath, { auth: true })
-  } catch {
-    // 两个接口都失败时这里会抛出第二个错误，由 store 决定怎么退化
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 404) throw error
     return await getJson<Post>(looksLikeId ? slugPath : idPath, { auth: true })
   }
 }

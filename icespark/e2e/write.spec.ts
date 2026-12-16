@@ -303,6 +303,50 @@ test('写作页：发布走一次 PUT（status=published），发布后给「查
   expect(recorder.writes, '发布之后不该再补一次写').toHaveLength(1)
 })
 
+test('写作页：保存飞行中按发布不丢，当前请求收尾后补发 published', async ({ page }) => {
+  const recorder = await openWrite(page)
+
+  let releasePost!: () => void
+  const postGate = new Promise<void>((resolve) => {
+    releasePost = resolve
+  })
+  await page.route('**/api/posts/', async (route) => {
+    if (route.request().method() === 'POST') await postGate
+    await route.fallback()
+  })
+
+  await page.fill('[data-testid="write-title"]', '竞态发布稿')
+  await page.fill('[data-testid="write-content"]', '正文')
+  const postStarted = page.waitForRequest(
+    (req) => req.method() === 'POST' && new URL(req.url()).pathname === '/api/posts/',
+  )
+  await page.click('[data-testid="write-save"]')
+  await postStarted
+
+  await page.locator('main h1').click()
+  await page.keyboard.press('Shift+P')
+  releasePost()
+
+  await expect
+    .poll(() =>
+      recorder.writes.some(
+        (w) => (w.body as { status?: string } | null)?.status === 'published',
+      ),
+    )
+    .toBe(true)
+  expect(recorder.writes.map((w) => w.method)).toEqual(['POST', 'PUT'])
+  expect(recorder.writes[0]?.body).toMatchObject({ status: 'draft' })
+  expect(recorder.writes[1]?.body).toMatchObject({ status: 'published' })
+
+  await expect(page.locator('[data-testid="write-status"]')).toContainText(
+    /^已保存 \d{2}:\d{2}:\d{2}$/,
+  )
+  await expect(page.locator('[data-testid="write-publish"]')).toHaveText('更新')
+
+  await page.waitForTimeout(2600)
+  expect(recorder.writes).toHaveLength(2)
+})
+
 test('写作页：已发布的稿子再改，走的是 PUT 而不是又建一篇', async ({ page }) => {
   const recorder = await openWrite(page)
 
@@ -790,6 +834,31 @@ test('写作页：停笔两秒自动存一次（已落库的稿子），新稿�
   await page.fill('[data-testid="write-content"]', '再写一段，接着写不该被卡住。')
   await expect(page.locator('[data-testid="write-content"]')).toBeEnabled()
   await expect(page.locator('[data-testid="write-title"]')).toBeEnabled()
+})
+
+test('写作页：只改简介也会停笔两秒自动保存', async ({ page }) => {
+  const recorder = await openWrite(page)
+
+  await page.fill('[data-testid="write-title"]', '简介自动保存')
+  await page.click('[data-testid="write-save"]')
+  await expect.poll(() => recorder.writes.length).toBe(1)
+  await expect(page).toHaveURL(/\/write\/brand-new$/)
+  await expect(page.locator('[data-testid="write-status"]')).toContainText(
+    /^已保存 \d{2}:\d{2}:\d{2}$/,
+  )
+
+  await page.click('[data-testid="write-intro"]')
+  await page.fill('[data-testid="long-text-area"]', '只改简介也要自动保存')
+  await page.click('[data-testid="long-text-save"]')
+  await expect(page.locator('[data-testid="write-status"]')).toHaveText('● 未保存')
+
+  await expect.poll(() => recorder.writes.length, { timeout: 8000 }).toBe(2)
+  expect(recorder.writes[1]).toMatchObject({ method: 'PUT', path: '/api/posts/p-new' })
+  expect(recorder.writes[1]?.body).toMatchObject({
+    introduction: '只改简介也要自动保存',
+    status: 'draft',
+  })
+  await expect(page.locator('[data-testid="write-status"]')).toContainText('已自动保存')
 })
 
 test('写作页：插入条有「删除线」，插进去的是 ~~…~~（旧版有、曾误删的那颗）', async ({ page }) => {
@@ -1324,4 +1393,48 @@ test('写作页：标题行右侧的「简介」—— 弹窗编辑、写回表�
   await expect(page.locator('[data-testid="write-title"]')).toHaveValue('带简介的草稿')
   await intro.click()
   await expect(page.locator('[data-testid="long-text-area"]')).toHaveValue('一段简介：说清这篇写的是什么。')
+})
+
+test('写作页：保存后文稿列表就地更新，不整表重拉 /api/posts/my', async ({ page }) => {
+  const recorder = await openWrite(page)
+  expect(recorder.myCount()).toBe(1)
+
+  await page.fill('[data-testid="write-title"]', '就地更新的稿子')
+  await page.click('[data-testid="write-save"]')
+  await expect(page).toHaveURL(/\/write\/brand-new$/)
+  await expect(page.locator('[data-testid="write-status"]')).toContainText(
+    /^已保存 \d{2}:\d{2}:\d{2}$/,
+  )
+
+  expect(recorder.myCount()).toBe(1)
+  await page.click('[data-testid="write-open-docs"]')
+  await expect(page.locator('[data-testid="write-doc-p-new"]')).toBeVisible()
+  expect(recorder.myCount()).toBe(1)
+})
+
+test('写作页：复制文章保留简介', async ({ page }) => {
+  const recorder = await openWrite(page)
+
+  await page.click('[data-testid="write-intro"]')
+  await page.fill('[data-testid="long-text-area"]', '复制也带上的简介')
+  await page.click('[data-testid="long-text-save"]')
+  await page.fill('[data-testid="write-title"]', '带简介的稿子')
+  await page.click('[data-testid="write-save"]')
+  await expect.poll(() => recorder.writes.length).toBe(1)
+  await expect(page).toHaveURL(/\/write\/brand-new$/)
+  await expect(page.locator('[data-testid="write-status"]')).toContainText(
+    /^已保存 \d{2}:\d{2}:\d{2}$/,
+  )
+
+  await page.click('[data-testid="write-open-meta"]')
+  await expect(page.locator('[data-testid="write-panel-meta"]')).toBeVisible()
+  await page.click('[data-testid="write-act-1"]')
+
+  await expect.poll(() => recorder.writes.length).toBe(2)
+  expect(recorder.writes[1]).toMatchObject({ method: 'POST', path: '/api/posts/' })
+  expect(recorder.writes[1]?.body).toMatchObject({
+    title: '带简介的稿子 (复制)',
+    introduction: '复制也带上的简介',
+    status: 'draft',
+  })
 })

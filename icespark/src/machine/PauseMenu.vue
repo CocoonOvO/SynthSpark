@@ -232,6 +232,7 @@ const searchFailed = ref(false)
 const hitIndex = ref(-1)
 const searchInput = ref<HTMLInputElement | null>(null)
 let debounce = 0
+let searchSeq = 0
 
 function openSearch(): void {
   mode.value = 'search'
@@ -259,18 +260,23 @@ function onQueryInput(): void {
 }
 
 async function runSearch(): Promise<void> {
+  const seq = ++searchSeq
   const keyword = query.value.trim()
   hitIndex.value = -1
   searchFailed.value = false
   if (!keyword) {
     hits.value = []
+    searching.value = false
     return
   }
 
   searching.value = true
   try {
-    hits.value = await searchPosts(keyword, 6)
+    const found = await searchPosts(keyword, 6)
+    if (seq !== searchSeq) return
+    hits.value = found
   } catch {
+    if (seq !== searchSeq) return
     // 生产版没有本地样张可退 —— 就诚实说一句检索失败（样机那句「退化为本地匹配」在这里是假的）
     hits.value = []
     searchFailed.value = true

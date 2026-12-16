@@ -72,15 +72,21 @@ const postError = ref<'missing' | 'error' | null>(null)
     }
   }
 
+  let postsSeq = 0
+  let postSeq = 0
+
   /** 文章列表（首页 12 条、列表页 60 条；默认 24 与样机一致） */
   async function loadPosts(limit = 24): Promise<void> {
+    const seq = ++postsSeq
     await track(async () => {
       try {
         const d = await fetchPosts(limit)
+        if (seq !== postsSeq) return
         posts.value = d.items || []
         total.value = d.total || 0
         dataSource.value = 'live'
       } catch {
+        if (seq !== postsSeq) return
         // 样机这里回退 DEMO_POSTS；正式版没有样张 → 空数据 + demo
         posts.value = []
         total.value = 0
@@ -98,6 +104,7 @@ const postError = ref<'missing' | 'error' | null>(null)
    * 它本来就没打过接口，谈不上命中还是没命中。
    */
   async function loadPost(key?: string): Promise<void> {
+    const seq = ++postSeq
     // 每次进来先清掉上一次的结论，免得快速换地址时留着上一篇的空态理由
     postError.value = null
 
@@ -110,22 +117,32 @@ const postError = ref<'missing' | 'error' | null>(null)
     }
 
     await track(async () => {
+      let loaded: Post
       try {
-        const p = await fetchPost(key)
-        post.value = p
-        // 评论要用文章真实 id，不能用 URL 上的 slug
-        const c = await fetchComments(p.id)
-        comments.value = c.comments || []
-        dataSource.value = 'live'
+        loaded = await fetchPost(key)
       } catch (error) {
-        // 正文或评论任一步失败都落空态：样机是「整块换成样张」，正式版就是「整块空掉」。
-        // 但要分清**为什么**空：404 是"这篇不存在"，其余是"没读到" —— 两种给同一套动作，
-        // 文案不同（用户裁决 §58）。
+        if (seq !== postSeq) return
+        // 正文失败才落空态：404 是"这篇不存在"，其余是"没读到"（用户裁决 §58）。
         post.value = null
         comments.value = []
         dataSource.value = 'demo'
         postError.value = error instanceof ApiError && error.status === 404 ? 'missing' : 'error'
+        return
       }
+      if (seq !== postSeq) return
+      post.value = loaded
+      // 评论要用文章真实 id，不能用 URL 上的 slug；评论失败只让评论区空着，正文照常读。
+      comments.value = []
+      try {
+        const c = await fetchComments(loaded.id)
+        if (seq !== postSeq) return
+        comments.value = c.comments || []
+      } catch {
+        if (seq !== postSeq) return
+        comments.value = []
+      }
+      if (seq !== postSeq) return
+      dataSource.value = 'live'
     })
   }
 
