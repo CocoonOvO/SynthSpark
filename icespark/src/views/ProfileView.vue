@@ -18,8 +18,8 @@
  *
  * ── 为什么有几处必须这么写（不是风格问题，是行为问题）──
  * · **保存后要同步 `stores/auth`**：暂停菜单那行账号昵称读的是 `auth.displayName`，
- *   只改页面自己的表单，菜单里还是旧昵称（§23.2 明写这一点）。这里调 `auth.loadMe()`
- *   重新拉一次 `/api/auth/me`，与旧前端「同步 authStore」是同一件事。
+ *   只改页面自己的表单，菜单里还是旧昵称（§23.2 明写这一点）。这里把 `PUT /api/users/me`
+ *   返回的 User 用 `auth.setUser()` 写回 store 与缓存，与旧前端「同步 authStore」是同一件事。
  * · **改密码走数据层的 `resetPassword()`**（`src/api/auth.ts`）：参数走 query string、
  *   body 留空，形状与登录相反（把参数塞进 JSON body 会被后端当成参数缺失）。
  *   这一段原本借 `client.request()` 长在页面里（§24.6 记过这笔账），现已经收回数据层。
@@ -143,20 +143,21 @@ async function load(): Promise<void> {
   state.value = 'loading'
   loadError.value = ''
   try {
-    fill(await fetchMe())
+    const me = await fetchMe()
+    fill(me)
+    auth.setUser(me)
     state.value = 'ready'
     saveState.value = 'idle'
     saveMessage.value = ''
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
-      // 页面只负责给一条人话。「要不要登出、清不清令牌」是 stores/auth 的决定
-      // （外壳挂载时的 `bootstrapAuth()` 同样在判 `/api/auth/me`）；
-      // 这里顺手 logout 会和它抢方向盘，还可能把外壳刚拉到的用户信息清掉。
+      // 页面只负责给一条人话；「要不要登出、清不清令牌」交给 stores/auth 的 loadMe() 判。
       state.value = 'guest'
-      return
+    } else {
+      loadError.value = detailOf(err, '账号信息读取失败。')
+      state.value = 'error'
     }
-    loadError.value = detailOf(err, '账号信息读取失败。')
-    state.value = 'error'
+    void auth.loadMe()
   }
 }
 
@@ -196,9 +197,10 @@ async function save(): Promise<void> {
     const updated = await updateMe(payload)
     // 契约说返回的是更新后的整份用户；真按契约来也照样合并一次 ——
     // 中间层 / e2e 夹具可能只回改动字段，合并后两种形状都对。
-    fill({ ...(user.value as User), ...updated })
+    const merged = { ...(user.value as User), ...updated }
+    fill(merged)
     // 同步外壳登录态：菜单里的昵称读 auth.user，不刷新就还是旧值（§23.2）
-    await auth.loadMe()
+    auth.setUser(merged)
     saveState.value = 'saved'
     saveMessage.value = '已保存'
     playSfx('confirm')
@@ -370,7 +372,10 @@ async function saveGrid(): Promise<void> {
     if (form.avatar_url) {
       // 图片会盖住点阵：要「切换」就得把图片拿掉，并把这件事说出来
       const updated = await updateMe({ avatar_url: '' })
-      form.avatar_url = updated.avatar_url ?? ''
+      const merged = { ...(user.value as User), ...updated }
+      user.value = merged
+      auth.setUser(merged)
+      form.avatar_url = merged.avatar_url ?? ''
       baseline.avatar_url = form.avatar_url
       gridNotice.value = `已存为 ${username} 的点阵头像；同时清掉了图片头像（它本来会盖住点阵）`
     } else {
