@@ -1,4 +1,5 @@
 import { getJson, request } from './client'
+import type { components } from './schema'
 import type { Link } from './types'
 
 /**
@@ -17,17 +18,8 @@ export async function fetchLinks(): Promise<Link[]> {
   return getJson<Link[]>('/links/')
 }
 
-/** 创建 / 更新外链的请求体（契约 `ExternalLinkCreate`：只有这四项，name 与 url 必填） */
-export type LinkPayload = {
-  /** 外链名称（1–100 字） */
-  name: string
-  /** `http(s)://` 绝对链接，或 `/` 开头的站内路径（后端校验，前端不重复造规则） */
-  url: string
-  /** 配图 URL，可空 */
-  cover_image?: string | null
-  /** 排序权重，小的在前 */
-  sort_order?: number
-}
+/** 创建 / 更新外链的请求体（契约 `ExternalLinkCreate`：name 与 url 必填，cover_image 可空，sort_order 带默认 0） */
+export type LinkPayload = components['schemas']['ExternalLinkCreate']
 
 /** 新建外链（仅超管，`POST /api/links/`） */
 export async function createLink(payload: LinkPayload): Promise<Link> {

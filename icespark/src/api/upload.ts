@@ -4,8 +4,8 @@ import { API_BASE, readToken } from './client'
  * 上传接口（P6 写作页新增）：`POST /api/upload/image`，登录用户，multipart/form-data。
  *
  * 契约里这个端点的 200 是**匿名对象**（`{[key: string]: unknown}`，没有具名 schema），
- * 所以字段只能按实测写一份 —— 与 `api/admin.ts` 的 `UploadResponse`（头像上传）
- * 同一口径，那份也是实测字段。实测来源：`backend/app/routers/upload.py` 的返回体。
+ * 所以字段只能按实测写一份 —— `UploadResponse` 同时用于头像上传（`api/admin.ts`）。
+ * 实测来源：`backend/app/routers/upload.py` 的返回体。
  *
  * 为什么不走 `client.ts` 的 `postJson()`：它会把请求体 `JSON.stringify` 并写死
  * `Content-Type: application/json`，而文件上传必须让浏览器自己带
@@ -13,7 +13,8 @@ import { API_BASE, readToken } from './client'
  * 所以这里与 `uploadAvatar()` 一样手写 `fetch`。其余规矩照旧：
  * 只打 `/api`、令牌从 `readToken()` 来（与带鉴权的 GET 读同一个键）。
  */
-export interface UploadedImage {
+export interface UploadResponse {
+  success: boolean
   filename: string
   /**
    * 站内路径，形如 `/api/download/{user_id}/images/{filename}`。
@@ -46,7 +47,7 @@ export class UploadError extends Error {
  * 失败时抛 `UploadError`，`message` 优先用后端 `detail` 原文，没有才按状态码兜底 ——
  * 页面把它原样显示出来，不吞异常、不改写文案。
  */
-export async function uploadImage(file: File): Promise<UploadedImage> {
+export async function uploadImage(file: File): Promise<UploadResponse> {
   if (!isImageFile(file)) throw new UploadError('只能上传图片文件')
   if (file.size > MAX_IMAGE_BYTES) throw new UploadError('图片大小不能超过 10MB')
 
@@ -79,13 +80,14 @@ export async function uploadImage(file: File): Promise<UploadedImage> {
     throw new UploadError(typeof detail === 'string' ? detail : `上传失败（HTTP ${response.status}）`)
   }
 
-  const data = parsed as Partial<UploadedImage> | undefined
+  const data = parsed as Partial<UploadResponse> | undefined
   if (typeof data?.url !== 'string' || !data.url) {
     // 后端 200 但没给 url：这种情况必须显式报错，否则页面会插入一个 `![]()` 空链接
     throw new UploadError('上传接口没有返回 url')
   }
 
   return {
+    success: data.success === true,
     filename: typeof data.filename === 'string' ? data.filename : file.name,
     url: data.url,
     size: typeof data.size === 'number' ? data.size : file.size,

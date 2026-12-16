@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import { API_BASE, readToken, writeToken } from '@/api/client'
+import type { User } from '@/api/users'
 
 /**
  * 账号 store（pinia setup store，id `auth`）—— 照搬样机 `ui/auth.ts` 的语义。
@@ -23,15 +24,10 @@ import { API_BASE, readToken, writeToken } from '@/api/client'
  * - **用户信息**缓存在 `synthspark-icespark-user`（照样机原名），
  *   只用于刷新后**立刻**显示昵称，不是可信来源（真正的用户信息由 /api/auth/me 给）。
  */
-export interface AuthUser {
-  /** 契约 `components["schemas"]["User"]` 里 id 必有；这里照样机写成可选 —— 缓存里可能是旧值 */
-  id?: string
-  username: string
-  display_name?: string | null
-  avatar_url?: string | null
-  user_type?: string
-  is_superuser?: boolean
-}
+export type AuthUser = Pick<
+  User,
+  'id' | 'username' | 'display_name' | 'avatar_url' | 'user_type' | 'is_superuser'
+>
 
 /** 用户信息缓存的存储键（照样机；命名规范见文件头） */
 const LS_USER = 'synthspark-icespark-user'
@@ -129,6 +125,29 @@ export const useAuthStore = defineStore('auth', () => {
     return { ok: true }
   }
 
+  /** 就地把后端返回的用户写进 store 与缓存 */
+  function setUser(u: AuthUser): void {
+    user.value = u
+    writeUser(u)
+  }
+
+  let meInFlight: { token: string; promise: Promise<void> } | null = null
+
+  async function requestMe(t: string): Promise<void> {
+    try {
+      const r = await fetch(`${API_BASE}/auth/me`, { headers: { Authorization: `Bearer ${t}` } })
+      if (r.status === 401) {
+        if (token.value === t) logout()
+        return
+      }
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      const u = (await r.json()) as User
+      if (token.value === t) setUser(u)
+    } catch {
+      /* 保留缓存信息：token 不动 */
+    }
+  }
+
   /**
    * 拉当前用户。
    *
@@ -136,23 +155,21 @@ export const useAuthStore = defineStore('auth', () => {
    * 留着它只会每次请求都失败；而网络抖动、后端 502、响应体坏掉都不该把人踢下线 ——
    * 否则一次断网等于一次强制登出，连缓存里的昵称也白存了。
    * 失败时**不动 token**，界面继续按「已登录」显示缓存信息。
+   * 同一令牌的并发调用共用一次在飞请求（in-flight promise）。
    */
-  async function loadMe(): Promise<void> {
+  function loadMe(): Promise<void> {
     const t = token.value
-    if (!t) return
-    try {
-      const r = await fetch(`${API_BASE}/auth/me`, { headers: { Authorization: `Bearer ${t}` } })
-      if (r.status === 401) {
-        logout()
-        return
-      }
-      if (!r.ok) throw new Error(`HTTP ${r.status}`)
-      const u = (await r.json()) as AuthUser
-      user.value = u
-      writeUser(u)
-    } catch {
-      /* 保留缓存信息：token 不动 */
+    if (!t) return Promise.resolve()
+    if (meInFlight?.token === t) return meInFlight.promise
+    const entry: { token: string; promise: Promise<void> } = {
+      token: t,
+      promise: Promise.resolve(),
     }
+    entry.promise = requestMe(t).finally(() => {
+      if (meInFlight === entry) meInFlight = null
+    })
+    meInFlight = entry
+    return entry.promise
   }
 
   /** 登出：令牌与缓存一起清掉。后端没有需要显式调用的登出接口（令牌由后端到期策略管） */
@@ -163,10 +180,22 @@ export const useAuthStore = defineStore('auth', () => {
     writeUser(null)
   }
 
-  /** 启动时若有缓存 token，静默校验一次（失败不影响已经渲染出来的界面） */
-  function bootstrapAuth(): void {
+  /** 启动时若有缓存 token，静默校验一次（失败不影响已经渲染出来的界面）；/profile 冷启动由页面自己读当前用户 */
+  function bootstrapAuth(scene?: string): void {
+    if (scene === 'profile') return
     if (token.value) void loadMe()
   }
 
-  return { token, user, isLoggedIn, displayName, isSuperuser, login, loadMe, logout, bootstrapAuth }
+  return {
+    token,
+    user,
+    isLoggedIn,
+    displayName,
+    isSuperuser,
+    login,
+    loadMe,
+    logout,
+    bootstrapAuth,
+    setUser,
+  }
 })

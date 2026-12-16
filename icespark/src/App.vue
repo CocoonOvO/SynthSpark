@@ -404,8 +404,12 @@ onMounted(() => {
   bootTimer = window.setTimeout(() => (poweringOn.value = false), SCALE.motion.boot)
 
   // 有缓存令牌时静默校验一次登录态（取样机 App.vue 的 bootstrapAuth()）：
-  // token 过期就悄悄登出，网络抖动不动 token —— 判断在 store 里
-  auth.bootstrapAuth()
+  // token 过期就悄悄登出，网络抖动不动 token —— 判断在 store 里。
+  // /profile 冷启动由页面自己的 /api/users/me 读取当前用户并写回 store，这里不再重复打 /api/auth/me。
+  void router
+    .isReady()
+    .catch(() => undefined)
+    .then(() => auth.bootstrapAuth(route.meta.scene))
 
   // icespark 自己那份点阵头像：公开接口，未登录也能显示别人的，所以与登录态无关。
   // 只拉一次（store 内部缓存）；这条路由在静态部署里不存在，拿不到就是「没有」。

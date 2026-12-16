@@ -48,7 +48,7 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   return `<div class="md-fence"${lang ? ` data-lang="${lang}"` : ''}>${inner}</div>`
 }
 
-// markdown-it 的原始产出（未清洗）。清洗放在 v-html 调用处：clean(rendered)。
+// markdown-it 的原始产出（未清洗）；清洗结果由 cleaned 按 rendered 缓存。
 const rendered = computed(() => md.render(props.source || ''))
 
 /**
@@ -165,6 +165,8 @@ function clean(raw: string): string {
   })
 }
 
+const cleaned = computed(() => clean(rendered.value))
+
 const router = useRouter()
 
 /**
@@ -196,7 +198,7 @@ function onBodyClick(e: MouseEvent) {
     ref="bodyEl"
     class="md-body"
     data-testid="md-body"
-    v-html="clean(rendered)"
+    v-html="cleaned"
     @click="onBodyClick"
   />
 </template>
