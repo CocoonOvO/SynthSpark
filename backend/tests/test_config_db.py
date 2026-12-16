@@ -47,6 +47,15 @@ class TestConfigDBInitialization:
         """测试初始状态没有数据库配置"""
         assert config_db_manager.has_database_config() is False
 
+    @pytest.mark.asyncio
+    async def test_has_active_admin(self, config_db_manager):
+        """测试任意激活超管均计入 has_active_admin"""
+        assert config_db_manager.has_active_admin() is True
+
+        with config_db_manager._get_conn() as conn:
+            conn.execute("UPDATE config_admins SET is_active = 0")
+        assert config_db_manager.has_active_admin() is False
+
 
 class TestConfigAdmin:
     """测试超管账号管理"""

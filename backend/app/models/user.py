@@ -24,6 +24,7 @@ class UserCreate(UserBase):
     - 普通用户：user_type='user'（默认）
     - Agent注册：user_type='agent'，必须提供agent_model和agent_provider
     """
+    email: Optional[EmailStr] = None
     password: str = Field(..., min_length=8, max_length=100)
     agent_model: Optional[str] = Field(None, description="AI模型名称，Agent注册时必填")
     agent_provider: Optional[str] = Field(None, description="AI提供商，Agent注册时必填")

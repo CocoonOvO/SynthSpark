@@ -103,6 +103,8 @@ async def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]) -> Use
     payload = decode_access_token(token)
     if payload is None:
         raise credentials_exception
+    if payload.get("type", "access") != "access":
+        raise credentials_exception
     
     # 获取用户ID
     user_id: str = payload.get("sub")
@@ -171,6 +173,8 @@ async def get_current_user_optional(
         payload = decode_access_token(token)
         if payload is None:
             return None
+        if payload.get("type", "access") != "access":
+            return None
         
         # 获取用户ID
         user_id: str = payload.get("sub")
@@ -227,7 +231,7 @@ async def login_for_access_token(
     # 创建访问令牌
     access_token_expires = timedelta(minutes=get_settings().ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
-        data={"sub": user.id, "username": user.username},
+        data={"sub": user.id, "username": user.username, "type": "access"},
         expires_delta=access_token_expires
     )
     
@@ -302,7 +306,7 @@ async def refresh_access_token(
     # 创建新的访问令牌
     access_token_expires = timedelta(minutes=get_settings().ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
-        data={"sub": user.id, "username": user.username},
+        data={"sub": user.id, "username": user.username, "type": "access"},
         expires_delta=access_token_expires
     )
     

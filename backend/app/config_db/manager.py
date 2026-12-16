@@ -766,6 +766,14 @@ class ConfigDBManager:
             )
             return cursor.fetchone()["count"] > 0
 
+    def has_active_admin(self) -> bool:
+        """检查是否存在激活的超管账号"""
+        with self._get_conn() as conn:
+            cursor = conn.execute(
+                "SELECT COUNT(*) as count FROM config_admins WHERE is_active = 1"
+            )
+            return cursor.fetchone()["count"] > 0
+
 
 # 全局配置库管理器实例
 config_db_manager = ConfigDBManager()
