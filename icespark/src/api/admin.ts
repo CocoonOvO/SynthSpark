@@ -1,4 +1,5 @@
 import { API_BASE, getJson, readToken, request } from './client'
+import type { UploadResponse } from './upload'
 
 /**
  * 超管接口（P5）。
@@ -68,15 +69,6 @@ export async function fetchSiteConfigAuditLogs(params: {
     query: { limit: params.limit, offset: params.offset },
     auth: true,
   })
-}
-
-/** 上传接口的响应（实测字段，旧前端 `UploadResponse` 同构） */
-export interface UploadResponse {
-  url: string
-  filename: string
-  original_name: string
-  size: number
-  mime_type: string
 }
 
 /**
