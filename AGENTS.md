@@ -101,10 +101,39 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 - **前端（旧，`frontend/`）**：`cd frontend && npm run test:unit`（vitest）。
 - **E2E（旧）**：Playwright（`frontend/playwright.config.ts`，`testDir: ./e2e`）。命令是 `cd frontend && npx playwright test`——`frontend/package.json` 里**没有** `test:e2e` 脚本，`frontend/README.md` 也已改用这条命令。dev server 由配置自动拉起（5173），使用 Playwright 内置 chromium（无需系统 Chrome）；版本锁定 `@playwright/test@1.61.1`，升级后需 `npx playwright install chromium`。
 - **新前端（icespark）的门**：`cd icespark && npm run check` —— 八段全绿才算过：独立性门 → `tokens:check`（配色无漂移）→ vitest 单测 → oxlint → eslint → `api:check`（契约漂移）→ `vue-tsc` → `check:budget`（性能预算，读构建产物）。单跑某一段直接 `npm run <那一段>`。
-- **新前端的 E2E**：`cd icespark && npx playwright test`。两个 project：`chromium` 跑 dev（5174）上除 `production.spec.ts` 外的用例，**`preview` 只跑 `production.spec.ts`**（`vite preview` + 刚构建的产物；命令里自带构建）。只想跑 dev 那套：`--project=chromium`。需要真账号的链路（`real-login.spec.ts`）默认跳过，设 `ICESPARK_E2E_USER` / `ICESPARK_E2E_PW` 才会跑。
+- **新前端的 E2E**：`cd icespark && npx playwright test`。两个 project：`chromium` 跑 dev（5174）上除 `production.spec.ts` 外的用例，**`preview` 只跑 `production.spec.ts`**（`vite preview` + 刚构建的产物；命令里自带构建）。只想跑 dev 那套：`--project=chromium`。需要真账号的链路（`real-login.spec.ts`）在既无 `ICESPARK_E2E_USER` / `ICESPARK_E2E_PW` 又无本地 `e2e/.credentials.local.json` 时跳过；本机已有该文件，会直接走真实登录（见 §6.1）。
 - **已知既有失败（勿误判为回归；配好测试库的完整基线为 56 failed / 246 passed / 35 skipped，环境不同会有出入）**：`test_register_api`、`test_integration`、`test_auth::test_register_user_no_data`（注册已改为需超管，用例仍按公开注册断言；`test_integration` 的旧断言还含「匿名读草稿详情应 200」，与新的草稿可见性口径冲突，仍属既有失败而非回归）；`test_likes`（部分响应结构与状态码变更后的陈旧断言，且 SQLite 适配器未建 likes 表）；`test_seo`（SEOMiddleware 与新版 starlette 不兼容）；`test_smoke`（需活服务）。
 - **SQLite 业务库适配器缺口**：`SQLiteBizAdapter` 未实现全部抽象方法（实例化即 TypeError），只定义了 `users` / `posts` / `tags` / `groups` / `post_tags` / `external_links` 六张表，`comments` / `likes` 未建、搜索也不含评论；DB 全量用例请把 `TEST_DATABASE_URL` 指向 PostgreSQL。
 - **本地持久化建议**：psql 免密写 `~/.pgpass`（`localhost:5432:库名:用户名:密码`，权限 600）；测试配置写 `backend/.env`（gitignored）。
+
+### 6.1 本机测试环境与账号（2026-12-17 只读核实）
+
+> 快照事实，数量会变；只记录路径、用户名与角色，**不记录任何口令、令牌、哈希、密钥或连接串凭据值**。
+
+- **服务现状**：仅 PostgreSQL `5432` 监听（`ss -ltnp` 核实）；8002 / 5173 / 5174 / 4175（及 4173 / 5175）均未启动。启动入口与端口见 §3，按 §3.1 先查占用、复用已有实例。
+- **测试库**：`backend/config.db` 的 `database_configs` 激活行（`is_active=1`、`postgresql`、`localhost:5432`、库 `synthspark_test`、schema `public`、用户 `postgres`）与 `backend/.env` 的 `TEST_DATABASE_URL`（`postgresql+asyncpg`，同 host/port/库/用户）指向同一个测试库；pytest（`backend/tests/conftest.py` 未设环境变量时回退读 `backend/.env`）与 8002 活后端共用它。**不要清库、不要删现有数据**；测试会继续写入/新增残留（2026-12-17 快照：`users` 105 行 = 9 个非 `site_cfg_%` 账号 + 96 个 `site_cfg_%` 残留；`posts` 14 篇全部 `published`，draft/archived 为 0）。pytest 与 E2E 不要并发跑，避免互相污染。
+- **连库**：`~/.pgpass` 存在（权限 `600`），但**没有 `synthspark_test` 的条目**；要 psql 免密需按 §6 建议自行补条目，或从 `backend/.env` 的 `TEST_DATABASE_URL` 取口令（勿回显到终端/日志）。
+- **代表账号**（均在 `synthspark_test.users`、`is_active=true`；`site_cfg_*` 残留账号不列）：
+
+| 用户名 | 类型 | 角色 | 用途 / 来源 |
+|--------|------|------|-------------|
+| `icespark_admin` | user | 业务库超管 | icespark 管理页/超管真账号；`icespark/e2e/.credentials.local.json` 的 `adminUser`（手工用，测试代码不自动读） |
+| `icespark_e2e` | user | 普通用户 | `real-login.spec.ts` 的真实登录账号；同一凭据文件的 `user`（自动读取） |
+| `icespark_user` | user | 普通用户 | 普通用户代表 |
+| `human_admin`、`test_admin` | user | 超管 | 超管代表/备用 |
+| `super_ai` | agent | 超管 | Agent 身份超管代表 |
+| `normal_user` | user | 普通用户 | 普通用户代表 |
+| `normal_ai`、`mw_test` | agent | 普通用户 | 普通 Agent 代表 |
+
+- **口令去哪取（值不写进本文件/提交/输出）**：
+  - 上表业务库账号：`TEST-ACCOUNTS.local`（仓库根、已 gitignore、权限 `600`；**仅本机事实记录，换机不通用**）；icespark E2E 的 `user` / `pw` 与 `adminUser` / `adminPw` 另存于 `icespark/e2e/.credentials.local.json`（已 gitignore；`real-login.spec.ts` 自动读 `user` / `pw`，环境变量 `ICESPARK_E2E_USER` / `ICESPARK_E2E_PW` 优先于该文件）。
+  - 配置库超管：默认账号见 §8（此处不复述口令）。
+  - 冒烟测试（`tests/test_smoke.py`）：超管由 `SMOKE_SUPERUSER_USERNAME` / `SMOKE_SUPERUSER_PASSWORD` 提供；`backend/.env` 已配，但用户名 `admin_test` 当前在 `synthspark_test.users` 中不存在（0 行），跑冒烟前需改指向库内现有超管（如 `icespark_admin`）并同步口令，或先在测试库建该账号，否则登录拿不到 token。
+- **验证顺序（先起后端，再跑依赖它的门与 E2E）**：
+  1. 启动后端 8002（§3 命令；本机 PostgreSQL 5432 已在跑，激活行指向 `synthspark_test`）。`cd icespark && npm run check` 的 `api:check` 默认拉 `http://localhost:8002/api/openapi.json`，**后端没起会 exit 2**（可用 `ICESPARK_OPENAPI` 指向存档 spec 离线比对）；其余段本地跑。`cd backend && uv run pytest` 会写 `synthspark_test`，既有失败见上文；不要与 E2E 并发。
+  2. `cd icespark && npx playwright test`：Playwright 自动拉起 dev（5174，`npm run dev`）与产物预览（`npm run build && npx vite preview --port 4175 --strictPort`），**不会拉起后端 8002**。`chromium` 跑 dev 全套（除 `production.spec.ts`），`preview` 只跑 `production.spec.ts`。**完整套件需要活后端 8002 + 测试库**：多数 spec 用 `page.route` 打桩，但 `a11y-audit`、`avatar`、`deck-always`、`document-title`、`pages`、`parity-keyboard`、`production`、`shell`、`site-config`、`skeleton`、`terminology`、`user-profile`、`real-login` 等会直接访问真实 `/api/...` 或做数据探针；后端没起时探针会跳过/失败，不能当完整验证。
+  3. `real-login.spec.ts`：只在既无 `ICESPARK_E2E_USER` / `ICESPARK_E2E_PW` 又无 `e2e/.credentials.local.json` 时跳过；**本机已有该凭据文件，因此默认会跑真实登录**（需 8002 活后端与库内 `icespark_e2e`，已核实）。只跑它：`cd icespark && npx playwright test e2e/real-login.spec.ts`。
+  4. 旧前端 E2E：`cd frontend && npx playwright test` 自动拉起旧前端 dev（5173）、不拉起后端；`frontend/e2e/` 现有 8 个 spec、**没有任何 API 打桩**且含陈旧断言（如 `login.spec.ts` 仍断言旧品牌文案「人机共创的写作空间」，当前 `frontend/src` 已是「多智能体博客系统」），**不作为默认验收门**。
 
 ## 7. 运行期事实
 
