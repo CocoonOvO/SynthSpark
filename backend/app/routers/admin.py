@@ -10,7 +10,7 @@ Attributes:
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from urllib.parse import urlparse
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, status, Request
 from pydantic import BaseModel, Field
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -19,10 +19,11 @@ from ..config_db import (
     config_db_manager, ConfigAdmin, config_admin_auth,
     require_config_admin, DatabaseConfig, SystemConfig, DatabaseType
 )
-from ..dependencies import DatabaseNotConfiguredException
+from ..dependencies import DatabaseNotConfiguredException, DatabaseConnectionFailedException
 from ..db_manager import db_manager
 from ..config import get_settings
 from ..utils.ip import get_client_ip  # 统一IP获取（原本地实现已迁移至 utils/ip.py）
+from .auth import limiter
 
 
 router = APIRouter(prefix="/admin", tags=["Admin - 超管配置"])
@@ -318,9 +319,11 @@ class SwitchDatabaseResponse(BaseModel):
     responses={
         200: {"description": "登录成功", "model": AdminLoginResponse},
         401: {"description": "用户名或密码错误"},
+        429: {"description": "请求过于频繁"},
         500: {"description": "服务器内部错误"}
     }
 )
+@limiter.limit(get_settings().RATE_LIMIT_LOGIN)
 async def admin_login(
     request: Request,
     login_data: AdminLoginRequest
@@ -385,11 +388,11 @@ async def get_setup_status() -> SetupStatusResponse:
             db_error = db_config.connection_error
     
     # 检查是否有超管账号
-    admin = config_db_manager.get_admin_by_username("admin")
+    has_admin = config_db_manager.has_active_admin()
     
     return SetupStatusResponse(
         config_db_initialized=config_db_manager.is_initialized,
-        has_admin_account=admin is not None,
+        has_admin_account=has_admin,
         has_database_config=has_db_config,
         database_connected=db_connected,
         database_error=db_error
@@ -568,7 +571,7 @@ async def create_database_config(
             host=saved_config.host,
             port=saved_config.port,
             database=saved_config.database,
-            schema=getattr(saved_config, 'schema', 'public'),
+            db_schema=saved_config.db_schema,
             username=saved_config.username,
             url=saved_config.url,
             pool_size=saved_config.pool_size,
@@ -712,7 +715,7 @@ async def get_database_config(
         host=config.host,
         port=config.port,
         database=config.database,
-        schema=config.db_schema,
+        db_schema=config.db_schema,
         username=config.username,
         url=config.url,
         pool_size=config.pool_size,
@@ -759,13 +762,26 @@ async def connect_database(
     settings = get_settings()
     try:
         # 使用 db_manager 检查数据库连接状态
-        if db_manager.is_biz_db_ready:
-            return {
-                "success": True,
-                "message": "数据库连接成功"
-            }
-        else:
+        config = config_db_manager.get_active_database_config()
+        if not config:
             raise DatabaseNotConfiguredException()
+        if not db_manager.is_biz_db_ready:
+            try:
+                await db_manager.init_biz_db(
+                    config.get_connection_string(),
+                    schema=config.db_schema or "public"
+                )
+            except Exception as e:
+                await db_manager.close()
+                config_db_manager.update_database_connection_status(
+                    config.id, is_connected=False, error=str(e)
+                )
+                raise DatabaseConnectionFailedException(str(e))
+            config_db_manager.update_database_connection_status(config.id, is_connected=True)
+        return {
+            "success": True,
+            "message": "数据库连接成功"
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -786,6 +802,8 @@ async def connect_database(
 )
 async def list_system_configs(
     category: Optional[str] = None,
+    limit: int = Query(100, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     admin: ConfigAdmin = Depends(require_config_admin)
 ) -> List[SystemConfigResponse]:
     """
@@ -804,6 +822,7 @@ async def list_system_configs(
         category=category,
         include_secret=False
     )
+    configs = configs[offset:offset + limit]
     
     return [
         SystemConfigResponse(
@@ -829,6 +848,7 @@ async def list_system_configs(
     responses={
         200: {"description": "成功", "model": SystemConfigResponse},
         401: {"description": "未认证或令牌无效"},
+        403: {"description": "敏感配置不可读取明文"},
         404: {"description": "配置项不存在"}
     }
 )
@@ -854,6 +874,11 @@ async def get_system_config(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"配置项 '{key}' 不存在"
+        )
+    if config.is_secret:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"配置项 '{key}' 为敏感配置，不提供明文读取"
         )
     
     return SystemConfigResponse(
@@ -981,8 +1006,8 @@ async def update_system_config(
     }
 )
 async def get_audit_logs(
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     admin: ConfigAdmin = Depends(require_config_admin)
 ) -> Dict[str, Any]:
     """

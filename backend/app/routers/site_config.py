@@ -13,7 +13,7 @@
 import json
 from typing import Annotated, Any, Dict
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from ..config import get_settings
 from ..config_db import config_db_manager
@@ -68,8 +68,8 @@ async def get_site_config_admin(
 
 @router.get("/admin/site-config/audit-logs", summary="查询站点配置审计日志（超管）")
 async def get_site_config_audit_logs(
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
     current_user: Annotated[User, Depends(get_current_active_superuser)] = None
 ) -> Dict[str, Any]:
     """

@@ -95,6 +95,13 @@ class DatabaseConfig(BaseModel):
         Returns:
             原始连接字符串
         """
+        if self.url:
+            url = self.url
+            if url.startswith("postgresql+asyncpg://"):
+                return url.replace("postgresql+asyncpg://", "postgresql://", 1)
+            if url.startswith("postgres+asyncpg://"):
+                return url.replace("postgres+asyncpg://", "postgresql://", 1)
+            return url
         if self.db_type == DatabaseType.POSTGRESQL:
             return f"postgresql://{self.username}:{self.password}@{self.host}:{self.port}/{self.database}"
         elif self.db_type == DatabaseType.MYSQL:

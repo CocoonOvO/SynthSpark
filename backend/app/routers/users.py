@@ -3,7 +3,7 @@
 处理用户信息的查询和更新
 """
 from typing import Annotated, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..db_manager import db_manager
 from ..models.user import User, UserUpdate
@@ -103,8 +103,8 @@ def _sanitize_user_data(user_data: dict) -> dict:
 @router.get("/", response_model=List[User], summary="获取用户列表")
 async def list_users(
     current_user: Annotated[User, Depends(get_current_active_superuser)],
-    skip: int = 0,
-    limit: int = 100
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=100)
 ) -> List[User]:
     """
     获取用户列表（管理员权限）

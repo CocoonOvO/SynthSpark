@@ -10,7 +10,7 @@ from jose import JWTError, jwt
 from pydantic import BaseModel
 
 from .manager import config_db_manager
-from .models import ConfigAdmin
+from .models import ConfigAdmin, SystemConfig
 from ..utils.security import verify_password
 
 
@@ -55,9 +55,21 @@ class ConfigAdminAuth:
         """从配置库获取JWT密钥"""
         secret = config_db_manager.get_system_config_value("jwt_secret_key", "")
         if not secret:
-            # 如果没有配置，使用默认（不推荐生产环境使用）
             import secrets
             secret = secrets.token_urlsafe(32)
+            existing = config_db_manager.get_system_config("jwt_secret_key")
+            if existing is not None:
+                existing.value = secret
+                config_db_manager.set_system_config(existing)
+            else:
+                config_db_manager.set_system_config(SystemConfig(
+                    key="jwt_secret_key",
+                    value=secret,
+                    value_type="string",
+                    description="JWT密钥(请修改)",
+                    category="security",
+                    is_secret=True
+                ))
         # 添加前缀区分不同类型的令牌
         return f"{self.TOKEN_TYPE}:{secret}"
     

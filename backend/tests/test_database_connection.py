@@ -198,3 +198,137 @@ class TestConfigDBIntegration:
         conn_str = active_config.get_connection_string()
         assert "postgresql+asyncpg://" in conn_str
         assert "postgres:heat1234@localhost:5432/synthspark" in conn_str
+
+
+def test_raw_connection_string_prefers_url_and_normalizes_asyncpg():
+    from app.config_db import DatabaseConfig, DatabaseType
+
+    config = DatabaseConfig(
+        name="test",
+        db_type=DatabaseType.POSTGRESQL,
+        url="postgresql+asyncpg://user:pass@host.example:5433/db",
+    )
+    assert config.get_raw_connection_string() == "postgresql://user:pass@host.example:5433/db"
+
+    config = DatabaseConfig(
+        name="test",
+        db_type=DatabaseType.POSTGRESQL,
+        url="postgres+asyncpg://user:pass@host.example:5432/db",
+    )
+    assert config.get_raw_connection_string() == "postgresql://user:pass@host.example:5432/db"
+
+    config = DatabaseConfig(
+        name="test",
+        db_type=DatabaseType.POSTGRESQL,
+        url="postgres://user:pass@host.example:5432/db",
+    )
+    assert config.get_raw_connection_string() == "postgres://user:pass@host.example:5432/db"
+
+
+def test_admin_dsn_uses_url_when_present():
+    from app.config_db import DatabaseConfig, DatabaseType
+    from app.db_initializer import DatabaseInitializer
+
+    config = DatabaseConfig(
+        name="test",
+        db_type=DatabaseType.POSTGRESQL,
+        url="postgresql+asyncpg://user:pass@host.example:5433/db",
+    )
+    initializer = DatabaseInitializer(config)
+    assert initializer.db_dsn == "postgresql://user:pass@host.example:5433/db"
+    assert initializer.admin_dsn == "postgresql://user:pass@host.example:5433/postgres"
+
+
+def test_required_tables_include_comments_and_likes():
+    from app.db_initializer import REQUIRED_TABLES
+
+    assert "comments" in REQUIRED_TABLES
+    assert "likes" in REQUIRED_TABLES
+
+
+@pytest.mark.asyncio
+async def test_full_init_rebuilds_when_comments_missing(monkeypatch):
+    from app.config_db import DatabaseConfig, DatabaseType
+    from app.db_initializer import DatabaseInitializer, REQUIRED_TABLES
+
+    config = DatabaseConfig(
+        name="test",
+        db_type=DatabaseType.POSTGRESQL,
+        host="db.internal",
+        port=5432,
+        database="synthspark",
+        username="user",
+        password="pass",
+    )
+    initializer = DatabaseInitializer(config)
+    tables = {name: True for name in REQUIRED_TABLES}
+    tables["comments"] = False
+    called = []
+
+    async def _db_exists():
+        return True
+
+    async def _schema_exists():
+        return True
+
+    async def _tables_exist():
+        return tables
+
+    async def _init_tables():
+        called.append(True)
+        return {
+            "success": True,
+            "message": "ok",
+            "tables": REQUIRED_TABLES,
+            "schema": "public",
+        }
+
+    monkeypatch.setattr(initializer, "check_database_exists", _db_exists)
+    monkeypatch.setattr(initializer, "check_schema_exists", _schema_exists)
+    monkeypatch.setattr(initializer, "check_tables_exist", _tables_exist)
+    monkeypatch.setattr(initializer, "init_tables", _init_tables)
+
+    result = await initializer.full_init()
+    assert result["success"] is True
+    assert called == [True]
+    assert any(
+        step.get("step") == "init_tables" and step.get("status") == "initialized"
+        for step in result["steps"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_init_status_not_ready_when_likes_missing(monkeypatch):
+    from app.config_db import DatabaseConfig, DatabaseType
+    from app.db_initializer import DatabaseInitializer, REQUIRED_TABLES
+
+    config = DatabaseConfig(
+        name="test",
+        db_type=DatabaseType.POSTGRESQL,
+        host="db.internal",
+        port=5432,
+        database="synthspark",
+        username="user",
+        password="pass",
+    )
+    initializer = DatabaseInitializer(config)
+    tables = {name: True for name in REQUIRED_TABLES}
+    tables["likes"] = False
+
+    async def _db_exists():
+        return True
+
+    async def _schema_exists():
+        return True
+
+    async def _tables_exist():
+        return tables
+
+    monkeypatch.setattr(initializer, "check_database_exists", _db_exists)
+    monkeypatch.setattr(initializer, "check_schema_exists", _schema_exists)
+    monkeypatch.setattr(initializer, "check_tables_exist", _tables_exist)
+
+    status = await initializer.get_init_status()
+    assert status["tables"]["likes"] is False
+    assert status["all_tables_exist"] is False
+    assert status["ready"] is False

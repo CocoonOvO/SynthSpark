@@ -81,6 +81,7 @@ def create_access_token(
     """
     settings = get_settings()
     to_encode = data.copy()
+    to_encode.setdefault("type", "access")
     
     if expires_delta:
         expire = datetime.utcnow() + expires_delta

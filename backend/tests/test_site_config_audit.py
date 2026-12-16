@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
+from fastapi import status
 
 from app.main import app
 from app.models.user import User
@@ -81,3 +82,15 @@ async def test_total_is_zero_and_logs_empty_on_empty_table(audit_client):
     response = await audit_client.get(AUDIT_URL, params={"limit": 10, "offset": 0})
     assert response.status_code == 200
     assert response.json() == {"logs": [], "total": 0}
+
+
+@pytest.mark.asyncio
+async def test_audit_logs_pagination_bounds(audit_client):
+    for params in ({"limit": 0}, {"limit": 101}, {"offset": -1}):
+        response = await audit_client.get(AUDIT_URL, params=params)
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, params
+
+    response = await audit_client.get(
+        AUDIT_URL, params={"limit": 100, "offset": 0}
+    )
+    assert response.status_code == status.HTTP_200_OK

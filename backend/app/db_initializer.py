@@ -10,6 +10,7 @@ Attributes:
     REQUIRED_TABLES: 必需的表列表
 """
 from typing import Optional, Dict, Any, List
+from urllib.parse import urlsplit, urlunsplit
 import asyncpg
 
 from .config_db import DatabaseConfig, DatabaseType
@@ -17,7 +18,10 @@ from .adapter.postgres_adapter import PostgresAdapter
 
 
 # 必需的表列表
-REQUIRED_TABLES = ["users", "posts", "tags", "groups", "post_tags", "external_links"]
+REQUIRED_TABLES = [
+    "users", "posts", "tags", "groups", "post_tags", "external_links",
+    "comments", "likes"
+]
 
 
 class DatabaseInitializer:
@@ -64,6 +68,10 @@ class DatabaseInitializer:
         """
         if self.config.db_type == DatabaseType.POSTGRESQL:
             # 连接到默认postgres数据库
+            if self.config.url:
+                parts = urlsplit(self.config.get_raw_connection_string())
+                if parts.netloc:
+                    return urlunsplit((parts.scheme, parts.netloc, "/postgres", parts.query, ""))
             return (
                 f"postgresql://{self.config.username}:{self.config.password}"
                 f"@{self.config.host}:{self.config.port}/postgres"
