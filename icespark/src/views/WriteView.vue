@@ -68,6 +68,13 @@ import { scrollScreenTop } from '@/scene/screen'
 import { requestTransition } from '@/scene/transition'
 import MarkdownBody from '@/signal/MarkdownBody.vue'
 import MarkdownSourceEditor from '@/signal/MarkdownSourceEditor.vue'
+import {
+  createSaveLane,
+  decideSave,
+  mergeSavedPost,
+  MY_POSTS_LIMIT,
+  takeQueuedSave,
+} from '@/views/writeSave'
 
 const route = useRoute()
 const router = useRouter()
@@ -190,6 +197,7 @@ const saveKind = ref<'manual' | 'auto'>('manual')
 const saving = ref(false)
 const publishing = ref(false)
 const busy = computed(() => saving.value || publishing.value)
+const saveLane = createSaveLane()
 const saveError = ref('')
 
 /** 页头右侧那行字（照旧版的「保存中… / 已自动保存 / 保存失败」，措辞换成全站口径） */
@@ -309,17 +317,35 @@ async function loadGroups(): Promise<void> {
   }
 }
 
+let docsSeq = 0
+
 async function loadDocs(): Promise<void> {
+  const seq = ++docsSeq
   docsState.value = 'loading'
   docsError.value = ''
   try {
-    const res = await fetchMyPosts(100)
+    const res = await fetchMyPosts(MY_POSTS_LIMIT)
+    if (seq !== docsSeq) return
     myPosts.value = res?.items ?? []
     docsState.value = myPosts.value.length ? 'ready' : 'empty'
   } catch (err) {
+    if (seq !== docsSeq) return
     docsError.value = detailOf(err)
     docsState.value = 'error'
   }
+}
+
+async function syncSavedPost(saved: Post, created: boolean): Promise<void> {
+  if (docsState.value === 'ready' || docsState.value === 'empty') {
+    myPosts.value = mergeSavedPost(myPosts.value, saved, {
+      created,
+      limit: MY_POSTS_LIMIT,
+    })
+    docsState.value = myPosts.value.length ? 'ready' : 'empty'
+    docsError.value = ''
+    return
+  }
+  await loadDocs()
 }
 
 /** 把一篇取回来的稿子填进表单（`fetchPost` 给的是完整模型，只有它带 `content`） */
@@ -447,7 +473,8 @@ function applyQueryGroup(): void {
  * `auto` 只影响页头那行字：自动保存不该显示成「发布中…」（用户并没有按发布）。
  */
 async function doSave(next: 'draft' | 'published', opts: { auto?: boolean } = {}): Promise<void> {
-  if (busy.value) return
+  const decision = decideSave(saveLane, next, opts.auto === true, busy.value)
+  if (decision !== 'run') return
   const cleanTitle = title.value.trim() || '无标题'
   if (next === 'published' && !title.value.trim()) {
     playSfx('confirm')
@@ -472,6 +499,7 @@ async function doSave(next: 'draft' | 'published', opts: { auto?: boolean } = {}
   }
   /** 发出时屏幕上那个标题（空标题会被规范化成「无标题」，那不是「有东西没存」） */
   const titleAtSend = title.value
+  const creating = postId.value === null
 
   try {
     const saved = postId.value
@@ -522,14 +550,15 @@ async function doSave(next: 'draft' | 'published', opts: { auto?: boolean } = {}
     savedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
     // 新建之后地址栏要变成这一篇（旧版口径：能直接分享 / 刷新回来还在原稿）
     syncUrl()
-    await loadDocs()
+    await syncSavedPost(saved, creating)
   } catch (err) {
     saveError.value = detailOf(err)
   } finally {
     saving.value = false
     publishing.value = false
-    // 刚才被 busy 挡掉的那次自动保存（或者飞行途中新写的字）补排一次
-    if (dirty.value) scheduleAutosave()
+    const queued = takeQueuedSave(saveLane)
+    if (queued) void doSave(queued)
+    else if (dirty.value) scheduleAutosave()
   }
 }
 
@@ -567,8 +596,8 @@ const autoBackstop = window.setInterval(() => {
   void doSave(status.value, { auto: true })
 }, AUTOSAVE_BACKSTOP_MS)
 
-// 六个字段里漏一个，那一项就永远不会自动保存（分组归属原先就漏了：改完分组不动别处 = 不落库）
-watch([title, content, tags, cover, postGroupId, status], () => {
+// 这些字段里漏一个，那一项就永远不会自动保存（分组归属原先就漏了：改完分组不动别处 = 不落库）
+watch([title, content, introduction, tags, cover, postGroupId, status], () => {
   scheduleAutosave()
 })
 
@@ -721,12 +750,13 @@ async function duplicateDoc(): Promise<void> {
     const created = await createPost({
       title: `${title.value || '无标题'} (复制)`,
       content: content.value,
+      introduction: introduction.value,
       tags: tags.value,
       cover_image: cover.value,
       status: 'draft',
       group_id: postGroupId.value,
     })
-    await loadDocs()
+    await syncSavedPost(created, true)
     closePanel()
     playSfx('confirm')
     postSlug.value = created.slug ?? null
