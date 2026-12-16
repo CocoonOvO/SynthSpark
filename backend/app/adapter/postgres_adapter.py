@@ -4,7 +4,7 @@ PostgreSQL 业务库适配器
 使用 asyncpg 实现异步操作
 """
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional, Union, List
 import asyncpg
 from pydantic import BaseModel
@@ -551,9 +551,9 @@ class PostgresAdapter(BaseAdapter):
                     # 如果解析失败，删除该字段
                     del data[key]
         
-        # 自动更新 updated_at
+        # 自动更新 updated_at（统一 aware UTC，避免 naive 时间被按会话时区解释）
         if table in [self.TABLE_USERS, self.TABLE_POSTS, self.TABLE_GROUPS]:
-            data["updated_at"] = datetime.utcnow()
+            data["updated_at"] = datetime.now(timezone.utc)
         
         # 构建SET子句
         columns = list(data.keys())
@@ -586,6 +586,25 @@ class PostgresAdapter(BaseAdapter):
         
         return {"success": True, "message": f"Record deleted from {table}"}
     
+    async def _validate_filters(self, full_table: str, filters: Optional[dict]) -> None:
+        """校验 filters 的键都是目标表上的真实列名（列名无法参数化，只能拼进 WHERE）"""
+        if not filters:
+            return
+        _, lowered = await self._table_columns(full_table)
+        for key in filters:
+            if not isinstance(key, str) or not key.isidentifier() or key.lower() not in lowered:
+                raise ValueError(f"非法的过滤字段: {key!r}")
+
+    def _normalize_row(self, row) -> dict:
+        """将 asyncpg 行转为对外字典（JSON 字段解析、UUID 转字符串）"""
+        data = dict(row)
+        if "agent_config" in data and data["agent_config"]:
+            data["agent_config"] = json.loads(data["agent_config"])
+        for key in ["id", "author_id", "group_id", "post_id", "tag_id", "parent_id"]:
+            if key in data and data[key]:
+                data[key] = str(data[key])
+        return data
+
     async def find(
         self,
         table: str,
@@ -593,13 +612,17 @@ class PostgresAdapter(BaseAdapter):
         limit: int = 100,
         offset: int = 0,
         sort_by: Optional[str] = None,
-        sort_desc: bool = False
+        sort_desc: bool = False,
+        columns: Optional[List[str]] = None
     ) -> dict[str, Any]:
         """
         条件查询
         
         支持简单等于过滤，复杂查询需要专用方法
         """
+        full_table = self._get_table_name(table)
+        await self._validate_filters(full_table, filters)
+
         # 构建WHERE子句
         where_clause = ""
         values = []
@@ -611,18 +634,30 @@ class PostgresAdapter(BaseAdapter):
                 values.append(value)
             if conditions:
                 where_clause = "WHERE " + " AND ".join(conditions)
+
+        # 列投影（不传列名时保持 SELECT *）
+        select_clause = "*"
+        if columns:
+            _, lowered = await self._table_columns(full_table)
+            for column in columns:
+                if not isinstance(column, str) or not column.isidentifier() or column.lower() not in lowered:
+                    raise ValueError(f"非法的查询字段: {column!r}")
+            select_clause = ", ".join(columns)
         
-        # 排序
+        # 排序：显式字段校验后补 id 稳定次序；未指定时（表有 id）按 id 稳定排序
         order_clause = ""
+        _, lowered_columns = await self._table_columns(full_table)
         if sort_by:
-            full_table = self._get_table_name(table)
             await self._validate_sort_by(full_table, sort_by)
             direction = "DESC" if sort_desc else "ASC"
             order_clause = f"ORDER BY {sort_by} {direction}"
+            if sort_by.lower() != "id":
+                order_clause += ", id ASC"
+        elif "id" in lowered_columns:
+            order_clause = "ORDER BY id ASC"
         
-        full_table = self._get_table_name(table)
         query = f"""
-            SELECT * FROM {full_table}
+            SELECT {select_clause} FROM {full_table}
             {where_clause}
             {order_clause}
             LIMIT ${len(values)+1} OFFSET ${len(values)+2}
@@ -630,19 +665,7 @@ class PostgresAdapter(BaseAdapter):
         
         values.extend([limit, offset])
         rows = await self._fetch(query, *values)
-        
-        # 转换结果
-        results = []
-        for row in rows:
-            data = dict(row)
-            # 处理JSON字段
-            if "agent_config" in data and data["agent_config"]:
-                data["agent_config"] = json.loads(data["agent_config"])
-            # UUID转字符串
-            for key in ["id", "author_id", "group_id", "post_id", "tag_id"]:
-                if key in data and data[key]:
-                    data[key] = str(data[key])
-            results.append(data)
+        results = [self._normalize_row(row) for row in rows]
         
         return {"success": True, "data": results, "count": len(results)}
     
@@ -660,6 +683,7 @@ class PostgresAdapter(BaseAdapter):
                 where_clause = "WHERE " + " AND ".join(conditions)
         
         full_table = self._get_table_name(table)
+        await self._validate_filters(full_table, filters)
         query = f"SELECT COUNT(*) as count FROM {full_table} {where_clause}"
         row = await self._fetchrow(query, *values)
         
@@ -774,6 +798,279 @@ class PostgresAdapter(BaseAdapter):
             data.append(item)
         return {"success": True, "data": data}
     
+    # ========== 批量查询 / 列表补全 / 标签筛选 / 评论分页（避免 N+1） ==========
+
+    async def get_many_by_ids(
+        self, table: str, ids: Optional[List[str]], columns: Optional[List[str]] = None
+    ) -> dict[str, dict]:
+        """按 id 批量取行，返回 {id字符串: 行字典}（仅用于带 UUID 主键 id 的业务表；可按需投影列）"""
+        if not ids:
+            return {}
+        if table not in {
+            self.TABLE_USERS, self.TABLE_POSTS, self.TABLE_TAGS, self.TABLE_GROUPS,
+            self.TABLE_COMMENTS, self.TABLE_LIKES, self.TABLE_EXTERNAL_LINKS,
+        }:
+            raise ValueError(f"Invalid table for batch get: {table}")
+        full_table = self._get_table_name(table)
+        select_clause = "*"
+        if columns:
+            _, lowered = await self._table_columns(full_table)
+            for column in columns:
+                if not isinstance(column, str) or not column.isidentifier() or column.lower() not in lowered:
+                    raise ValueError(f"非法的查询字段: {column!r}")
+            select_clause = ", ".join(columns)
+        unique_ids = list(dict.fromkeys(str(i) for i in ids))
+        rows = await self._fetch(
+            f"SELECT {select_clause} FROM {full_table} WHERE id = ANY($1::uuid[])",
+            unique_ids,
+        )
+        result: dict[str, dict] = {}
+        for row in rows:
+            data = self._normalize_row(row)
+            result[str(data["id"])] = data
+        return result
+
+    async def get_post_tags_map(self, post_ids: Optional[List[str]]) -> dict[str, list[dict]]:
+        """批量取文章标签：{post_id: [{"id","name"}, ...]}"""
+        if not post_ids:
+            return {}
+        full_post_tags = self._get_table_name(self.TABLE_POST_TAGS)
+        full_tags = self._get_table_name(self.TABLE_TAGS)
+        rows = await self._fetch(
+            f"""
+            SELECT pt.post_id, t.id, t.name
+            FROM {full_post_tags} pt
+            JOIN {full_tags} t ON t.id = pt.tag_id
+            WHERE pt.post_id = ANY($1::uuid[])
+            """,
+            list(dict.fromkeys(str(i) for i in post_ids)),
+        )
+        tags_map: dict[str, list[dict]] = {}
+        for row in rows:
+            post_id = str(row["post_id"])
+            tags_map.setdefault(post_id, []).append(
+                {"id": str(row["id"]), "name": row["name"]}
+            )
+        return tags_map
+
+    async def count_likes_by_post_ids(self, post_ids: Optional[List[str]]) -> dict[str, int]:
+        """批量统计文章点赞数：{post_id: count}（实时聚合 likes 表）"""
+        if not post_ids:
+            return {}
+        full_likes = self._get_table_name(self.TABLE_LIKES)
+        rows = await self._fetch(
+            f"""
+            SELECT post_id, COUNT(*) AS count
+            FROM {full_likes}
+            WHERE post_id = ANY($1::uuid[])
+            GROUP BY post_id
+            """,
+            list(dict.fromkeys(str(i) for i in post_ids)),
+        )
+        return {str(row["post_id"]): int(row["count"]) for row in rows}
+
+    async def find_posts_with_tag(
+        self,
+        tag: str,
+        filters: Optional[dict] = None,
+        limit: int = 20,
+        offset: int = 0,
+        sort_by: str = "updated_at",
+        sort_desc: bool = True,
+        columns: Optional[List[str]] = None,
+    ) -> dict[str, Any]:
+        """按标签名筛选文章（SQL 层 EXISTS 过滤 + 分页排序；可按需投影列）"""
+        full_posts = self._get_table_name(self.TABLE_POSTS)
+        full_post_tags = self._get_table_name(self.TABLE_POST_TAGS)
+        full_tags = self._get_table_name(self.TABLE_TAGS)
+        await self._validate_filters(full_posts, filters)
+        sort_by = sort_by or "updated_at"
+        await self._validate_sort_by(full_posts, sort_by)
+        select_clause = "p.*"
+        if columns:
+            _, lowered = await self._table_columns(full_posts)
+            for column in columns:
+                if not isinstance(column, str) or not column.isidentifier() or column.lower() not in lowered:
+                    raise ValueError(f"非法的查询字段: {column!r}")
+            select_clause = ", ".join(f"p.{column}" for column in columns)
+
+        values: list[Any] = [tag]
+        conditions = [
+            f"""EXISTS (
+                SELECT 1 FROM {full_post_tags} pt
+                JOIN {full_tags} t ON t.id = pt.tag_id
+                WHERE pt.post_id = p.id AND t.name = $1
+            )"""
+        ]
+        for key, value in (filters or {}).items():
+            values.append(value)
+            conditions.append(f"p.{key} = ${len(values)}")
+        direction = "DESC" if sort_desc else "ASC"
+        order_clause = f"p.{sort_by} {direction}" + (
+            "" if sort_by.lower() == "id" else ", p.id ASC"
+        )
+        limit_idx = len(values) + 1
+        offset_idx = len(values) + 2
+        query = f"""
+            SELECT {select_clause} FROM {full_posts} p
+            WHERE {" AND ".join(conditions)}
+            ORDER BY {order_clause}
+            LIMIT ${limit_idx} OFFSET ${offset_idx}
+        """
+        rows = await self._fetch(query, *values, limit, offset)
+        results = [self._normalize_row(row) for row in rows]
+        return {"success": True, "data": results, "count": len(results)}
+
+    async def count_posts_with_tag(self, tag: str, filters: Optional[dict] = None) -> dict[str, Any]:
+        """按标签名统计文章数（SQL 聚合，与列表筛选同口径）"""
+        full_posts = self._get_table_name(self.TABLE_POSTS)
+        full_post_tags = self._get_table_name(self.TABLE_POST_TAGS)
+        full_tags = self._get_table_name(self.TABLE_TAGS)
+        await self._validate_filters(full_posts, filters)
+
+        values: list[Any] = [tag]
+        conditions = [
+            f"""EXISTS (
+                SELECT 1 FROM {full_post_tags} pt
+                JOIN {full_tags} t ON t.id = pt.tag_id
+                WHERE pt.post_id = p.id AND t.name = $1
+            )"""
+        ]
+        for key, value in (filters or {}).items():
+            values.append(value)
+            conditions.append(f"p.{key} = ${len(values)}")
+        row = await self._fetchrow(
+            f"SELECT COUNT(*) AS count FROM {full_posts} p WHERE {' AND '.join(conditions)}",
+            *values,
+        )
+        return {"success": True, "count": int(row["count"]) if row else 0}
+
+    async def list_comment_tree_page(self, post_id: str, limit: int, offset: int) -> dict[str, Any]:
+        """评论列表分页：顶层评论总数 + 当页顶层评论及其全部非删除后代"""
+        full_comments = self._get_table_name(self.TABLE_COMMENTS)
+        total_row = await self._fetchrow(
+            f"""
+            SELECT COUNT(*) AS count FROM {full_comments}
+            WHERE post_id = $1 AND is_deleted = false AND parent_id IS NULL
+            """,
+            post_id,
+        )
+        rows = await self._fetch(
+            f"""
+            WITH RECURSIVE roots AS (
+                SELECT c.*, 0 AS depth FROM {full_comments} c
+                WHERE c.post_id = $1 AND c.is_deleted = false AND c.parent_id IS NULL
+                ORDER BY c.created_at ASC, c.id ASC
+                LIMIT $2 OFFSET $3
+            ),
+            tree AS (
+                SELECT * FROM roots
+                UNION ALL
+                SELECT c.*, t.depth + 1 FROM {full_comments} c
+                JOIN tree t ON c.parent_id = t.id
+                WHERE c.is_deleted = false AND t.depth < 10
+            )
+            SELECT * FROM tree
+            """,
+            post_id,
+            limit,
+            offset,
+        )
+        return {
+            "success": True,
+            "total": int(total_row["count"]) if total_row else 0,
+            "data": [self._normalize_row(row) for row in rows],
+        }
+
+    async def get_comment_descendants(self, comment_id: str) -> dict[str, Any]:
+        """取某评论的全部非删除后代（回复树与回复计数用）"""
+        full_comments = self._get_table_name(self.TABLE_COMMENTS)
+        rows = await self._fetch(
+            f"""
+            WITH RECURSIVE tree AS (
+                SELECT c.*, 1 AS depth FROM {full_comments} c
+                WHERE c.parent_id = $1 AND c.is_deleted = false
+                UNION ALL
+                SELECT c.*, t.depth + 1 FROM {full_comments} c
+                JOIN tree t ON c.parent_id = t.id
+                WHERE c.is_deleted = false AND t.depth < 10
+            )
+            SELECT * FROM tree
+            """,
+            comment_id,
+        )
+        return {"success": True, "data": [self._normalize_row(row) for row in rows]}
+
+    async def count_replies_by_parent_ids(self, parent_ids: Optional[List[str]]) -> dict[str, int]:
+        """批量统计评论直接回复数（非删除）"""
+        if not parent_ids:
+            return {}
+        full_comments = self._get_table_name(self.TABLE_COMMENTS)
+        rows = await self._fetch(
+            f"""
+            SELECT parent_id, COUNT(*) AS count FROM {full_comments}
+            WHERE parent_id = ANY($1::uuid[]) AND is_deleted = false
+            GROUP BY parent_id
+            """,
+            list(dict.fromkeys(str(i) for i in parent_ids)),
+        )
+        return {str(row["parent_id"]): int(row["count"]) for row in rows}
+
+    async def list_user_comments(
+        self, user_id: str, limit: int, offset: int, include_unpublished: bool = False
+    ) -> dict[str, Any]:
+        """某用户的评论列表（分页）；默认只包含已发布文章下的评论"""
+        full_comments = self._get_table_name(self.TABLE_COMMENTS)
+        full_posts = self._get_table_name(self.TABLE_POSTS)
+        rows = await self._fetch(
+            f"""
+            SELECT c.* FROM {full_comments} c
+            JOIN {full_posts} p ON p.id = c.post_id
+            WHERE c.author_id = $1 AND c.is_deleted = false
+              AND ($4::bool OR p.status = 'published')
+            ORDER BY c.created_at DESC, c.id ASC
+            LIMIT $2 OFFSET $3
+            """,
+            user_id,
+            limit,
+            offset,
+            include_unpublished,
+        )
+        return {"success": True, "data": [self._normalize_row(row) for row in rows]}
+
+    async def ensure_indexes(self) -> None:
+        """
+        幂等补建高频查询索引（旧库启动时自动补齐；缺失列的历史表跳过对应索引）
+        """
+        specs = [
+            (self.TABLE_POSTS, "idx_posts_status", ["status"]),
+            (self.TABLE_POSTS, "idx_posts_group_id", ["group_id"]),
+            (self.TABLE_POSTS, "idx_posts_author_id", ["author_id"]),
+            (self.TABLE_POSTS, "idx_posts_created_at", ["created_at"]),
+            (self.TABLE_POSTS, "idx_posts_updated_at", ["updated_at"]),
+            (self.TABLE_POSTS, "idx_posts_published_at", ["published_at"]),
+            (self.TABLE_POST_TAGS, "idx_post_tags_tag_id", ["tag_id"]),
+            (self.TABLE_COMMENTS, "idx_comments_post_id", ["post_id", "is_deleted", "created_at"]),
+            (self.TABLE_COMMENTS, "idx_comments_parent_id", ["parent_id"]),
+            (self.TABLE_COMMENTS, "idx_comments_author_id", ["author_id"]),
+            (self.TABLE_COMMENTS, "idx_comments_ip_created", ["ip_address", "created_at"]),
+            (self.TABLE_LIKES, "idx_likes_post_id", ["post_id"]),
+            (self.TABLE_LIKES, "idx_likes_user_id", ["user_id"]),
+            (self.TABLE_LIKES, "idx_likes_post_user", ["post_id", "user_id"]),
+            (self.TABLE_LIKES, "idx_likes_post_token", ["post_id", "anonymous_token"]),
+            (self.TABLE_LIKES, "idx_likes_ip_created", ["ip_address", "created_at"]),
+            (self.TABLE_EXTERNAL_LINKS, "idx_external_links_sort_order", ["sort_order"]),
+        ]
+        for table, index_name, columns in specs:
+            full_table = self._get_table_name(table)
+            _, lowered = await self._table_columns(full_table)
+            if not all(column in lowered for column in columns):
+                continue
+            columns_sql = ", ".join(columns)
+            await self._execute(
+                f"CREATE INDEX IF NOT EXISTS {index_name} ON {full_table} ({columns_sql})"
+            )
+
     async def init_schema(self) -> None:
         """初始化所有业务表"""
         # 按依赖顺序创建表
@@ -787,6 +1084,8 @@ class PostgresAdapter(BaseAdapter):
         await self.create_table(self.TABLE_EXTERNAL_LINKS)
         # 对已存在的旧表执行幂等迁移（匿名评论支持 + 点赞/评论 IP 落库）
         await self.ensure_anonymous_features()
+        # 幂等补建高频查询索引
+        await self.ensure_indexes()
 
     async def _ensure_column(self, table: str, column: str, column_ddl: str) -> None:
         """
@@ -806,6 +1105,7 @@ class PostgresAdapter(BaseAdapter):
         if exists:
             return
         await self._execute(f"ALTER TABLE {full_table} ADD COLUMN {column_ddl}")
+        self._columns_cache.pop(full_table, None)
 
     async def ensure_anonymous_features(self) -> None:
         """
@@ -990,7 +1290,7 @@ class PostgresAdapter(BaseAdapter):
             # 搜索文章
             if search_type in ["all", "posts"] and remaining_limit > 0:
                 posts_query = f"""
-                    SELECT id, title, slug, introduction, content, cover_image, status,
+                    SELECT id, title, slug, introduction, cover_image, status,
                            author_id, group_id, view_count, created_at, updated_at
                     FROM {self.schema}.posts
                     WHERE status = 'published'
@@ -1127,6 +1427,7 @@ class PostgresAdapter(BaseAdapter):
                            u.display_name as author_display_name,
                            u.avatar_url as author_avatar_url
                     FROM {self.schema}.comments c
+                    JOIN {self.schema}.posts p ON p.id = c.post_id AND p.status = 'published'
                     LEFT JOIN {self.schema}.users u ON c.author_id = u.id
                     WHERE c.is_deleted = false
                     AND c.content ILIKE $1
@@ -1150,9 +1451,10 @@ class PostgresAdapter(BaseAdapter):
                 
                 # 获取评论总数
                 comments_count_query = f"""
-                    SELECT COUNT(*) as count FROM {self.schema}.comments
-                    WHERE is_deleted = false
-                    AND content ILIKE $1
+                    SELECT COUNT(*) as count FROM {self.schema}.comments c
+                    JOIN {self.schema}.posts p ON p.id = c.post_id AND p.status = 'published'
+                    WHERE c.is_deleted = false
+                    AND c.content ILIKE $1
                 """
                 comments_count_row = await self._fetchrow(comments_count_query, search_pattern)
                 results["total"] += comments_count_row["count"] if comments_count_row else 0
@@ -1360,22 +1662,19 @@ class PostgresAdapter(BaseAdapter):
         """
         检查IP点赞次数限制
 
-        检查指定IP在今日内的点赞次数是否超过限制。
+        检查指定IP在滚动 24 小时内的匿名点赞次数是否超过限制。
+        时间比较使用数据库 NOW()，避免 naive datetime 被按会话时区解释导致窗口偏移。
         """
-        from datetime import datetime, timedelta
-
-        today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-
         query = f"""
             SELECT COUNT(*) as count
             FROM {self.schema}.likes
             WHERE ip_address = $1::inet
-            AND created_at >= $2
+            AND created_at >= NOW() - INTERVAL '24 hours'
             AND anonymous_token IS NOT NULL
         """
 
         try:
-            row = await self._fetchrow(query, ip_address, today_start)
+            row = await self._fetchrow(query, ip_address)
             ip_count = row["count"] if row else 0
 
             if ip_count >= daily_limit:

@@ -67,8 +67,8 @@ class SearchCommentItem(BaseModel):
     id: str
     post_id: str
     content: str
-    author_id: str
-    author_name: str
+    author_id: Optional[str] = None
+    author_name: Optional[str] = None
     author_display_name: Optional[str] = None
     author_avatar_url: Optional[str] = None
     parent_id: Optional[str] = None

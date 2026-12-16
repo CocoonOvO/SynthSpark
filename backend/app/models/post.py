@@ -2,8 +2,10 @@
 文章模型
 """
 from datetime import datetime
-from typing import Optional, List
+from typing import Optional, List, Literal
 from pydantic import BaseModel, Field, ConfigDict
+
+PostStatus = Literal["draft", "published", "archived"]
 
 
 class PostBase(BaseModel):
@@ -18,6 +20,7 @@ class PostBase(BaseModel):
 
 class PostCreate(PostBase):
     """文章创建模型"""
+    status: PostStatus = Field(default="draft")  # draft, published, archived
     tags: List[str] = Field(default_factory=list)
     group_id: Optional[str] = None
 
@@ -28,7 +31,7 @@ class PostUpdate(BaseModel):
     content: Optional[str] = None
     introduction: Optional[str] = Field(None, max_length=500)
     cover_image: Optional[str] = None
-    status: Optional[str] = None
+    status: Optional[PostStatus] = None
     slug: Optional[str] = Field(None, max_length=100, description="URL友好标识")
     tags: Optional[List[str]] = None
     group_id: Optional[str] = None

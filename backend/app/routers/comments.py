@@ -71,79 +71,102 @@ async def get_comment_author_info(user_id: Optional[str], author_name: Optional[
         return None
 
 
-async def build_comment_tree(
+def _author_for_comment(comment_data: dict, authors: dict) -> Optional[CommentUserInfo]:
+    """根据预加载的作者映射构造评论作者信息（匿名评论回退 author_name）"""
+    author_id = comment_data.get("author_id")
+    if not author_id:
+        return CommentUserInfo(
+            id="anonymous",
+            username=comment_data.get("author_name") or ANONYMOUS_DEFAULT_NAME,
+            display_name=None,
+            avatar_url=None,
+        )
+    return authors.get(str(author_id))
+
+
+async def _load_comment_authors(comments: List[dict]) -> dict:
+    """批量加载评论作者信息，避免逐条查询 users"""
+    user_ids = sorted({str(c["author_id"]) for c in comments if c.get("author_id")})
+    if not user_ids:
+        return {}
+    users = await db_manager.db.get_many_by_ids(
+        "users", user_ids, columns=["id", "username", "display_name", "avatar_url"]
+    )
+    authors = {}
+    for user_id, user_data in users.items():
+        authors[user_id] = CommentUserInfo(
+            id=user_data["id"],
+            username=user_data["username"],
+            display_name=user_data.get("display_name"),
+            avatar_url=user_data.get("avatar_url"),
+        )
+    return authors
+
+
+def _index_comment_children(comments: List[dict]) -> dict:
+    """按 parent_id 建立子评论索引，子项按创建时间稳定排序"""
+    children_map: dict = {}
+    for comment_data in comments:
+        children_map.setdefault(comment_data.get("parent_id"), []).append(comment_data)
+    for children in children_map.values():
+        children.sort(key=lambda c: (c.get("created_at"), str(c.get("id"))))
+    return children_map
+
+
+def _build_comment_tree(
     comments: List[dict],
+    authors: dict,
     parent_id: Optional[str] = None,
     max_depth: int = 3,
-    current_depth: int = 0
 ) -> List[Comment]:
-    """
-    构建评论树结构
-    
-    Args:
-        comments: 原始评论数据列表
-        parent_id: 父评论ID
-        max_depth: 最大递归深度
-        current_depth: 当前深度
-    
-    Returns:
-        嵌套的评论列表
-    """
-    if current_depth >= max_depth:
-        return []
-    
-    result = []
-    for comment_data in comments:
-        if comment_data.get("parent_id") == parent_id:
-            # 获取作者信息（匿名评论以 author_name 兜底，不再跳过）
-            author = await get_comment_author_info(
-                comment_data.get("author_id"),
-                comment_data.get("author_name")
-            )
+    """用预加载的作者映射与子索引构建嵌套评论树（最多 max_depth 层）"""
+    children_map = _index_comment_children(comments)
+    total_reply_cache: dict = {}
+
+    def count_total_replies(comment_id: str, visiting: Optional[set] = None) -> int:
+        cached = total_reply_cache.get(comment_id)
+        if cached is not None:
+            return cached
+        if visiting is None:
+            visiting = set()
+        if comment_id in visiting:
+            return 0
+        visiting.add(comment_id)
+        total = 0
+        for child in children_map.get(comment_id, []):
+            child_id = str(child["id"])
+            total += 1 + count_total_replies(child_id, visiting)
+        visiting.discard(comment_id)
+        total_reply_cache[comment_id] = total
+        return total
+
+    def build_level(current_parent_id: Optional[str], current_depth: int) -> List[Comment]:
+        result: List[Comment] = []
+        for comment_data in children_map.get(current_parent_id, []):
+            author = _author_for_comment(comment_data, authors)
             if not author:
                 continue
-            
-            # 构建评论对象
-            comment = Comment(
-                id=comment_data["id"],
-                post_id=comment_data["post_id"],
+            comment_id = str(comment_data["id"])
+            direct_replies = children_map.get(comment_id, [])
+            replies: List[Comment] = []
+            if current_depth < max_depth - 1:
+                replies = build_level(comment_id, current_depth + 1)
+            result.append(Comment(
+                id=comment_id,
+                post_id=str(comment_data["post_id"]),
                 author=author,
                 content=comment_data["content"],
-                parent_id=comment_data.get("parent_id"),
+                parent_id=str(comment_data["parent_id"]) if comment_data.get("parent_id") else None,
                 is_deleted=comment_data.get("is_deleted", False),
                 created_at=comment_data["created_at"],
                 updated_at=comment_data["updated_at"],
-                replies=[]
-            )
-            
-            # 递归获取子回复
-            if current_depth < max_depth - 1:
-                comment.replies = await build_comment_tree(
-                    comments, comment.id, max_depth, current_depth + 1
-                )
-            
-            # 计算回复数量
-            comment.reply_count = len([
-                c for c in comments
-                if c.get("parent_id") == comment.id and not c.get("is_deleted", False)
-            ])
-            
-            # 计算总回复数量（递归）
-            def count_total_replies(comments_list: List[dict], pid: str) -> int:
-                count = 0
-                for c in comments_list:
-                    if c.get("parent_id") == pid and not c.get("is_deleted", False):
-                        count += 1
-                        count += count_total_replies(comments_list, c["id"])
-                return count
-            
-            comment.total_reply_count = count_total_replies(comments, comment.id)
-            
-            result.append(comment)
-    
-    # 按时间排序
-    result.sort(key=lambda x: x.created_at)
-    return result
+                replies=replies,
+                reply_count=len(direct_replies),
+                total_reply_count=count_total_replies(comment_id),
+            ))
+        return result
+
+    return build_level(parent_id, 0)
 
 
 async def count_total_comments(post_id: str) -> int:
@@ -329,32 +352,42 @@ async def check_anonymous_comment_rate_limit(ip_address: str) -> tuple[bool, str
 async def get_post_comments_by_query(
     post_id: str = Query(..., description="文章ID"),
     page: int = Query(1, ge=1, description="页码"),
-    page_size: int = Query(20, ge=1, le=100, description="每页数量")
+    page_size: int = Query(20, ge=1, le=100, description="每页数量"),
+    current_user: Annotated[Optional[User], Depends(get_current_user_optional)] = None,
 ) -> CommentListResponse:
     """
     获取文章的评论列表（通过Query参数）
-    
+
     - 返回顶层评论及其嵌套回复
-    - 支持分页（仅对顶层评论分页）
+    - 支持分页（仅对顶层评论分页，total 为顶层评论总数）
     - 最多返回3层嵌套回复
+    - 未发布文章仅作者本人/业务库超管可读，其余返回404
     """
-    # 复用现有的获取逻辑
-    return await _get_post_comments_impl(post_id, page, page_size)
+    return await _get_post_comments_impl(post_id, page, page_size, current_user)
+
+
+def _can_view_post_detail(post: dict, current_user: Optional[User]) -> bool:
+    """文章详情/评论可见性：已发布公开，未发布仅作者本人或业务库超管"""
+    if current_user is None:
+        return False
+    return str(post.get("author_id")) == current_user.id or current_user.is_superuser
 
 
 async def _get_post_comments_impl(
     post_id: str,
     page: int = 1,
-    page_size: int = 20
+    page_size: int = 20,
+    current_user: Optional[User] = None,
 ) -> CommentListResponse:
     """
     获取文章评论列表的实现函数
-    
+
     Args:
         post_id: 文章ID
         page: 页码
         page_size: 每页数量
-    
+        current_user: 当前登录用户（可选，用于未发布文章可见性判断）
+
     Returns:
         评论列表响应
     """
@@ -362,10 +395,9 @@ async def _get_post_comments_impl(
     try:
         _ = db_manager.db
     except RuntimeError:
-        # 数据库未初始化，返回空列表
         return CommentListResponse(total=0, comments=[])
-    
-    # 检查文章是否存在
+
+    # 检查文章是否存在 + 可见性（与文章详情同口径）
     try:
         post_result = await db_manager.db.get("posts", post_id)
         if not post_result.get("success") or not post_result.get("data"):
@@ -373,49 +405,28 @@ async def _get_post_comments_impl(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="文章不存在"
             )
+        post = post_result["data"]
+        if post.get("status") != "published" and not _can_view_post_detail(post, current_user):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="文章不存在"
+            )
     except HTTPException:
         raise
     except Exception:
-        # 数据库异常，返回空列表
         return CommentListResponse(total=0, comments=[])
-    
-    # 获取所有评论（未删除的）
+
+    # 顶层评论 SQL 分页 + 当页顶层评论的后代（避免 find 默认 limit 截断与全量加载）
     try:
-        result = await db_manager.db.find(
-            "comments",
-            filters={"post_id": post_id, "is_deleted": False},
-            sort_by="created_at",
-            sort_desc=False
+        page_result = await db_manager.db.list_comment_tree_page(
+            post_id, page_size, (page - 1) * page_size
         )
-        
-        if not result.get("success"):
-            return CommentListResponse(total=0, comments=[])
-        
-        all_comments = result.get("data", [])
+        all_comments = page_result.get("data", [])
+        total = page_result.get("total", 0)
+        authors = await _load_comment_authors(all_comments)
+        comment_tree = _build_comment_tree(all_comments, authors, parent_id=None)
+        return CommentListResponse(total=total, comments=comment_tree)
     except Exception:
-        # 数据库异常，返回空列表
-        return CommentListResponse(total=0, comments=[])
-    
-    # 分离顶层评论和回复
-    top_level_comments = [c for c in all_comments if c.get("parent_id") is None]
-    
-    # 分页
-    total = len(top_level_comments)
-    start_idx = (page - 1) * page_size
-    end_idx = start_idx + page_size
-    paged_comments = top_level_comments[start_idx:end_idx]
-    
-    # 构建评论树
-    try:
-        comment_tree = await build_comment_tree(all_comments, parent_id=None)
-        
-        # 只保留当前页的顶层评论
-        paged_ids = {c["id"] for c in paged_comments}
-        filtered_tree = [c for c in comment_tree if c.id in paged_ids]
-        
-        return CommentListResponse(total=total, comments=filtered_tree)
-    except Exception:
-        # 构建树异常，返回空列表
         return CommentListResponse(total=0, comments=[])
 
 
@@ -423,33 +434,38 @@ async def _get_post_comments_impl(
 async def get_post_comments(
     post_id: str,
     page: int = Query(1, ge=1, description="页码"),
-    page_size: int = Query(20, ge=1, le=100, description="每页数量")
+    page_size: int = Query(20, ge=1, le=100, description="每页数量"),
+    current_user: Annotated[Optional[User], Depends(get_current_user_optional)] = None,
 ) -> CommentListResponse:
     """
     获取文章的评论列表（树形结构，路径参数版本）
-    
+
     - 返回顶层评论及其嵌套回复
     - 支持分页（仅对顶层评论分页）
     - 最多返回3层嵌套回复
+    - 未发布文章仅作者本人/业务库超管可读，其余返回404
     """
-    return await _get_post_comments_impl(post_id, page, page_size)
+    return await _get_post_comments_impl(post_id, page, page_size, current_user)
 
 
 @router.get("/{comment_id}", response_model=Comment, summary="获取评论详情")
-async def get_comment(comment_id: str) -> Comment:
+async def get_comment(
+    comment_id: str,
+    current_user: Annotated[Optional[User], Depends(get_current_user_optional)] = None,
+) -> Comment:
     """
     获取评论详情（包含所有嵌套回复）
+
+    - 未发布文章下的评论仅作者本人/业务库超管可读，其余返回404
     """
-    # 检查数据库是否已初始化
     try:
         _ = db_manager.db
     except RuntimeError:
-        # 数据库未初始化，返回404
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="评论不存在"
         )
-    
+
     # 获取评论
     try:
         result = await db_manager.db.get("comments", comment_id)
@@ -458,86 +474,77 @@ async def get_comment(comment_id: str) -> Comment:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="评论不存在"
             )
-        
         comment_data = result["data"]
     except HTTPException:
         raise
     except Exception:
-        # 数据库异常，返回404
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="评论不存在"
         )
-    
-    # 如果评论已删除且没有回复，返回404
-    if comment_data.get("is_deleted", False):
-        # 检查是否有回复
-        try:
-            replies_result = await db_manager.db.find(
-                "comments",
-                filters={"parent_id": comment_id, "is_deleted": False}
-            )
-            if not replies_result.get("success") or not replies_result.get("data"):
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="评论不存在"
-                )
-        except HTTPException:
-            raise
-        except Exception:
-            # 数据库异常，返回404
+
+    # 文章可见性校验（未发布文章仅作者本人/超管可读）
+    try:
+        post_result = await db_manager.db.get("posts", comment_data["post_id"])
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="评论不存在"
+        )
+    if post_result.get("success") and post_result.get("data"):
+        post = post_result["data"]
+        if post.get("status") != "published" and not _can_view_post_detail(post, current_user):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="评论不存在"
             )
-    
+
+    # 获取所有后代回复（递归查询，不再拉全文章评论）
+    try:
+        descendants_result = await db_manager.db.get_comment_descendants(comment_id)
+        all_replies = descendants_result.get("data", []) if descendants_result.get("success") else []
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="评论不存在"
+        )
+
+    # 如果评论已删除且没有回复，返回404
+    if comment_data.get("is_deleted", False) and not all_replies:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="评论不存在"
+        )
+
+    # 批量加载作者信息
+    try:
+        authors = await _load_comment_authors([comment_data, *all_replies])
+    except Exception:
+        authors = {}
+
     # 获取作者信息（匿名评论以 author_name 兜底）
-    author = await get_comment_author_info(
-        comment_data.get("author_id"),
-        comment_data.get("author_name")
-    )
+    author = _author_for_comment(comment_data, authors)
     if not author:
-        # 作者信息获取失败，使用默认信息
         author = CommentUserInfo(
             id=str(comment_data.get("author_id") or "anonymous"),
             username=comment_data.get("author_name") or "未知用户",
             display_name=None,
             avatar_url=None
         )
-    
-    # 获取所有回复
-    all_replies_result = await db_manager.db.find(
-        "comments",
-        filters={"post_id": comment_data["post_id"], "is_deleted": False}
-    )
-    
-    all_replies = all_replies_result.get("data", []) if all_replies_result.get("success") else []
-    
-    # 构建评论树
-    replies_tree = await build_comment_tree(all_replies, parent_id=comment_id)
-    
-    # 计算回复数量
+
+    # 构建回复树并计算回复数（后代查询已过滤删除，总回复数即后代行数）
+    replies_tree = _build_comment_tree(all_replies, authors, parent_id=str(comment_id))
     reply_count = len([
-        c for c in all_replies
-        if c.get("parent_id") == comment_id
+        c for c in all_replies if c.get("parent_id") == str(comment_id)
     ])
-    
-    def count_total_replies(comments_list: List[dict], pid: str) -> int:
-        count = 0
-        for c in comments_list:
-            if c.get("parent_id") == pid and not c.get("is_deleted", False):
-                count += 1
-                count += count_total_replies(comments_list, c["id"])
-        return count
-    
-    total_reply_count = count_total_replies(all_replies, comment_id)
-    
+    total_reply_count = len(all_replies)
+
     return Comment(
-        id=comment_data["id"],
-        post_id=comment_data["post_id"],
+        id=str(comment_data["id"]),
+        post_id=str(comment_data["post_id"]),
         author=author,
         content=comment_data["content"] if not comment_data.get("is_deleted", False) else "[评论已删除]",
-        parent_id=comment_data.get("parent_id"),
+        parent_id=str(comment_data["parent_id"]) if comment_data.get("parent_id") else None,
         is_deleted=comment_data.get("is_deleted", False),
         created_at=comment_data["created_at"],
         updated_at=comment_data["updated_at"],
@@ -586,7 +593,7 @@ async def update_comment(
     # 更新评论
     update_dict = {
         "content": sanitize_html(update_data.content),  # XSS防护：净化HTML内容
-        "updated_at": datetime.utcnow()
+        "updated_at": datetime.now(timezone.utc)
     }
     
     result = await db_manager.db.update("comments", comment_id, update_dict)
@@ -640,7 +647,7 @@ async def delete_comment(
     update_dict = {
         "is_deleted": True,
         "content": "[评论已删除]",
-        "updated_at": datetime.utcnow()
+        "updated_at": datetime.now(timezone.utc)
     }
     
     result = await db_manager.db.update("comments", comment_id, update_dict)
@@ -657,70 +664,64 @@ async def delete_comment(
 async def get_user_comments(
     user_id: str,
     page: int = Query(1, ge=1, description="页码"),
-    page_size: int = Query(20, ge=1, le=100, description="每页数量")
+    page_size: int = Query(20, ge=1, le=100, description="每页数量"),
+    current_user: Annotated[Optional[User], Depends(get_current_user_optional)] = None,
 ) -> List[Comment]:
     """
     获取指定用户的所有评论（不包含嵌套回复）
+
+    未发布文章下的评论仅本人/超管可见：匿名与他人只看到已发布文章下的评论
     """
-    # 检查数据库是否已初始化
     try:
         _ = db_manager.db
     except RuntimeError:
-        # 数据库未初始化，返回空列表
         return []
-    
-    # 获取用户的评论
+
+    include_unpublished = bool(
+        current_user and (current_user.is_superuser or current_user.id == user_id)
+    )
     try:
-        result = await db_manager.db.find(
-            "comments",
-            filters={"author_id": user_id, "is_deleted": False},
-            sort_by="created_at",
-            sort_desc=True,
-            limit=page_size,
-            offset=(page - 1) * page_size
+        result = await db_manager.db.list_user_comments(
+            user_id, page_size, (page - 1) * page_size, include_unpublished
         )
-        
         if not result.get("success"):
             return []
-        
         comments_data = result.get("data", [])
     except Exception:
-        # 数据库异常，返回空列表
         return []
-    
-    # 构建评论列表
-    comments = []
+
+    try:
+        authors = await _load_comment_authors(comments_data)
+    except Exception:
+        return []
+
+    reply_counts: dict = {}
+    if comments_data:
+        try:
+            reply_counts = await db_manager.db.count_replies_by_parent_ids(
+                [str(comment_data["id"]) for comment_data in comments_data]
+            )
+        except Exception:
+            reply_counts = {}
+
+    comments: List[Comment] = []
     for comment_data in comments_data:
-        author = await get_comment_author_info(
-            comment_data.get("author_id"),
-            comment_data.get("author_name")
-        )
+        author = _author_for_comment(comment_data, authors)
         if not author:
             continue
-        
-        # 计算回复数量
-        try:
-            replies_result = await db_manager.db.find(
-                "comments",
-                filters={"parent_id": comment_data["id"], "is_deleted": False}
-            )
-            reply_count = len(replies_result.get("data", [])) if replies_result.get("success") else 0
-        except Exception:
-            reply_count = 0
-        
-        # 处理parent_id，确保是字符串或None
+        comment_id = str(comment_data["id"])
+        reply_count = reply_counts.get(comment_id, 0)
         parent_id = comment_data.get("parent_id")
         if parent_id is not None:
             parent_id = str(parent_id)
-        
         try:
             comments.append(Comment(
-                id=comment_data["id"],
-                post_id=comment_data["post_id"],
+                id=comment_id,
+                post_id=str(comment_data["post_id"]),
                 author=author,
                 content=comment_data["content"],
                 parent_id=parent_id,
-                is_deleted=False,
+                is_deleted=comment_data.get("is_deleted", False),
                 created_at=comment_data["created_at"],
                 updated_at=comment_data["updated_at"],
                 replies=[],
@@ -728,7 +729,6 @@ async def get_user_comments(
                 total_reply_count=reply_count
             ))
         except Exception:
-            # 构建评论对象失败，跳过
             continue
-    
+
     return comments

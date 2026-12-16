@@ -2,11 +2,11 @@
 分组路由模块
 处理文章分组的CRUD操作
 """
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, List, Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..db_manager import db_manager
 from ..models.group import Group, GroupCreate
@@ -35,8 +35,8 @@ async def _published_group_counts() -> Optional[dict[str, int]]:
 
 @router.get("/", response_model=List[Group], summary="获取分组列表")
 async def list_groups(
-    skip: int = 0,
-    limit: int = 100
+    skip: int = Query(0, ge=0, description="跳过数量"),
+    limit: int = Query(100, ge=1, le=200, description="返回数量")
 ) -> List[Group]:
     """
     获取所有分组列表
@@ -107,8 +107,8 @@ async def create_group(
     group_data = group.model_dump()
     group_data["id"] = str(uuid4())
     group_data["post_count"] = 0
-    group_data["created_at"] = datetime.utcnow()
-    group_data["updated_at"] = datetime.utcnow()
+    group_data["created_at"] = datetime.now(timezone.utc)
+    group_data["updated_at"] = datetime.now(timezone.utc)
     
     # 创建分组
     result = await db_manager.db.insert("groups", group_data)
@@ -179,7 +179,7 @@ async def update_group(
     
     # 准备更新数据
     update_data = group_update.model_dump()
-    update_data["updated_at"] = datetime.utcnow()
+    update_data["updated_at"] = datetime.now(timezone.utc)
     
     # 更新分组
     result = await db_manager.db.update("groups", group_id, update_data)
@@ -263,7 +263,7 @@ async def reorder_groups(
                 group_id,
                 {
                     "sort_order": sort_order,
-                    "updated_at": datetime.utcnow()
+                    "updated_at": datetime.now(timezone.utc)
                 }
             )
         except Exception:

@@ -251,23 +251,37 @@ async def test_count_forces_published_for_anonymous_and_regular_users(
     await post_factory("published")
     await post_factory("draft")
     probe_status = f"probe_{uuid.uuid4().hex[:8]}"
-    await post_factory(probe_status)
+    # 非白名单状态已被写入接口拒绝（422），这里直接写库模拟历史脏数据，
+    # 验证公开计数仍只统计 published（不因未知状态泄露或破坏）
+    probe_id = str(uuid.uuid4())
+    probe_inserted = await db_manager.db.insert("posts", {
+        "id": probe_id,
+        "title": _name("可见性探针文章"),
+        "slug": f"probe-{uuid.uuid4().hex[:8]}",
+        "content": "probe",
+        "status": probe_status,
+        "author_id": accounts["author"]["id"],
+    })
+    assert probe_inserted.get("success"), probe_inserted
 
-    baseline = await client.get("/api/posts/count")
-    assert baseline.status_code == status.HTTP_200_OK, baseline.text
-    published_total = baseline.json()["count"]
-    assert published_total >= 2
+    try:
+        baseline = await client.get("/api/posts/count")
+        assert baseline.status_code == status.HTTP_200_OK, baseline.text
+        published_total = baseline.json()["count"]
+        assert published_total >= 2
 
-    for headers in (None, accounts["other"]["headers"]):
-        for params in ({"status": "draft"}, {"status": ""}, {"status": probe_status}):
-            response = await client.get("/api/posts/count", params=params, headers=headers)
-            assert response.status_code == status.HTTP_200_OK, response.text
-            assert response.json()["count"] == published_total
+        for headers in (None, accounts["other"]["headers"]):
+            for params in ({"status": "draft"}, {"status": ""}, {"status": probe_status}):
+                response = await client.get("/api/posts/count", params=params, headers=headers)
+                assert response.status_code == status.HTTP_200_OK, response.text
+                assert response.json()["count"] == published_total
 
-    admin = await client.get(
-        "/api/posts/count",
-        params={"status": "draft"},
-        headers=accounts["admin"]["headers"],
-    )
-    assert admin.status_code == status.HTTP_200_OK, admin.text
-    assert admin.json()["count"] >= 1
+        admin = await client.get(
+            "/api/posts/count",
+            params={"status": "draft"},
+            headers=accounts["admin"]["headers"],
+        )
+        assert admin.status_code == status.HTTP_200_OK, admin.text
+        assert admin.json()["count"] >= 1
+    finally:
+        await db_manager.db.delete("posts", probe_id)

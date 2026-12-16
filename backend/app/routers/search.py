@@ -8,66 +8,54 @@ from fastapi import APIRouter, HTTPException, Query, status
 
 from ..db_manager import db_manager
 from ..models.search import SearchResult, SearchQuery
+from .posts import fetch_posts_relations
 
 router = APIRouter()
 
 
-async def enrich_post_data(post_data: dict) -> dict:
+async def enrich_posts_batch(posts: List[dict]) -> List[dict]:
     """
-    丰富文章数据，添加作者名、标签、分组名等
+    批量丰富文章搜索结果（作者/标签/分组/点赞数一次取回），避免逐篇查询
     
     Args:
-        post_data: 文章原始数据
+        posts: 搜索返回的文章原始数据列表
         
     Returns:
-        丰富后的文章数据
+        丰富后的文章数据列表（字段与逐篇补全一致）
     """
-    # 获取作者信息
-    author_result = await db_manager.db.get("users", post_data["author_id"])
-    if author_result.get("success"):
-        author_data = author_result["data"]
-        post_data["author_name"] = author_data.get("display_name") or author_data.get("username")
-        post_data["author_username"] = author_data.get("username")  # 用户名用于跳转
-        post_data["author_avatar"] = author_data.get("avatar_url")
-        post_data["author_type"] = author_data.get("user_type", "user")
-    else:
-        post_data["author_name"] = "未知用户"
-        post_data["author_username"] = "unknown"
-        post_data["author_avatar"] = None
-        post_data["author_type"] = "user"
-    
-    # 获取标签
-    tags_result = await db_manager.db.get_post_tags(post_data["id"])
-    if tags_result.get("success"):
-        post_data["tags"] = [tag["name"] for tag in tags_result["data"]]
-    else:
-        post_data["tags"] = []
-    
-    # 获取分组信息
-    if post_data.get("group_id"):
-        group_result = await db_manager.db.get("groups", post_data["group_id"])
-        if group_result.get("success"):
-            post_data["group_name"] = group_result["data"].get("name")
+    if not posts:
+        return []
+    relations = await fetch_posts_relations(posts)
+    enriched: List[dict] = []
+    for post_data in posts:
+        author = relations["users"].get(str(post_data.get("author_id")))
+        if author:
+            post_data["author_name"] = author.get("display_name") or author.get("username")
+            post_data["author_username"] = author.get("username")
+            post_data["author_avatar"] = author.get("avatar_url")
+            post_data["author_type"] = author.get("user_type", "user")
+        else:
+            post_data["author_name"] = "未知用户"
+            post_data["author_username"] = "unknown"
+            post_data["author_avatar"] = None
+            post_data["author_type"] = "user"
+
+        post_id = str(post_data["id"])
+        post_data["tags"] = [
+            tag["name"] for tag in relations["tags"].get(post_id, [])
+        ]
+
+        if post_data.get("group_id"):
+            group = relations["groups"].get(str(post_data["group_id"]))
+            post_data["group_name"] = group.get("name") if group else None
         else:
             post_data["group_name"] = None
-    else:
-        post_data["group_name"] = None
 
-    # 获取点赞数
-    try:
-        like_count_result = await db_manager.db.count(
-            "likes",
-            filters={"post_id": post_data["id"]}
-        )
-        post_data["like_count"] = like_count_result.get("count", 0)
-    except Exception:
-        post_data["like_count"] = 0
-    
-    # 确保cover_image字段存在
-    if "cover_image" not in post_data:
-        post_data["cover_image"] = None
-    
-    return post_data
+        post_data["like_count"] = relations["like_counts"].get(post_id, 0)
+        if "cover_image" not in post_data:
+            post_data["cover_image"] = None
+        enriched.append(post_data)
+    return enriched
 
 
 @router.get("/", response_model=SearchResult, summary="全文搜索")
@@ -126,15 +114,8 @@ async def search(
     
     data = result.get("data", {})
     
-    # 丰富文章数据
-    enriched_posts = []
-    for post_data in data.get("posts", []):
-        try:
-            enriched_post = await enrich_post_data(post_data)
-            enriched_posts.append(enriched_post)
-        except Exception:
-            continue
-    data["posts"] = enriched_posts
+    # 批量丰富文章数据
+    data["posts"] = await enrich_posts_batch(data.get("posts", []))
     
     return SearchResult(**data)
 

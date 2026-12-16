@@ -2,11 +2,11 @@
 标签路由模块
 处理标签的CRUD操作
 """
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Annotated, List, Optional
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..db_manager import db_manager
 from ..models.tag import Tag, TagCreate
@@ -34,8 +34,8 @@ async def _published_tag_counts() -> Optional[dict[str, int]]:
 
 @router.get("/", response_model=List[Tag], summary="获取标签列表")
 async def list_tags(
-    skip: int = 0,
-    limit: int = 100
+    skip: int = Query(0, ge=0, description="跳过数量"),
+    limit: int = Query(100, ge=1, le=200, description="返回数量")
 ) -> List[Tag]:
     """
     获取所有标签列表
@@ -110,7 +110,7 @@ async def create_tag(
     tag_data = tag.model_dump()
     tag_data["id"] = str(uuid4())
     tag_data["post_count"] = 0
-    tag_data["created_at"] = datetime.utcnow()
+    tag_data["created_at"] = datetime.now(timezone.utc)
     
     # 创建标签
     result = await db_manager.db.insert("tags", tag_data)
