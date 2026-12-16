@@ -22,6 +22,7 @@
  * 页面自己**不实现**页脚 / 状态行：站点小字与数据源在 `.deck`，由外壳渲染。
  */
 import { computed, onMounted, onUnmounted } from 'vue'
+import { useRouter } from 'vue-router'
 
 import type { Link } from '@/api/types'
 import ImageFrame from '@/frame/ImageFrame.vue'
@@ -31,11 +32,13 @@ import { playSfx } from '@/input/sfx'
 import SceneHead from '@/machine/SceneHead.vue'
 import { useStatusBar } from '@/scene/clock'
 import { coverOk, markCoverFailed } from '@/scene/cover'
+import { classifyLink } from '@/scene/links'
 import { scrollScreenTop } from '@/scene/screen'
-import { focusTabs, switchTab, TAB_IDS } from '@/scene/tabs'
+import { focusTabs } from '@/scene/tabs'
 import { useContentStore } from '@/stores/content'
 
 const content = useContentStore()
+const router = useRouter()
 const { clock, stop } = useStatusBar()
 
 const COLS = 2
@@ -87,17 +90,16 @@ const off = onPad((a) => {
 })
 onUnmounted(off)
 
-/** 站内路径直接在前端切换，绝对链接开新标签页 */
+/** 同源站内路径走前端路由（保留 query/hash），绝对外链与 `/api/...` 服务挂载开新标签页 */
 function open(l?: Link) {
   if (!l) return
   playSfx('confirm')
-  if (l.url.startsWith('http')) {
-    window.open(l.url, '_blank', 'noopener,noreferrer')
+  const target = classifyLink(l.url, window.location.origin)
+  if (target.kind === 'route') {
+    void router.push(target.path)
     return
   }
-  const path = l.url.replace(/^\/+/, '')
-  if (TAB_IDS.includes(path)) switchTab(path)
-  else window.open(l.url, '_blank', 'noopener,noreferrer')
+  window.open(target.url, '_blank', 'noopener,noreferrer')
 }
 
 function hoverCard(i: number) {
