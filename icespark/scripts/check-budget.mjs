@@ -6,8 +6,9 @@
  * 真正的目标数字（尤其是字体子集化之后的字号）要等用户裁定，这里先用**当下实测值 + 余量**
  * 当回归基线：涨过线就红，逼改动的人解释清楚多出来的字节是什么。
  *
- * 为什么单独一道门、不进 `npm run check`：它读的是 `dist/`，而 `npm run check` 刻意不构建
- * （门要么快、要么全，混在一起两边都难受）。跑法见 `npm run check:budget`。
+ * 它是 `npm run check` 的第八段（最后一段）：`check` 在 `type-check` 之后调 `check:budget`，
+ * 后者只跑 `build:only`（`vite build`）重新产出 `dist/` 再量，不重复 `vue-tsc`；
+ * 单独跑用 `npm run check:budget`。
  *
  * 量五件事：
  *   1. 入口 JS（`dist/index.html` 直接引的 .js）—— 首屏必须下的那部分
