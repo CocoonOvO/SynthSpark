@@ -46,7 +46,7 @@ const { clock, stop } = useStatusBar()
 
 onMounted(() => {
   scrollScreenTop()
-  void content.loadPosts(12)
+  void content.loadPosts(3)
   void content.loadGroups()
   void content.loadTags()
   void content.loadStats()
