@@ -5,8 +5,9 @@
  * 前端不维护第二份手写的接口类型 —— 旧前端那 20 处响应结构不匹配，
  * 就是因为类型是手抄的、而后端改了。
  *
- * 可用 `--spec <文件|URL>` 或环境变量 `ICESPARK_OPENAPI` 指定别的契约来源
- * （离线比对、拿一份存档的 openapi.json 复现问题时用）。
+ * 可用 `--spec <文件|URL>` 或环境变量 `ICESPARK_OPENAPI` 指定契约来源
+ * （离线生成/校验、拿一份存档的 openapi.json 复现问题时用）。
+ * 生成物头部只写契约摘要与规范化指纹、不写来源；在线与离线读同一份契约时文本一致。
  */
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -64,8 +65,8 @@ export async function loadSpec(source) {
     } catch (error) {
       const cause = error && error.cause && error.cause.code ? `（${error.cause.code}）` : ''
       throw new Error(
-        `后端不可达：${source}${cause}。契约门需要后端在跑（默认 8002），` +
-          `或者用 --spec 指向一份 openapi.json`,
+        `后端不可达：${source}${cause}。请启动后端（默认 8002，契约地址 /api/openapi.json），` +
+          `或用 --spec / ICESPARK_OPENAPI 指向一份 openapi.json 做离线生成/校验`,
       )
     }
     if (!response.ok) throw new Error(`取契约失败：${source} → HTTP ${response.status}`)
@@ -102,12 +103,11 @@ export function summarize(spec) {
   return { paths: Object.keys(paths).length, operations, schemas }
 }
 
-/** 生成文件头：带生成标记（独立性门据此跳过生成物）与契约指纹 */
-function banner(source, summary, fingerprint) {
+/** 生成文件头：带生成标记（独立性门据此跳过生成物）、契约摘要与指纹；不写来源，避免在线/离线假漂移 */
+function banner(summary, fingerprint) {
   return `/**
  * 本文件由 openapi-typescript 生成，请勿手改。
  * 生成：npm run api:gen      校验：npm run api:check
- * 契约来源：${source}
  * 契约摘要：${summary.paths} paths / ${summary.operations} operations / ${summary.schemas} schemas
  * 契约指纹：sha256:${fingerprint}
  */
@@ -141,7 +141,7 @@ export async function renderSchema(source) {
   const body = astToString(await openapiTS(spec))
 
   return {
-    text: banner(describeSource(source), summary, fingerprint) + body,
+    text: banner(summary, fingerprint) + body,
     source: describeSource(source),
     summary,
     fingerprint,

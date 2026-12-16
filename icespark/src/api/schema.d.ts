@@ -1,9 +1,8 @@
 /**
  * 本文件由 openapi-typescript 生成，请勿手改。
  * 生成：npm run api:gen      校验：npm run api:check
- * 契约来源：http://localhost:8002/api/openapi.json
  * 契约摘要：63 paths / 89 operations / 50 schemas
- * 契约指纹：sha256:550142915377ad89
+ * 契约指纹：sha256:811b6f658b7d654e
  */
 
 export interface paths {
@@ -787,7 +786,7 @@ export interface paths {
         put?: never;
         /**
          * 测试数据库连接
-         * @description 测试数据库连接是否可用。公开接口，无需认证。
+         * @description 测试数据库连接是否可用，仅支持 PostgreSQL。需配置库超管认证。
          */
         post: operations["test_database_connection_api_admin_database_test_post"];
         delete?: never;
@@ -998,8 +997,9 @@ export interface paths {
          * @description 获取文章的评论列表（通过Query参数）
          *
          *     - 返回顶层评论及其嵌套回复
-         *     - 支持分页（仅对顶层评论分页）
+         *     - 支持分页（仅对顶层评论分页，total 为顶层评论总数）
          *     - 最多返回3层嵌套回复
+         *     - 未发布文章仅作者本人/业务库超管可读，其余返回404
          */
         get: operations["get_post_comments_by_query_api_comments__get"];
         put?: never;
@@ -1024,6 +1024,7 @@ export interface paths {
          *     - 返回顶层评论及其嵌套回复
          *     - 支持分页（仅对顶层评论分页）
          *     - 最多返回3层嵌套回复
+         *     - 未发布文章仅作者本人/业务库超管可读，其余返回404
          */
         get: operations["get_post_comments_api_comments_post__post_id__get"];
         put?: never;
@@ -1044,6 +1045,8 @@ export interface paths {
         /**
          * 获取评论详情
          * @description 获取评论详情（包含所有嵌套回复）
+         *
+         *     - 未发布文章下的评论仅作者本人/业务库超管可读，其余返回404
          */
         get: operations["get_comment_api_comments__comment_id__get"];
         /**
@@ -1079,6 +1082,8 @@ export interface paths {
         /**
          * 获取用户的评论列表
          * @description 获取指定用户的所有评论（不包含嵌套回复）
+         *
+         *     未发布文章下的评论仅本人/超管可见：匿名与他人只看到已发布文章下的评论
          */
         get: operations["get_user_comments_api_comments_user__user_id__get"];
         put?: never;
@@ -2257,8 +2262,9 @@ export interface components {
             /**
              * Status
              * @default draft
+             * @enum {string}
              */
-            status: string;
+            status: "draft" | "published" | "archived";
             /**
              * Slug
              * @description URL友好标识，如 python-tutorial
@@ -2342,7 +2348,7 @@ export interface components {
             /** Cover Image */
             cover_image?: string | null;
             /** Status */
-            status?: string | null;
+            status?: ("draft" | "published" | "archived") | null;
             /**
              * Slug
              * @description URL友好标识
@@ -2536,9 +2542,9 @@ export interface components {
             /** Content */
             content: string;
             /** Author Id */
-            author_id: string;
+            author_id?: string | null;
             /** Author Name */
-            author_name: string;
+            author_name?: string | null;
             /** Author Display Name */
             author_display_name?: string | null;
             /** Author Avatar Url */
@@ -3863,7 +3869,9 @@ export interface operations {
     list_tags_api_tags__get: {
         parameters: {
             query?: {
+                /** @description 跳过数量 */
                 skip?: number;
+                /** @description 返回数量 */
                 limit?: number;
             };
             header?: never;
@@ -4027,7 +4035,9 @@ export interface operations {
     list_groups_api_groups__get: {
         parameters: {
             query?: {
+                /** @description 跳过数量 */
                 skip?: number;
+                /** @description 返回数量 */
                 limit?: number;
             };
             header?: never;
@@ -4434,6 +4444,13 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description 请求过于频繁 */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description 服务器内部错误 */
             500: {
                 headers: {
@@ -4631,14 +4648,33 @@ export interface operations {
                     "application/json": components["schemas"]["TestConnectionResponse"];
                 };
             };
-            /** @description Validation Error */
+            /** @description 未认证或令牌无效 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 账号已被禁用 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 数据库类型或连接 URL 不受支持 */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                content?: never;
+            };
+            /** @description 请求过于频繁 */
+            429: {
+                headers: {
+                    [name: string]: unknown;
                 };
+                content?: never;
             };
         };
     };
@@ -4682,6 +4718,8 @@ export interface operations {
         parameters: {
             query?: {
                 category?: string | null;
+                limit?: number;
+                offset?: number;
             };
             header?: never;
             path?: never;
@@ -4738,6 +4776,13 @@ export interface operations {
             };
             /** @description 未认证或令牌无效 */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 敏感配置不可读取明文 */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5916,7 +5961,9 @@ export interface operations {
     list_links_api_links__get: {
         parameters: {
             query?: {
+                /** @description 跳过数量 */
                 skip?: number;
+                /** @description 返回数量 */
                 limit?: number;
             };
             header?: never;
