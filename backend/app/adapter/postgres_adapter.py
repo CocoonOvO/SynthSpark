@@ -319,28 +319,17 @@ class PostgresAdapter(BaseAdapter):
         事务上下文（同一协程内共享同一事务连接；嵌套调用沿用外层事务）
 
         - with 块内通过 self.insert/update/delete/find/... 执行的语句都走同一连接
-        - 块内抛出异常时整体回滚并原样向上抛出（唯一/FK 冲突仍为对应异常类型）
+        - 仅“获取连接 / BEGIN / COMMIT”自身抛出的数据库异常包装为 DatabaseUnavailableError（503）
+        - with 块内抛出的业务/编程异常在回滚后原样向上抛出（由上层/集中映射决定 500/409/400 等），
+          与 SQLite 适配器行为保持一致；连接类异常仍由全局映射为 503
         """
         if self._tx_var.get() is not None:
             yield self
             return
         if not self._pool:
             raise DatabaseUnavailableError(error="数据库连接尚未建立")
-        try:
-            async with self._pool.acquire() as conn:
-                async with conn.transaction():
-                    token = self._tx_var.set(conn)
-                    try:
-                        yield self
-                    finally:
-                        self._tx_var.reset(token)
-        except (
-            AppError,
-            asyncpg.IntegrityConstraintViolationError,
-            asyncpg.DataError,
-        ):
-            raise
-        except (
+
+        db_errors = (
             asyncpg.PostgresError,
             asyncpg.InterfaceError,
             ConnectionError,
@@ -348,9 +337,48 @@ class PostgresAdapter(BaseAdapter):
             asyncio.TimeoutError,
             OSError,
             RuntimeError,
-        ) as e:
-            logger.warning("[PostgreSQL] 事务失败: %s", redact_secrets(str(e)))
+        )
+
+        # 1) 获取连接失败 → 503
+        try:
+            conn = await self._pool.acquire()
+        except db_errors as e:
+            logger.warning("[PostgreSQL] 获取事务连接失败: %s", redact_secrets(str(e)))
             raise self._wrap_db_error(e) from e
+
+        try:
+            tx = conn.transaction()
+            # 2) 开启事务失败 → 503
+            try:
+                await tx.start()
+            except db_errors as e:
+                logger.warning("[PostgreSQL] 开启事务失败: %s", redact_secrets(str(e)))
+                raise self._wrap_db_error(e) from e
+
+            token = self._tx_var.set(conn)
+            try:
+                yield self
+            except BaseException:
+                # 块内异常：回滚后原样抛出，不包装成数据库不可用
+                try:
+                    await tx.rollback()
+                except Exception as e:
+                    logger.warning("[PostgreSQL] 回滚事务失败: %s", redact_secrets(str(e)))
+                raise
+            else:
+                # 3) 提交事务失败 → 503
+                try:
+                    await tx.commit()
+                except db_errors as e:
+                    logger.warning("[PostgreSQL] 提交事务失败: %s", redact_secrets(str(e)))
+                    raise self._wrap_db_error(e) from e
+            finally:
+                self._tx_var.reset(token)
+        finally:
+            try:
+                await self._pool.release(conn)
+            except Exception as e:
+                logger.warning("[PostgreSQL] 释放事务连接失败: %s", redact_secrets(str(e)))
     
     async def _table_columns(self, full_table: str) -> tuple[set, set]:
         """
@@ -1913,7 +1941,7 @@ class PostgresAdapter(BaseAdapter):
                         WHEN introduction ILIKE $2 THEN 2
                         ELSE 3
                     END,
-                    created_at DESC
+                    created_at DESC, id ASC
                 LIMIT $3 OFFSET $4
                 """,
                 search_pattern, search_pattern, limit, offset,
@@ -1931,7 +1959,7 @@ class PostgresAdapter(BaseAdapter):
                 f"""
                 SELECT * FROM {schema}.tags
                 WHERE name ILIKE $1 OR description ILIKE $1
-                ORDER BY post_count DESC, name ASC
+                ORDER BY post_count DESC, name ASC, id ASC
                 LIMIT $2 OFFSET $3
                 """,
                 search_pattern, limit, offset,
@@ -1946,7 +1974,7 @@ class PostgresAdapter(BaseAdapter):
                 FROM {schema}.users
                 WHERE is_active = true
                   AND (username ILIKE $1 OR display_name ILIKE $1 OR bio ILIKE $1)
-                ORDER BY created_at DESC
+                ORDER BY created_at DESC, id ASC
                 LIMIT $2 OFFSET $3
                 """,
                 search_pattern, limit, offset,
@@ -1958,7 +1986,7 @@ class PostgresAdapter(BaseAdapter):
                 f"""
                 SELECT * FROM {schema}.groups
                 WHERE name ILIKE $1 OR description ILIKE $1
-                ORDER BY post_count DESC, sort_order ASC
+                ORDER BY post_count DESC, sort_order ASC, id ASC
                 LIMIT $2 OFFSET $3
                 """,
                 search_pattern, limit, offset,
@@ -1977,7 +2005,7 @@ class PostgresAdapter(BaseAdapter):
                 LEFT JOIN {schema}.users u ON c.author_id = u.id
                 WHERE c.is_deleted = false
                   AND c.content ILIKE $1
-                ORDER BY c.created_at DESC
+                ORDER BY c.created_at DESC, c.id ASC
                 LIMIT $2 OFFSET $3
                 """,
                 search_pattern, limit, offset,

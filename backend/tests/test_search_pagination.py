@@ -7,6 +7,7 @@
   limit/offset 作用于合并流（翻页不重跳、不遗漏），total = 各类型匹配总数之和
 """
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from httpx import AsyncClient
@@ -288,5 +289,143 @@ async def test_search_all_pagination_http(client: AsyncClient):
         cb = comments.json()
         assert cb["total"] == 2
         assert [c["id"] for c in cb["comments"]] == [full["comments"][1]["id"]]
+    finally:
+        await _cleanup(adapter, ids)
+
+# ═══════════════ 次级排序（id ASC）确定性：同排序键时翻页不重不漏 ═══════════════
+
+TIED_AT = datetime(2026, 3, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+
+async def _seed_ties(adapter, tok: str) -> dict:
+    """同排序键（created_at / post_count / sort_order 相同）的跨类型数据，验证 id ASC 兜底"""
+    ids = {"users": [], "posts": [], "tags": [], "groups": [], "comments": []}
+    author = await adapter.insert(
+        "users",
+        {
+            "username": f"tie_auth_{uuid.uuid4().hex[:8]}",
+            "display_name": "NoToken Tied Author",
+            "hashed_password": "x",
+            "is_active": True,
+        },
+    )
+    ids["author"] = author["id"]
+
+    for i in range(3):
+        u = await adapter.insert(
+            "users",
+            {
+                "username": f"tu{i}_{uuid.uuid4().hex[:8]}",
+                "display_name": f"{tok} tie user {i}",
+                "hashed_password": "x",
+                "is_active": True,
+                "created_at": TIED_AT,
+            },
+        )
+        ids["users"].append(u["id"])
+
+    for i in range(3):
+        t = await adapter.insert(
+            "tags", {"name": f"{tok}-tie-tag-{i}", "post_count": 1}
+        )
+        ids["tags"].append(t["id"])
+        g = await adapter.insert(
+            "groups",
+            {"name": f"{tok}-tie-group-{i}", "post_count": 1, "sort_order": 0},
+        )
+        ids["groups"].append(g["id"])
+
+    for i in range(3):
+        p = await adapter.insert(
+            "posts",
+            {
+                "title": f"{tok} tie post {i}",
+                "slug": f"{tok}-tie-post-{i}",
+                "content": f"{tok} tie content",
+                "status": "published",
+                "author_id": author["id"],
+                "created_at": TIED_AT,
+            },
+        )
+        ids["posts"].append(p["id"])
+
+    for i in range(3):
+        c = await adapter.insert(
+            "comments",
+            {
+                "post_id": ids["posts"][0],
+                "author_id": ids["users"][0],
+                "content": f"{tok} tie comment {i}",
+                "is_deleted": False,
+                "created_at": TIED_AT,
+            },
+        )
+        ids["comments"].append(c["id"])
+    return ids
+
+
+async def _assert_tie_pagination(adapter, tok: str, ids: dict):
+    full = {}
+    for item_type in SEARCH_TYPES:
+        r = await adapter.search(tok, search_type=item_type, limit=100, offset=0)
+        assert r["success"] is True, r
+        data = r["data"]
+        rows = data[item_type]
+        assert data["total"] == 3 and len(rows) == 3
+        full[item_type] = rows
+
+    # 相同排序键时按 id ASC 稳定兜底（tags 先按 name ASC，再 id ASC）
+    assert [row["id"] for row in full["posts"]] == sorted(ids["posts"])
+    assert [row["id"] for row in full["users"]] == sorted(ids["users"])
+    assert [row["id"] for row in full["groups"]] == sorted(ids["groups"])
+    assert [row["id"] for row in full["comments"]] == sorted(ids["comments"])
+    assert [row["name"] for row in full["tags"]] == sorted(row["name"] for row in full["tags"])
+
+    # 单类型逐页（limit=1）顺序稳定且等于完整列表
+    for item_type in SEARCH_TYPES:
+        collected = []
+        for offset in range(3):
+            r = await adapter.search(tok, search_type=item_type, limit=1, offset=offset)
+            assert r["data"]["total"] == 3
+            collected.extend(row["id"] for row in r["data"][item_type])
+        assert collected == [row["id"] for row in full[item_type]]
+
+    # type=all 合并流逐页（limit=2）不重不漏、顺序稳定
+    expected_merged = []
+    for item_type in SEARCH_TYPES:
+        expected_merged.extend((item_type, row["id"]) for row in full[item_type])
+    assert len(expected_merged) == 15
+    collected = []
+    for offset in range(0, 15, 2):
+        r = await adapter.search(tok, search_type="all", limit=2, offset=offset)
+        assert r["data"]["total"] == 15
+        page = []
+        for item_type in SEARCH_TYPES:
+            page.extend((item_type, row["id"]) for row in r["data"][item_type])
+        assert len(page) <= 2
+        collected.extend(page)
+    assert collected == expected_merged
+
+
+@pytest.mark.asyncio
+async def test_search_secondary_sort_tie_sqlite(tmp_path):
+    adapter = SQLiteBizAdapter(f"sqlite+aiosqlite:///{tmp_path / 'search_tie.db'}")
+    await adapter.connect()
+    try:
+        await adapter.init_schema()
+        tok = f"zt{uuid.uuid4().hex[:10]}"
+        ids = await _seed_ties(adapter, tok)
+        await _assert_tie_pagination(adapter, tok, ids)
+    finally:
+        await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_search_secondary_sort_tie_pg(client: AsyncClient):
+    adapter = db_manager.db
+    tok = f"zt{uuid.uuid4().hex[:10]}"
+    ids = await _seed_ties(adapter, tok)
+    try:
+        await _assert_tie_pagination(adapter, tok, ids)
     finally:
         await _cleanup(adapter, ids)

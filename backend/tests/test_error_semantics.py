@@ -516,3 +516,178 @@ async def test_sqlite_error_semantics_representative(client: AsyncClient, tmp_pa
     finally:
         db_manager._biz_adapter = original
         await sqlite_adapter.disconnect()
+
+# ═══════════════ 事务块内业务异常原样传播（PG/SQLite 对齐） ═══════════════
+
+@pytest.mark.asyncio
+async def test_pg_transaction_body_exceptions_propagate_and_rollback(client: AsyncClient, monkeypatch):
+    """PG 事务：块内 RuntimeError/ValueError 原样传播（回滚生效，HTTP 路径 500）；连接/BEGIN/COMMIT 失败仍 503"""
+    db = db_manager.db
+    uid = _uid()
+    username = f"txtest_{uid}"
+    user_id = await _create_user(username)
+    headers = await _login(client, username)
+    try:
+        # 1) 适配器层：RuntimeError / ValueError 原样抛出，不被包装成 DatabaseUnavailableError，且回滚
+        for exc_cls in (RuntimeError, ValueError):
+            slug = f"tx-{uid}-{uuid.uuid4().hex[:6]}"
+            with pytest.raises(exc_cls) as excinfo:
+                async with db.transaction():
+                    await db.insert(
+                        "posts",
+                        {
+                            "title": f"tx {slug}",
+                            "slug": slug,
+                            "content": "x",
+                            "status": "draft",
+                            "author_id": user_id,
+                        },
+                    )
+                    raise exc_cls("business invariant")
+            assert type(excinfo.value) is exc_cls
+            assert not isinstance(excinfo.value, DatabaseUnavailableError)
+            assert (await db.find("posts", filters={"slug": slug}))["data"] == []
+
+        # 块内连接类异常同样原样抛出（由全局错误映射决定 503），且回滚
+        slug = f"tx-conn-{uid}-{uuid.uuid4().hex[:6]}"
+        with pytest.raises(ConnectionError) as conn_exc:
+            async with db.transaction():
+                await db.insert(
+                    "posts",
+                    {
+                        "title": f"tx {slug}",
+                        "slug": slug,
+                        "content": "x",
+                        "status": "draft",
+                        "author_id": user_id,
+                    },
+                )
+                raise ConnectionError("injected body connection error")
+        assert type(conn_exc.value) is ConnectionError
+        assert (await db.find("posts", filters={"slug": slug}))["data"] == []
+
+        # 2) HTTP 路径：事务块内 RuntimeError / ValueError → 500（不是 503），且文章/标签都回滚
+        for exc_cls in (RuntimeError, ValueError):
+            tag_name = f"txtag_{uid}_{uuid.uuid4().hex[:4]}"
+            title = f"tx http {exc_cls.__name__} {uid}"
+            with monkeypatch.context() as m:
+                async def boom(*args, _exc=exc_cls, **kwargs):
+                    raise _exc("business invariant inside request")
+
+                m.setattr(db, "add_post_tag", boom)
+                r = await client.post(
+                    "/api/posts/",
+                    json={
+                        "title": title,
+                        "content": "x",
+                        "status": "draft",
+                        "tags": [tag_name],
+                    },
+                    headers=headers,
+                )
+                assert r.status_code == status.HTTP_500_INTERNAL_SERVER_ERROR, r.text
+                detail = r.json()["detail"]
+                assert detail["type"] == exc_cls.__name__
+                assert detail["message"] == "服务器内部错误"
+            assert (await db.find("posts", filters={"title": title}))["data"] == []
+            assert (await db.find("tags", filters={"name": tag_name}))["data"] == []
+
+        # 3) 获取连接 / BEGIN / COMMIT 自身失败 → 包装为 DatabaseUnavailableError(503)
+        class BrokenPoolAcquire:
+            async def acquire(self):
+                raise ConnectionError("pool acquire failed")
+
+        with monkeypatch.context() as m:
+            m.setattr(db, "_pool", BrokenPoolAcquire())
+            with pytest.raises(DatabaseUnavailableError) as excinfo:
+                async with db.transaction():
+                    pass
+            assert excinfo.value.status_code == 503
+
+        class BrokenTxStart:
+            async def start(self):
+                raise ConnectionError("begin failed")
+
+            async def rollback(self):
+                pass
+
+            async def commit(self):
+                pass
+
+        class BrokenConnStart:
+            def transaction(self):
+                return BrokenTxStart()
+
+        class BrokenPoolStart:
+            async def acquire(self):
+                return BrokenConnStart()
+
+            async def release(self, conn):
+                pass
+
+        with monkeypatch.context() as m:
+            m.setattr(db, "_pool", BrokenPoolStart())
+            with pytest.raises(DatabaseUnavailableError) as excinfo:
+                async with db.transaction():
+                    pass
+            assert excinfo.value.status_code == 503
+
+        class BrokenTxCommit:
+            async def start(self):
+                pass
+
+            async def rollback(self):
+                pass
+
+            async def commit(self):
+                raise ConnectionError("commit failed")
+
+        class BrokenConnCommit:
+            def transaction(self):
+                return BrokenTxCommit()
+
+        class BrokenPoolCommit:
+            async def acquire(self):
+                return BrokenConnCommit()
+
+            async def release(self, conn):
+                pass
+
+        with monkeypatch.context() as m:
+            m.setattr(db, "_pool", BrokenPoolCommit())
+            with pytest.raises(DatabaseUnavailableError) as excinfo:
+                async with db.transaction():
+                    pass
+            assert excinfo.value.status_code == 503
+    finally:
+        await db.delete("users", user_id)
+
+
+@pytest.mark.asyncio
+async def test_sqlite_transaction_body_exceptions_propagate(tmp_path):
+    """SQLite 事务：块内 RuntimeError/ValueError 原样传播并回滚（与 PG 对齐）"""
+    adapter = SQLiteBizAdapter(f"sqlite+aiosqlite:///{tmp_path / 'tx_body.db'}")
+    await adapter.connect()
+    try:
+        await adapter.init_schema()
+        user = await adapter.insert("users", {"username": "sq_tx_user", "hashed_password": "x"})
+        for exc_cls in (RuntimeError, ValueError):
+            slug = f"sq-tx-{uuid.uuid4().hex[:8]}"
+            with pytest.raises(exc_cls) as excinfo:
+                async with adapter.transaction():
+                    await adapter.insert(
+                        "posts",
+                        {
+                            "title": f"sq tx {slug}",
+                            "slug": slug,
+                            "content": "x",
+                            "status": "draft",
+                            "author_id": user["id"],
+                        },
+                    )
+                    raise exc_cls("business invariant")
+            assert type(excinfo.value) is exc_cls
+            assert not isinstance(excinfo.value, DatabaseUnavailableError)
+            assert (await adapter.find("posts", filters={"slug": slug}))["data"] == []
+    finally:
+        await adapter.disconnect()

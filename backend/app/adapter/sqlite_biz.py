@@ -1500,7 +1500,7 @@ class SQLiteBizAdapter(BaseAdapter):
                         WHEN introduction LIKE ? THEN 2
                         ELSE 3
                     END,
-                    created_at DESC
+                    created_at DESC, id ASC
                 LIMIT ? OFFSET ?
                 """,
                 search_pattern, search_pattern, search_pattern,
@@ -1519,7 +1519,7 @@ class SQLiteBizAdapter(BaseAdapter):
                 """
                 SELECT * FROM tags
                 WHERE name LIKE ? OR description LIKE ?
-                ORDER BY post_count DESC, name ASC
+                ORDER BY post_count DESC, name ASC, id ASC
                 LIMIT ? OFFSET ?
                 """,
                 search_pattern, search_pattern, limit, offset,
@@ -1534,7 +1534,7 @@ class SQLiteBizAdapter(BaseAdapter):
                 FROM users
                 WHERE is_active = 1
                   AND (username LIKE ? OR display_name LIKE ? OR bio LIKE ?)
-                ORDER BY created_at DESC
+                ORDER BY created_at DESC, id ASC
                 LIMIT ? OFFSET ?
                 """,
                 search_pattern, search_pattern, search_pattern, limit, offset,
@@ -1546,7 +1546,7 @@ class SQLiteBizAdapter(BaseAdapter):
                 """
                 SELECT * FROM groups
                 WHERE name LIKE ? OR description LIKE ?
-                ORDER BY post_count DESC, sort_order ASC
+                ORDER BY post_count DESC, sort_order ASC, id ASC
                 LIMIT ? OFFSET ?
                 """,
                 search_pattern, search_pattern, limit, offset,
@@ -1565,7 +1565,7 @@ class SQLiteBizAdapter(BaseAdapter):
                 JOIN posts p ON p.id = c.post_id AND p.status = 'published'
                 LEFT JOIN users u ON c.author_id = u.id
                 WHERE c.is_deleted = 0 AND c.content LIKE ?
-                ORDER BY c.created_at DESC
+                ORDER BY c.created_at DESC, c.id ASC
                 LIMIT ? OFFSET ?
                 """,
                 search_pattern, limit, offset,
