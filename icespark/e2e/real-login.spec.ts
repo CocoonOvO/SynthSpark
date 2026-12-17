@@ -1,25 +1,27 @@
 import { readFileSync } from 'node:fs'
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './test'
 
-import { booted } from './helpers'
+import { booted, probeJson } from './helpers'
 
 /**
- * **真实账号登录链路**（默认跳过）—— 覆盖审计里那条一直没门的路径。
+ * **真实账号登录链路**（显式集成项目，不在默认 dev 套件里）—— 覆盖审计里那条一直没门的路径。
  *
  * 全站其它 spec 都是「伪造 `synthspark-token` + 打桩 `/api/auth/me`」（§23.4 的自我约束：
  * 不依赖真账号密码），好处是不用凭据、坏处是 `POST /api/auth/token` 这条**真链路**
  * —— 表单体形状、令牌落库、`/api/auth/me` 校验、菜单随权限变化 —— 一次都没有机器守过。
- * 这一份补的就是它，手法照后端 `tests/test_smoke.py`：**凭据从环境变量来，没有就跳过**
- * （跳过而不是假绿），文件里不写任何账号密码。
+ * 这一份补的就是它，手法照后端 `tests/test_smoke.py`：**凭据从环境变量或本机 gitignored 文件来**，
+ * 文件里不写任何账号密码；FE-09 起本文件只属于显式 integration 项目，缺凭据直接明确失败（不再 skip）。
  *
- * 跑法（真后端 8002 + dev 5174 都在）：
+ * 跑法（真后端 8002 + 点阵头像服务启用 + 真实账号）：
  *
  * ```bash
  * cd icespark
- * ICESPARK_E2E_USER=xxx ICESPARK_E2E_PW=yyy npx playwright test e2e/real-login.spec.ts
+ * ICESPARK_E2E_USER=xxx ICESPARK_E2E_PW=yyy npm run test:e2e:integration
  * ```
  *
+ * `scripts/e2e-integration.mjs` 会先检查后端 / 账号 / 头像服务三个前置条件并给出操作提示；
+ * 用例里不再用 `test.skip` 掩盖缺失条件，缺什么就明确失败。
  * 断言刻意**与角色无关**（普通用户 / 超管都能跑）：登录框关闭、账号行显示「退出登录」
  * 且昵称与 `/api/auth/me` 一致、令牌真的能换到 `/api/auth/me` 的 200、菜单行数 ≥ 8；
  * 只有「是不是超管」这一条按 `/api/auth/me` 的返回值分支判（超管才有四张管理页的行）。
@@ -29,7 +31,7 @@ import { booted } from './helpers'
  * 凭据来源（优先级从高到低）：
  *   1. 环境变量 `ICESPARK_E2E_USER` / `ICESPARK_E2E_PW`（CI 与临时跑法）；
  *   2. 本机文件 `e2e/.credentials.local.json`（**已 gitignore**，由维护者创建一次即可，见 §54）。
- * 两者都没有就跳过 —— 跳过而不是假绿，文件里也永不写账号密码。
+ * 两者都没有就**明确失败**（集成脚本会先拦截并给出操作提示）；文件里也永不写账号密码。
  */
 function localCredentials(): { user: string; pw: string } | null {
   try {
@@ -45,12 +47,13 @@ const local = localCredentials()
 const USER = process.env.ICESPARK_E2E_USER ?? local?.user ?? ''
 const PASS = process.env.ICESPARK_E2E_PW ?? local?.pw ?? ''
 
-test.skip(
-  !USER || !PASS,
-  '没有真实测试账号（环境变量 ICESPARK_E2E_USER / ICESPARK_E2E_PW，或本机 e2e/.credentials.local.json）—— 跳过真实登录链路',
-)
-
 test.beforeEach(async ({ page }) => {
+  if (!USER || !PASS) {
+    throw new Error(
+      '没有真实测试账号：请设置 ICESPARK_E2E_USER / ICESPARK_E2E_PW，或创建 e2e/.credentials.local.json；' +
+        '集成套件不再用 skip 掩盖缺失凭据。',
+    )
+  }
   // 音效询问框是外壳级模态，会挡住第一次点击（与其它 spec 同一处理）
   await page.addInitScript(() => {
     localStorage.setItem('synthspark-icespark-sound-prompt', '1')
@@ -163,13 +166,14 @@ test('真实登录后登出：菜单回到未登录，本地两把键都清空',
  * 用例自己收拾现场：先读一份原来的（可能没有），跑完再放回去 ——
  * 本机那份 `avatars.local.json` 是维护者的手改文件，不该被测试留下脚印。
  */
-test('真实令牌：点阵头像能存、公开读得到、界面里看得见、能删', async ({ page, request }) => {
-  // 这条服务默认关闭（架构 §70）：没启用时下面每次写都会 404，与其红不如明说跳过。
-  const probe = await request.get('/api/services/avatar/')
-  test.skip(
-    probe.status() === 404,
-    '后端没有启用点阵头像服务（ICESPARK_AVATAR_ENABLED=true）—— 跳过真令牌链路',
-  )
+test('真实令牌：点阵头像能存、公开读得到、界面里看得见、能删', async ({ page }) => {
+  // 这条服务默认关闭（架构 §70）：集成套件要求显式开启；没开就明确失败并给出操作提示。
+  const probe = await probeJson<{ version: number }>(page, '/api/services/avatar/')
+  if (probe.status !== 'ok') {
+    throw new Error(
+      `真令牌点阵头像链路需要后端启用点阵头像服务（ICESPARK_AVATAR_ENABLED=true）：${probe.reason}`,
+    )
+  }
 
   await page.goto('/')
   await booted(page)

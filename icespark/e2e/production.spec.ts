@@ -1,8 +1,9 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './test'
 import { press, isOptionalServiceNoise } from './helpers'
 
 import { scanViolations } from './a11y-known'
+import { stubFixtureApi } from './fixtures'
 
 /**
  * **打包产物冒烟门**（架构 §36）—— 跑在 `vite preview`（4175）上，不是 dev 服务器。
@@ -20,6 +21,14 @@ import { scanViolations } from './a11y-known'
  */
 
 test.describe.configure({ mode: 'parallel' })
+
+// FE-09：产物门也统一走固定夹具 —— 不再依赖真实后端/库数据；各用例里后注册的更具体 route 会覆盖它
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
+  })
+  await stubFixtureApi(page)
+})
 
 test('产物：自检播完落主页，外壳三段与底栏小字都在', async ({ page }) => {
   await page.addInitScript(() => {
@@ -116,16 +125,17 @@ test('产物：切页 / 菜单 / 转场在产物里照常', async ({ page }) => 
   await expect(page.locator('[data-testid="transition"]')).toHaveCount(0, { timeout: 3000 })
 })
 
-/** 只是为了让「产物里的 API 也真的通」这件事有一条显式断言（preview.proxy 配好了才有意义） */
-test('产物：/api 由 preview 的代理分流到真后端', async ({ page }: { page: Page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
+/**
+ * preview 的 `preview.proxy` 必须把 `/api` 接管掉 —— 否则 `/api/...` 会被 SPA 回退成 `index.html`。
+ * 用 `page.request`（不过 page.route）：无后端时 Vite 代理返回 5xx，有后端时返回 4xx JSON，
+ * 两者都不是 200 的 HTML；这样产物门不依赖 8002 也能守住代理配置。
+ */
+test('产物：/api 由 preview 代理接管，不被 SPA 回退成 index.html', async ({ page }: { page: Page }) => {
   await page.goto('/')
-  const response = await page.request.get('/api/site-config')
-  expect(response.status(), 'preview 也该把 /api 代理到后端（见 vite.config.ts 的 preview.proxy）').toBe(200)
-  const body = (await response.json()) as Record<string, unknown>
-  expect(Object.keys(body).length, '站点配置该有内容').toBeGreaterThan(0)
+  const response = await page.request.get('/api/__e2e_proxy_probe__')
+  const contentType = response.headers()['content-type'] ?? ''
+  expect(contentType, '/api 请求不该被 SPA 回退成 HTML').not.toContain('text/html')
+  expect(response.status(), '代理会把请求转给后端（而不是返回 200 的 index.html）').not.toBe(200)
 })
 
 test('产物：设计系统的像素事实在打包产物里同样成立（样式源序变了也不会静默失效）', async ({
@@ -134,8 +144,7 @@ test('产物：设计系统的像素事实在打包产物里同样成立（样�
   await page.addInitScript(() => {
     localStorage.setItem('synthspark-icespark-sound-prompt', '1')
   })
-  // 这一条只看 CSS，所以**打桩**保证一定有卡（不依赖真库有没有文章）——
-  // 产物项目的其它用例刻意走真后端（验证代理与回退），这一条故意不那样做
+  // 这一条只看 CSS，注册更具体的 posts/comments/groups/tags 桩保证一定有卡（覆盖 beforeEach 的默认夹具）
   await page.route(/\/api\/(posts|comments)\//, (route) => {
     const pathname = new URL(route.request().url()).pathname
     const body = pathname.startsWith('/api/comments/')

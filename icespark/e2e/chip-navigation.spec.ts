@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './test'
 
 import { booted, press } from './helpers'
 
@@ -163,7 +163,8 @@ interface StubOptions {
 
 /**
  * 页面要调的几组接口全部打桩：`/api/posts/`、`/api/groups/`、`/api/tags/`、
- * `/api/stats/summary`、`/api/links/`。其余 `/api/**`（站点配置…）放给真后端 ——
+ * `/api/stats/summary`、`/api/links/`。FE-09 起其余公共接口（站点配置、头像…）由
+ * `e2e/test.ts` 的自动夹具兜底，`route.fallback()` 落到夹具层而不是真后端 ——
  * 本文件既不读也不断言它们，接口挂了页面照旧回退内置默认（`stores/site.ts` 的口径）。
  */
 async function stubApi(page: Page, options: StubOptions = {}): Promise<void> {

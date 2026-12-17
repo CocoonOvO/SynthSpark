@@ -1,8 +1,9 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './test'
 
+import { stubFixtureApi } from './fixtures'
 import { booted } from './helpers'
 
 /**
@@ -102,16 +103,14 @@ test('无 hover：卡片「被划过」的视觉与「被键盘选中」的视�
   await page.addInitScript(() => {
     localStorage.setItem('synthspark-icespark-sound-prompt', '1')
   })
+  // FE-09：列表用固定夹具（8 张卡），不再等真实库数据、也不再在文章太少时 skip
+  await stubFixtureApi(page)
   await page.goto('/posts')
   await booted(page)
 
   const cards = page.locator('[data-testid="post-card"]')
-  // `booted()` 只等自检播完，列表数据是异步来的 —— 先等卡片或空态出现，再决定跳不跳
-  await expect(cards.first().or(page.locator('.state').first()))
-    .toBeVisible({ timeout: 15_000 })
-    .catch(() => {})
-  const total = await cards.count()
-  test.skip(total < 2, '需要至少两张卡片才能对照（库里文章太少）')
+  await expect(cards.first()).toBeVisible()
+  expect(await cards.count()).toBeGreaterThanOrEqual(2)
 
   // 全程只对照**同一张**卡片（第 0 张）的三种状态：不同卡片可能有无封面等类名差异，
   // 拿两张不同的卡对照会把「版式差异」误判成「hover 差异」。

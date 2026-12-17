@@ -1,5 +1,6 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './test'
 
+import { stubFixtureApi } from './fixtures'
 import { booted, isOptionalServiceNoise } from './helpers'
 
 /**
@@ -23,6 +24,8 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('synthspark-icespark-sound-prompt', '1')
   })
+  // FE-09：首页 / 列表 / 站点配置 / 头像 / 统计全部走固定夹具 —— 无后端时也不会在控制台留下 500/404
+  await stubFixtureApi(page)
 })
 
 test('首页：渲染出来，转场表现层写上 data-scene', async ({ page }) => {

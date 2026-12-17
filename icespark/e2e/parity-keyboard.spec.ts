@@ -1,6 +1,7 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './test'
 
-import { booted, probeJson } from './helpers'
+import { FIXTURE_ARTICLE_KEY, stubFixtureApi } from './fixtures'
+import { booted } from './helpers'
 
 /**
  * 纯键盘门 —— 硬要求：**单独用键盘**能完成全部交互。
@@ -34,6 +35,11 @@ const readRecorder = (page: import('@playwright/test').Page) =>
     const store = window as unknown as { __mouse: string[]; __keys: string[] }
     return { mouse: store.__mouse, keys: store.__keys }
   })
+
+// FE-09：全部用例走固定夹具，不探真实后端、不依赖库内文章
+test.beforeEach(async ({ page }) => {
+  await stubFixtureApi(page)
+})
 
 test('纯键盘：音效询问（左右选择 + 回车确认）与外壳软键（Tab + 回车）', async ({ page }) => {
   await installRecorder(page)
@@ -155,16 +161,8 @@ test('纯键盘：Tab 进正文后按方向键，键盘不会失效（焦点必�
   await installRecorder(page)
   // 关掉首访的音效询问框：不然第一次按键会先被那个模态吃掉，P 就轮不到外壳
   await page.addInitScript(() => localStorage.setItem('synthspark-icespark-sound-prompt', '1'))
-  // 探针带重试：并行跑整套时一次超时不该把这条门静默跳掉（原因会进 skip 的描述）
-  const probe = await probeJson<{ items?: { id: string; slug?: string | null }[] }>(
-    page,
-    '/api/posts/?limit=1&status=published',
-  )
-  const item = probe.data?.items?.[0]
-  test.skip(!item, `这条要一篇文章才走得通 —— 探不到（${probe.reason}）`)
-  const key = item!.slug || item!.id
-
-  await page.goto(`/post/${encodeURIComponent(key)}`)
+  // FE-09：固定夹具文章（不探后端、无 skip）
+  await page.goto(`/post/${FIXTURE_ARTICLE_KEY}`)
   await booted(page)
   await expect(page.locator('[data-testid="md-body"]')).toBeVisible()
 

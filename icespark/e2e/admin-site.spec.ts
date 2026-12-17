@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './test'
 
 import { scanViolations } from './a11y-known'
 
@@ -137,6 +137,12 @@ async function stubAdminSite(
       contentType: 'application/json',
       body: JSON.stringify(options.public ?? {}),
     }),
+  )
+
+  // FE-09：文件层同样钉成空对象 —— Vite 现在会在启动前生成 `public/site.config.json`，
+  // 不拦的话模板里的 footer.items 会参与三级合并，把「后台旧字段迁移」的夹具断言冲掉。
+  await page.route('**/site.config.json', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }),
   )
 
   await page.route('**/api/admin/site-config', async (route) => {

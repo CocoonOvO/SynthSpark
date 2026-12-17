@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type Page, type Route } from './test'
 
 import { booted, press } from './helpers'
 
@@ -162,6 +162,9 @@ async function stubApi(page: Page): Promise<{ meHits: () => number }> {
     }
     if (pathname.startsWith('/api/likes/')) {
       return json(route, 200, { post_id: 'p-1', like_count: 0, is_liked: false })
+    }
+    if (pathname.startsWith('/api/services/avatar/')) {
+      return json(route, 200, { version: 1, avatars: {} })
     }
     // 详情必须先判：`/api/posts/slug/x` 也 `startsWith('/api/posts/')`
     if (pathname.startsWith('/api/posts/slug/')) return json(route, 200, FIXTURE_POST)

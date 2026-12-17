@@ -24,42 +24,62 @@ export async function booted(page: Page): Promise<void> {
   await expect(page.locator('.app')).toHaveAttribute('data-locked', 'false')
 }
 
+/** 探针失败：请求异常 / 超时 / 5xx / 响应体坏掉 —— 属于环境异常，调用方必须失败而不是 skip */
+export class ProbeFailure extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ProbeFailure'
+  }
+}
+
 /**
- * 探数据：GET 一个接口并解析 JSON，**失败会重试**，最终返回 `{ data, reason }`。
+ * 探针结果（FE-09 收口口径）：
+ *  - `ok`：拿到并解析出了数据；
+ *  - `empty`：**明确无数据 / 服务关闭**（HTTP 4xx，如 404 没有这个资源）——
+ *    调用方可以按明确预期 skip 或转成带操作提示的失败；报告里必须带上 `reason`；
+ *  - 其余情况（5xx / 超时 / 网络错误 / 非法 JSON）**直接抛 `ProbeFailure`**，不能当成
+ *    「没有数据」静默 skip —— 那会把后端抖动伪装成覆盖率下降。
  *
- * 为什么要有重试：一批「不依赖后端有数据」的用例是这么写的 —— 先探一下有没有文章，
- * 探不到就 `test.skip`。这套写法本身没错（跳过而不是假绿），但它对**偶发抖动**太敏感：
- * 并行跑 30 个 spec 时后端偶尔忙一下、一次探针超时，那条用例就会**静默变成 skip** ——
- * 覆盖率掉了，报告里却只有「N skipped」一行，很容易被当成全绿。
- * （实测过一次：同一条命令连跑，先是 `181 passed / 4 skipped`，再跑就回到 `182 / 3`。）
- *
- * 所以探针要区分两件事：**「确实没有数据」**（正常，跳过）与**「根本没问到」**（异常，
- * 调用方应当看见原因）。这个函数把两件事都交给调用方：`data === null` 时 `reason`
- * 一定写清了是 HTTP 几、还是超时、还是 JSON 坏了 —— 调用方把它原样交给 `test.skip`，
- * 于是报告里的「跳过」永远带着一句人话（"HTTP 500" ≠ "本题库确实没有文章"）。
+ * 默认 dev/mock 套件已全面改用 `e2e/fixtures.ts` 的固定夹具，不再依赖探针；
+ * 这个函数留给显式集成套件做前置探测（`e2e/avatar-service.spec.ts`）。
  */
+export type ProbeOutcome<T> =
+  | { status: 'ok'; data: T; reason: 'OK' }
+  | { status: 'empty'; data: null; reason: string }
+
 export async function probeJson<T>(
   page: Page,
   url: string,
   attempts = 3,
-): Promise<{ data: T | null; reason: string }> {
+): Promise<ProbeOutcome<T>> {
   let last = '还没试'
   for (let i = 0; i < attempts; i += 1) {
     if (i > 0) await page.waitForTimeout(250 * i)
+    let response
     try {
-      const response = await page.request.get(url, { timeout: 8000 })
-      if (!response.ok()) {
-        last = `HTTP ${response.status()}`
-        // 4xx 是「这机器上确实没有」，重试没有意义；5xx / 网络问题才值得再试
-        if (response.status() < 500) return { data: null, reason: last }
-        continue
-      }
-      return { data: (await response.json()) as T, reason: 'OK' }
+      response = await page.request.get(url, { timeout: 8000 })
     } catch (error) {
       last = error instanceof Error ? error.message : String(error)
+      continue
+    }
+
+    if (response.status() >= 400 && response.status() < 500) {
+      // 4xx = 明确「没有这个资源 / 服务未启用」：可预期，不重试，返回 empty 让调用方决定
+      return { status: 'empty', data: null, reason: `HTTP ${response.status()}（明确无数据或服务未启用）` }
+    }
+    if (!response.ok()) {
+      last = `HTTP ${response.status()}`
+      continue
+    }
+    try {
+      return { status: 'ok', data: (await response.json()) as T, reason: 'OK' }
+    } catch (error) {
+      last = `响应体不是合法 JSON：${error instanceof Error ? error.message : String(error)}`
     }
   }
-  return { data: null, reason: `${attempts} 次都没问到（最后一次：${last}）` }
+  throw new ProbeFailure(
+    `探针请求失败（${url}）：${attempts} 次都没问到（最后一次：${last}）—— 这属于环境异常，不能当成「没有数据」跳过`,
+  )
 }
 
 /**

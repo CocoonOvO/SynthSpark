@@ -16,14 +16,14 @@ import vue from '@vitejs/plugin-vue'
  *  4. history 模式的路由意味着**部署端必须把未知路径回退到 index.html**（SPA fallback），
  *     否则刷新 `/post/xxx` 会 404。见 design/icespark-ARCHITECTURE.md §8。
  */
-function icesparkAssets() {
-  const scripts = fileURLToPath(new URL('./scripts', import.meta.url))
+const SCRIPTS_DIR = fileURLToPath(new URL('./scripts', import.meta.url))
 
+function icesparkAssets() {
   // 直接调脚本本体，而不是在这里复制一份逻辑：
   // CI 校验用的就是同一条代码路径，不存在「本地能跑、门里不认」的可能。
   // --quiet：dev 每次启动都刷两行「已是最新」很吵，只在真的生成/复制时才说话。
   const run = (name: string) => {
-    execFileSync(process.execPath, [`${scripts}/${name}`, '--quiet'], { stdio: 'inherit' })
+    execFileSync(process.execPath, [`${SCRIPTS_DIR}/${name}`, '--quiet'], { stdio: 'inherit' })
   }
 
   // dev 下 configureServer 与 buildStart 都会触发，备料只做一次
@@ -33,7 +33,6 @@ function icesparkAssets() {
     prepared = true
     run('gen-tokens-css.mjs')
     run('ensure-font.mjs')
-    run('ensure-site-config.mjs')
   }
 
   return {
@@ -52,6 +51,18 @@ function icesparkAssets() {
 }
 
 export default defineConfig(({ mode }) => {
+  /**
+   * `public/site.config.json` 必须在 Vite 扫描 publicDir **之前**就位（FE-09 / document-title 干净状态修复）。
+   *
+   * 首次干净克隆里它不存在；如果等到 `configureServer` / `buildStart` 才由插件生成，
+   * dev 的 public 文件清单此时已经扫完 —— `/site.config.json` 会落到 SPA 回退（拿到 index.html），
+   * 站点配置第二级失效：无后端时文档标题/描述与覆盖层对不上（document-title 在干净状态失败）。
+   * 在配置求值阶段同步跑一次生成脚本（已存在则保持不动），dev / build / preview 三条路径都受益。
+   */
+  execFileSync(process.execPath, [`${SCRIPTS_DIR}/ensure-site-config.mjs`, '--quiet'], {
+    stdio: 'inherit',
+  })
+
   const env = loadEnv(mode, process.cwd(), '')
 
   // 后端地址：默认 8002（与 AGENTS.md 第 3 节一致）

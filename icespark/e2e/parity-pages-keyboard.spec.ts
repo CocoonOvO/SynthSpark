@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './test'
 
 import { booted, press } from './helpers'
 
@@ -281,10 +281,12 @@ test('纯键盘：搜索页键盘输入关键词并筛选，Tab 到结果回车�
   const calls: { type: string; offset: string }[] = []
   await page.route(/\/api\/search\//, async (route) => {
     const params = new URL(route.request().url()).searchParams
-    calls.push({ type: params.get('type') ?? 'all', offset: params.get('offset') ?? '0' })
+    const type = params.get('type') ?? 'all'
+    calls.push({ type, offset: params.get('offset') ?? '0' })
     const json = (body: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
-    await json({ total: 25, posts: [POST] })
+    // 切类型后的标题必须与初始不同：用来确认重载完成、结果链接重新回到 DOM 后再按 Tab
+    await json({ total: 25, posts: [type === 'posts' ? { ...POST, title: '按类型筛选的文章' } : POST] })
   })
   await stubContent(page)
 
@@ -305,12 +307,16 @@ test('纯键盘：搜索页键盘输入关键词并筛选，Tab 到结果回车�
   await page.keyboard.press('Tab')
   await page.keyboard.press('Tab')
   await expect(page.locator('[data-testid="search-type-posts"]')).toBeFocused()
-  await page.keyboard.press('Enter')
+  await press(page, 'Enter')
   await expect(page).toHaveURL((url) => url.searchParams.get('type') === 'posts')
   await expect(page.locator('[data-testid="search-type-posts"]')).toHaveAttribute(
     'aria-pressed',
     'true',
   )
+  // 等重载完成（结果标题换成按类型筛选的夹具标题）再继续按 Tab：加载态会短暂移除结果链接，
+  // 在重载窗口里 Tab 会把焦点送出屏幕（曾偶发失败——先把结果等回来再走焦点链）
+  await expect(page.locator('[data-testid="search-post-0"]')).toContainText('按类型筛选的文章')
+  await expect(page.locator('[data-testid="search-type-posts"]')).toBeFocused()
   expect(calls[calls.length - 1]).toEqual({ type: 'posts', offset: '0' })
 
   // Tab 穿过其余类型芯片走到结果链接，回车进文章
@@ -322,10 +328,10 @@ test('纯键盘：搜索页键盘输入关键词并筛选，Tab 到结果回车�
     ) {
       break
     }
-    await page.keyboard.press('Tab')
+    await press(page, 'Tab')
   }
   await expect(page.locator('[data-testid="search-post-0"]')).toBeFocused()
-  await page.keyboard.press('Enter')
+  await press(page, 'Enter')
   await expect(page).toHaveURL(/\/post\/first-post$/)
   await expect(page.locator('.app')).toHaveAttribute('data-scene', 'article')
 
