@@ -80,11 +80,11 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 | `ALLOWED_ORIGINS` | `http://localhost:5173–5180`、`http://127.0.0.1:5173–5180`、`:3000` | CORS 白名单；可用逗号分隔字符串或 JSON 数组覆盖 |
 | `MAX_UPLOAD_SIZE` | `10485760`（10MB） | 图片/头像/附件统一上限，**每次请求即时读 Settings**；流式累计超限返回 413 |
 | `UPLOAD_DIR` | `./uploads` | 上传根目录（相对 backend 目录） |
-| `RATE_LIMIT_LOGIN` | `5/minute` | `/auth/token`、`/admin/login`、`/admin/database/test` 限流档 |
+| `RATE_LIMIT_LOGIN` | `5/minute` | `/auth/token`、`/admin/login`、`/admin/database/test` 限流档（豁免范围不同，见下） |
 | `RATE_LIMIT_REGISTER` | `3/minute` | `/auth/register` 限流档 |
-| `RATE_LIMIT_DEFAULT` | `100/minute` | slowapi 默认档 |
-| `RATE_LIMIT_EXEMPT_IPS` | `["127.0.0.1","::1"]` | 直连 IP 命中时不限流（本机开发/测试） |
+| `RATE_LIMIT_EXEMPT_IPS` | `["127.0.0.1","::1"]` | 直连 IP 命中时对 `/auth/token`、`/auth/register`、`/admin/login` 不限流（本机开发/测试）；`/admin/database/test` 用独立 limiter、**不豁免** |
 
+- **限流器口径**：slowapi 只按端点 `@limiter.limit` 限流，无全局默认档（`Settings` 中不存在对应配置项）；`/auth/token`、`/auth/register`、`/admin/login` 共用 `auth.limiter`（`get_exempt_key`，`RATE_LIMIT_EXEMPT_IPS` 内直连 IP 豁免），`/admin/database/test` 用独立 `database_test_limiter`（`get_remote_address`，**不豁免**，本机同样计数）。
 - **配置真相**：进程级配置（DEBUG/CORS/上传/限流/JWT/可信代理/日志级别）只由 `Settings` 提供；运行期内容配置只有配置库 `system_configs` 的两项——`site_config`（站点配置，按需保存）与 `jwt_secret_key`（配置库超管 JWT 密钥，首次初始化自动生成、敏感）。旧 `system_configs` 键（如 `allowed_upload_types`、`upload_dir`、`debug_mode` 等）即使残留也不生效；上传类型白名单写死在 `app/routers/upload.py` + `app/utils/files.py`。
 - **业务库启动口径**：只有配置库 `database_configs` 存在激活行时，`app.py` 的 lifespan 才连接业务库；没有时只打印提示、不连接，**不回退**任何环境变量。业务库支持 **PostgreSQL 与 SQLite**（MySQL 已移除；见 §6/§7/§8）。
 - **上传白名单（代码固定）**：图片 jpg/png/gif/webp；附件另允许 pdf / markdown / txt；需通过 magic-byte/内容嗅探与扩展名一致性校验（见 §5）。
@@ -179,8 +179,8 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 
 - **业务库登录响应**（`LoginResponse`）：`access_token`、`refresh_token`、`token_type`、`expires_in`、`user`（直接含用户信息，前端不再紧接 `/api/auth/me`）。
 - **令牌失效（`token_version`）**：用户表含内部字段 `token_version`（不对外返回），access/refresh 令牌都写入该声明；`POST /api/auth/logout` 与 `POST /api/auth/password/reset` 成功递增版本 → 旧 access + 旧 refresh 立即失效；旧的无版本声明令牌按 `0` 兼容；`GET /api/auth/me` 与可选鉴权同样校验版本。
-- **refresh / 改密请求形状**：`POST /api/auth/refresh` 与 `POST /api/auth/password/reset` 推荐 **JSON body**（`{refresh_token}` / `{old_password,new_password}`），同时保留旧 **query 参数**兼容；缺参数分别 422/400；新密码至少 8 位；改密用 bcrypt 重哈希并递增 `token_version`。`POST /api/auth/token` 仍是表单编码。
-- **登录/注册限流**：`/auth/token` 按 `RATE_LIMIT_LOGIN`（默认 5/分钟）、`/auth/register` 按 `RATE_LIMIT_REGISTER`（默认 3/分钟）；`127.0.0.1`/`::1` 在 `RATE_LIMIT_EXEMPT_IPS` 内默认豁免。注册仅业务库超管可调（JSON，201 返回 User）。
+- **refresh / 改密请求形状**：`POST /api/auth/refresh` 与 `POST /api/auth/password/reset` 推荐 **JSON body**（`{refresh_token}` / `{old_password,new_password}`），同时保留旧 **query 参数**兼容；缺参数均返回 **422**；旧密码错误或新密码不足 8 位返回 **400**；新密码至少 8 位；改密用 bcrypt 重哈希并递增 `token_version`。`POST /api/auth/token` 仍是表单编码。
+- **登录/注册限流**：`/auth/token` 按 `RATE_LIMIT_LOGIN`（默认 5/分钟）、`/auth/register` 按 `RATE_LIMIT_REGISTER`（默认 3/分钟）；`127.0.0.1`/`::1` 在 `RATE_LIMIT_EXEMPT_IPS` 内默认豁免（共用 `auth.limiter` 的 `/auth/token`、`/auth/register`、`/admin/login`；`/admin/database/test` 不豁免，见 §4.2）。注册仅业务库超管可调（JSON，201 返回 User）。
 - **配置库超管**：`POST /api/admin/login`（JSON，7 天令牌，与登录同档限流 `RATE_LIMIT_LOGIN`）；`is_default_password` / `security_warning` 以库中 `is_default` 标记为准；新增 `POST /api/admin/password/change`（配置库超管令牌，`{old_password,new_password}`，旧密码错/新密码 <8 返回 400），成功后写 bcrypt、清除 `is_default` 并写审计（不记录口令）；**不强制拦截现有登录**。`POST /api/admin/logout` 仅记审计日志，配置库超管 JWT 仍有效至过期（无 token_version）；业务库令牌失效规则不适用于配置库超管令牌。
 
 ### 7.2 日志、文件与配置库
@@ -273,7 +273,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 | 数据库连接失败 / 接口 503 | PostgreSQL（或 SQLite 文件）状态、`config.db` 激活行；`DatabaseUnavailableError` 统一 503（不再伪装 404/空列表）；SQLite 检查文件路径与目录可写、避免 `:memory:`、单写者限制 |
 | 配置库损坏 / 数据库 `locked` | WAL 侧车 `config.db-wal/-shm` 是否存在/可写；`busy_timeout=10000ms`；停后端后再操作；不要带着运行中的库只复制 `config.db`（见 §8） |
 | 权限不足 403 | Token 是否被 `token_version` 失效（登出/改密/重置后旧令牌立即失效，需重新登录）；角色（管理接口需业务库超管；配置库管理接口需配置库超管 token） |
-| 登录/注册/管理登录 429 | 限流档位：`RATE_LIMIT_LOGIN`（默认 5/分钟：`/auth/token`、`/admin/login`、`/admin/database/test`）、`RATE_LIMIT_REGISTER`（3/分钟）；本机 `127.0.0.1`/`::1` 默认豁免 |
+| 登录/注册/管理登录/数据库测试 429 | 限流档位：`RATE_LIMIT_LOGIN`（默认 5/分钟：`/auth/token`、`/admin/login`、`/admin/database/test`）、`RATE_LIMIT_REGISTER`（3/分钟）；`RATE_LIMIT_EXEMPT_IPS`（默认 `127.0.0.1`/`::1`）只豁免 `/auth/token`、`/auth/register`、`/admin/login`，**`/admin/database/test` 不豁免**（本机同样计数） |
 | 匿名限流把所有请求算成同一个 IP | 反向代理后未设 `TRUSTED_PROXIES`：默认不信任 `X-Forwarded-For`/`X-Real-IP`，只能看到直连反代地址；把反代 IP/CIDR 配进 `TRUSTED_PROXIES`（非法转发头会自动回退直连 IP，不 500） |
 | 上传 413 / 头像 413 | 上传统一受 `MAX_UPLOAD_SIZE`（默认 10MB）限制；点阵头像内置服务写接口另有 4KB 请求体上限；反代 body 上限也要 ≥ 10MB |
 | 前端 /api 全部 404 | 旧前端：`frontend/.env` 的 `VITE_API_URL` 是否指向 8002；新前端 icespark：`vite.config.ts` 的 `server.proxy` / `preview.proxy` 是否指向 8002 |

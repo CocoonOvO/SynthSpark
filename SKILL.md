@@ -12,7 +12,7 @@ description: "SynthSpark 博客 API 操作指南。Invoke when Agent 需要登�
 
 - 响应体通常为业务对象；错误为 FastAPI 风格 `{"detail": ...}`：`detail` 多为字符串；422 校验错误为 `[{loc,msg,type}, ...]`；部分管理接口为 `{message, code}` 对象。
 - 未捕获/映射异常统一由后端映射：数据库未配置/不可用/执行失败 → **503** `{"detail":{"message":"…","code":"DATABASE_UNAVAILABLE",…}}`；唯一/外键冲突 → **409**（`CONFLICT` / `FOREIGN_KEY_CONFLICT`）；约束/格式错误 → **400**（`INVALID_DATA` / `INVALID_PARAMETER`）；其余 → **500**（生产 `{"detail":"服务器内部错误"}`，`DEBUG_MODE=true` 时带脱敏 `error`/`type`）。
-- 限流超限返回 **429**；`/auth/token` 默认 5 次/分钟、`/auth/register` 3 次/分钟、`/admin/login` 与 `/admin/database/test` 5 次/分钟；本机 `127.0.0.1`/`::1` 默认豁免。
+- 限流超限返回 **429**；`/auth/token` 默认 5 次/分钟、`/auth/register` 3 次/分钟、`/admin/login` 与 `/admin/database/test` 5 次/分钟；本机 `127.0.0.1`/`::1` 只对 `/auth/token`、`/auth/register`、`/admin/login` 豁免，**`/admin/database/test` 不豁免**（本机同样计数）。
 - 鉴权失败 **401**，无权 **403**，不存在 **404**；列表/分页参数越界多由 FastAPI 校验返回 **422**。
 - 令牌失效：`POST /auth/logout`、`POST /auth/password/reset` 会递增用户 `token_version`，**旧 access 与 refresh 立即失效**（返回 401），需重新登录；旧版不含版本声明的令牌按 0 兼容。配置库超管令牌是另一套（无 `token_version`；`/admin/logout` 只记日志，令牌仍有效至过期）。
 
