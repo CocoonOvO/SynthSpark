@@ -374,21 +374,21 @@ async def get_setup_status() -> SetupStatusResponse:
     Returns:
         SetupStatusResponse: 项目设置状态
     """
-    has_db_config = config_db_manager.has_database_config()
+    has_db_config = await asyncio.to_thread(config_db_manager.has_database_config)
     db_connected = False
     db_error = None
     
     if has_db_config:
-        db_config = config_db_manager.get_active_database_config()
+        db_config = await asyncio.to_thread(config_db_manager.get_active_database_config)
         if db_config:
             db_connected = db_config.is_connected
             db_error = db_config.connection_error
     
     # 检查是否有超管账号
-    has_admin = config_db_manager.has_active_admin()
+    has_admin = await asyncio.to_thread(config_db_manager.has_active_admin)
     
     return SetupStatusResponse(
-        config_db_initialized=config_db_manager.is_initialized,
+        config_db_initialized=await asyncio.to_thread(lambda: config_db_manager.is_initialized),
         has_admin_account=has_admin,
         has_database_config=has_db_config,
         database_connected=db_connected,
@@ -466,7 +466,7 @@ async def admin_logout(
     settings = get_settings()
     try:
         ip = get_client_ip(request)
-        config_admin_auth.logout(admin, ip_address=ip)
+        await asyncio.to_thread(config_admin_auth.logout, admin, ip_address=ip)
         return {"message": "登出成功"}
     except Exception as e:
         handle_exception(e, settings.DEBUG_MODE)
@@ -539,8 +539,8 @@ async def create_database_config(
     """
     settings = get_settings()
     try:
-        # 检查是否已存在同名配置
-        existing_config = config_db_manager.get_database_config(request.name)
+        # 检查是否已存在同名配置（配置库调用放线程池，避免阻塞事件循环）
+        existing_config = await asyncio.to_thread(config_db_manager.get_database_config, request.name)
         
         if existing_config:
             # 更新现有配置
@@ -576,14 +576,15 @@ async def create_database_config(
             )
         
         # 保存配置
-        config_id = config_db_manager.save_database_config(config)
+        config_id = await asyncio.to_thread(config_db_manager.save_database_config, config)
         config.id = config_id
         
         # 设置为激活配置
-        config_db_manager.set_active_database(config_id)
+        await asyncio.to_thread(config_db_manager.set_active_database, config_id)
         
         # 记录审计日志
-        config_db_manager.add_audit_log(
+        await asyncio.to_thread(
+            config_db_manager.add_audit_log,
             admin_id=admin.id,
             admin_username=admin.username,
             action="create" if not existing_config else "update",
@@ -600,7 +601,7 @@ async def create_database_config(
         )
         
         # 返回（不包含密码）
-        saved_config = config_db_manager.get_database_config(request.name)
+        saved_config = await asyncio.to_thread(config_db_manager.get_database_config, request.name)
         return DatabaseConfigResponse(
             id=saved_config.id,
             name=saved_config.name,
@@ -741,7 +742,7 @@ async def get_database_config(
     Returns:
         DatabaseConfigResponse: 数据库配置信息，未配置时返回None
     """
-    config = config_db_manager.get_active_database_config()
+    config = await asyncio.to_thread(config_db_manager.get_active_database_config)
     if not config:
         return None
     
@@ -797,7 +798,7 @@ async def connect_database(
     settings = get_settings()
     try:
         # 使用 db_manager 检查数据库连接状态
-        config = config_db_manager.get_active_database_config()
+        config = await asyncio.to_thread(config_db_manager.get_active_database_config)
         if not config:
             raise DatabaseNotConfiguredException()
         if not db_manager.is_biz_db_ready:
@@ -808,11 +809,18 @@ async def connect_database(
                 )
             except Exception as e:
                 await db_manager.close()
-                config_db_manager.update_database_connection_status(
-                    config.id, is_connected=False, error=str(e)
+                await asyncio.to_thread(
+                    config_db_manager.update_database_connection_status,
+                    config.id,
+                    is_connected=False,
+                    error=str(e),
                 )
                 raise DatabaseConnectionFailedException(str(e))
-            config_db_manager.update_database_connection_status(config.id, is_connected=True)
+            await asyncio.to_thread(
+                config_db_manager.update_database_connection_status,
+                config.id,
+                is_connected=True,
+            )
         return {
             "success": True,
             "message": "数据库连接成功"
@@ -853,9 +861,10 @@ async def list_system_configs(
     Returns:
         List[SystemConfigResponse]: 系统配置列表
     """
-    configs = config_db_manager.list_system_configs(
+    configs = await asyncio.to_thread(
+        config_db_manager.list_system_configs,
         category=category,
-        include_secret=False
+        include_secret=False,
     )
     configs = configs[offset:offset + limit]
     
@@ -904,7 +913,7 @@ async def get_system_config(
     Raises:
         HTTPException: 404 - 配置项不存在
     """
-    config = config_db_manager.get_system_config(key)
+    config = await asyncio.to_thread(config_db_manager.get_system_config, key)
     if not config:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -965,7 +974,7 @@ async def update_system_config(
     settings = get_settings()
     try:
         # 获取旧配置
-        old_config = config_db_manager.get_system_config(key)
+        old_config = await asyncio.to_thread(config_db_manager.get_system_config, key)
         if not old_config:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -1004,17 +1013,18 @@ async def update_system_config(
             is_secret=old_config.is_secret
         )
         
-        config_db_manager.set_system_config(new_config)
+        await asyncio.to_thread(config_db_manager.set_system_config, new_config)
         
         # 记录审计日志
-        config_db_manager.add_audit_log(
+        await asyncio.to_thread(
+            config_db_manager.add_audit_log,
             admin_id=admin.id,
             admin_username=admin.username,
             action="update",
             target_type="config",
             target_id=key,
             old_value={"value": old_config.value},
-            new_value={"value": request.value}
+            new_value={"value": request.value},
         )
         
         return {
@@ -1058,7 +1068,7 @@ async def get_audit_logs(
     Returns:
         dict: 包含日志列表和数量的字典
     """
-    logs = config_db_manager.get_audit_logs(limit=limit, offset=offset)
+    logs = await asyncio.to_thread(config_db_manager.get_audit_logs, limit=limit, offset=offset)
     
     return {
         "logs": [
@@ -1114,7 +1124,7 @@ async def get_database_init_status(
     settings = get_settings()
     try:
         # 获取数据库配置
-        config = config_db_manager.get_active_database_config()
+        config = await asyncio.to_thread(config_db_manager.get_active_database_config)
         if not config:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1171,7 +1181,7 @@ async def init_database_endpoint(
     settings = get_settings()
     try:
         # 获取数据库配置
-        config = config_db_manager.get_active_database_config()
+        config = await asyncio.to_thread(config_db_manager.get_active_database_config)
         if not config:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1184,12 +1194,15 @@ async def init_database_endpoint(
         
         # 如果初始化成功，更新连接状态
         if result.get("ready"):
-            config_db_manager.update_database_connection_status(
-                config.id, is_connected=True
+            await asyncio.to_thread(
+                config_db_manager.update_database_connection_status,
+                config.id,
+                is_connected=True,
             )
             
             # 记录审计日志
-            config_db_manager.add_audit_log(
+            await asyncio.to_thread(
+                config_db_manager.add_audit_log,
                 admin_id=admin.id,
                 admin_username=admin.username,
                 action="init_database",
@@ -1200,7 +1213,7 @@ async def init_database_endpoint(
                     "schema": config.db_schema,
                     "steps": result.get("steps", [])
                 },
-                ip_address=get_client_ip(request)
+                ip_address=get_client_ip(request),
             )
         
         return result
@@ -1266,8 +1279,8 @@ async def complete_init_wizard(
             is_active=True
         )
         
-        config_id = config_db_manager.save_database_config(config)
-        config_db_manager.set_active_database(config_id)
+        config_id = await asyncio.to_thread(config_db_manager.save_database_config, config)
+        await asyncio.to_thread(config_db_manager.set_active_database, config_id)
         config.id = config_id
         
         # 2. 执行数据库初始化（创建数据库+表结构）
@@ -1285,10 +1298,15 @@ async def complete_init_wizard(
             )
         
         # 更新连接状态
-        config_db_manager.update_database_connection_status(config_id, is_connected=True)
+        await asyncio.to_thread(
+            config_db_manager.update_database_connection_status,
+            config_id,
+            is_connected=True,
+        )
         
         # 记录日志
-        config_db_manager.add_audit_log(
+        await asyncio.to_thread(
+            config_db_manager.add_audit_log,
             admin_id=admin.id,
             admin_username=admin.username,
             action="init_wizard_complete",
@@ -1302,7 +1320,7 @@ async def complete_init_wizard(
                 "schema": config.db_schema,
                 "init_steps": init_result.get("steps", [])
             },
-            ip_address=get_client_ip(request)
+            ip_address=get_client_ip(request),
         )
         
         return {
@@ -1356,7 +1374,7 @@ async def switch_database(
     settings = get_settings()
     try:
         # 获取当前配置
-        current_config = config_db_manager.get_active_database_config()
+        current_config = await asyncio.to_thread(config_db_manager.get_active_database_config)
         old_database = current_config.database if current_config else None
         
         # 创建新配置（基于当前配置）
@@ -1419,14 +1437,19 @@ async def switch_database(
             init_steps = []
         
         # 保存新配置
-        config_id = config_db_manager.save_database_config(new_config)
-        config_db_manager.set_active_database(config_id)
+        config_id = await asyncio.to_thread(config_db_manager.save_database_config, new_config)
+        await asyncio.to_thread(config_db_manager.set_active_database, config_id)
         
         # 更新连接状态
-        config_db_manager.update_database_connection_status(config_id, is_connected=True)
+        await asyncio.to_thread(
+            config_db_manager.update_database_connection_status,
+            config_id,
+            is_connected=True,
+        )
         
         # 记录审计日志
-        config_db_manager.add_audit_log(
+        await asyncio.to_thread(
+            config_db_manager.add_audit_log,
             admin_id=admin.id,
             admin_username=admin.username,
             action="switch_database",
@@ -1439,7 +1462,7 @@ async def switch_database(
                 "created": created,
                 "initialized": initialized
             },
-            ip_address=get_client_ip(request)
+            ip_address=get_client_ip(request),
         )
         
         return SwitchDatabaseResponse(

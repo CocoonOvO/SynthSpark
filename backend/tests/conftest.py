@@ -67,9 +67,14 @@ async def config_db_manager(temp_db_path):
     
     yield manager
     
-    # 清理
-    if Path(temp_db_path).exists():
-        os.remove(temp_db_path)
+    # 清理：先关闭管理器复用连接，再删除数据库文件及 WAL 侧车文件
+    close = getattr(manager, "close", None)
+    if close:
+        close()
+    for suffix in ("", "-wal", "-shm"):
+        db_file = Path(f"{temp_db_path}{suffix}")
+        if db_file.exists():
+            os.remove(db_file)
 
 
 @pytest_asyncio.fixture
