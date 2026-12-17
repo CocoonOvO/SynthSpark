@@ -1,4 +1,4 @@
-import { ApiError, getJson, postJson, request } from './client'
+import { ApiError, apiPath, getJson, postJson, request } from './client'
 import type { components } from './schema'
 import type { Post } from './types'
 
@@ -51,8 +51,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** 取一篇文章。`key` 来自 URL（/post/:key），可能是 id 也可能是 slug */
 export async function fetchPost(key: string): Promise<Post> {
   const looksLikeId = UUID.test(key)
-  const idPath = `/posts/${encodeURIComponent(key)}`
-  const slugPath = `/posts/slug/${encodeURIComponent(key)}`
+  const idPath = apiPath('/posts/{post_id}', { post_id: key })
+  const slugPath = apiPath('/posts/slug/{slug}', { slug: key })
 
   try {
     return await getJson<Post>(looksLikeId ? idPath : slugPath, { auth: true })
@@ -102,7 +102,7 @@ export async function createPost(body: PostCreatePayload): Promise<Post> {
  * 把一次保存拆成两次往返。
  */
 export async function updatePost(id: string, body: PostUpdatePayload): Promise<Post> {
-  return request<Post>(`/posts/${encodeURIComponent(id)}`, {
+  return request<Post>(apiPath('/posts/{post_id}', { post_id: id }), {
     method: 'PUT',
     body,
     auth: true,
@@ -111,6 +111,6 @@ export async function updatePost(id: string, body: PostUpdatePayload): Promise<P
 
 /** 删除文章（`DELETE /api/posts/{post_id}`，需要登录；后端 204 无响应体） */
 export async function deletePost(id: string): Promise<void> {
-  await request<void>(`/posts/${encodeURIComponent(id)}`, { method: 'DELETE', auth: true })
+  await request<void>(apiPath('/posts/{post_id}', { post_id: id }), { method: 'DELETE', auth: true })
 }
 

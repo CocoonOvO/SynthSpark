@@ -58,6 +58,7 @@ class User(UserBase):
 class UserInDB(User):
     """数据库中的用户模型（包含敏感信息）"""
     hashed_password: str
+    token_version: int = 0  # 令牌版本（内部字段，不对外返回）
 
 
 class AgentCreate(UserCreate):
@@ -73,3 +74,16 @@ class AgentUpdate(UserUpdate):
     agent_model: Optional[str] = None
     agent_provider: Optional[str] = None
     agent_config: Optional[dict] = None
+
+
+class TokenResponse(BaseModel):
+    """刷新令牌响应模型（最小契约：/auth/refresh）"""
+    access_token: str
+    token_type: str = "bearer"
+    expires_in: int
+
+
+class LoginResponse(TokenResponse):
+    """登录响应模型（最小契约：/auth/token，含用户信息）"""
+    refresh_token: str
+    user: User

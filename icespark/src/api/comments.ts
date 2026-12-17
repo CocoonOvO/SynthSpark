@@ -1,4 +1,4 @@
-import { getJson, postJson } from './client'
+import { apiPath, getJson, postJson } from './client'
 import type { components } from './schema'
 
 /**
@@ -22,7 +22,7 @@ export async function fetchComments(
   pageSize = 20,
 ): Promise<CommentListResponse> {
   return getJson<CommentListResponse>(
-    `/comments/post/${encodeURIComponent(postId)}`,
+    apiPath('/comments/post/{post_id}', { post_id: postId }),
     { query: { page, page_size: pageSize } },
   )
 }

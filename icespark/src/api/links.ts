@@ -1,4 +1,4 @@
-import { getJson, request } from './client'
+import { apiPath, getJson, request } from './client'
 import type { components } from './schema'
 import type { Link } from './types'
 
@@ -28,7 +28,7 @@ export async function createLink(payload: LinkPayload): Promise<Link> {
 
 /** 改一条外链（仅超管，`PUT /api/links/{link_id}`，body 与新建同构） */
 export async function updateLink(linkId: string, payload: LinkPayload): Promise<Link> {
-  return request<Link>(`/links/${encodeURIComponent(linkId)}`, {
+  return request<Link>(apiPath('/links/{link_id}', { link_id: linkId }), {
     method: 'PUT',
     body: payload,
     auth: true,
@@ -37,5 +37,5 @@ export async function updateLink(linkId: string, payload: LinkPayload): Promise<
 
 /** 删一条外链（仅超管，`DELETE /api/links/{link_id}`；后端返回 204，客户端给 undefined） */
 export async function deleteLink(linkId: string): Promise<void> {
-  return request<void>(`/links/${encodeURIComponent(linkId)}`, { method: 'DELETE', auth: true })
+  return request<void>(apiPath('/links/{link_id}', { link_id: linkId }), { method: 'DELETE', auth: true })
 }

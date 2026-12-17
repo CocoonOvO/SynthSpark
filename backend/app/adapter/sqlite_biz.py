@@ -142,6 +142,7 @@ class SQLiteBizAdapter(BaseAdapter):
                     agent_config TEXT,
                     is_active INTEGER DEFAULT 1,
                     is_superuser INTEGER DEFAULT 0,
+                    token_version INTEGER DEFAULT 0,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
@@ -228,9 +229,61 @@ class SQLiteBizAdapter(BaseAdapter):
         return {"success": True, "table": name}
     
     async def init_schema(self) -> None:
-        """初始化所有表"""
+        """初始化所有表（旧库幂等补 users.token_version 列）"""
         for table in self.ALL_TABLES:
             await self.create_table(table)
+        await self._ensure_users_token_version()
+
+    async def _ensure_users_token_version(self) -> None:
+        """幂等迁移：旧 SQLite 业务库 users 表补 token_version（默认 0）"""
+        columns = await self._fetch("PRAGMA table_info(users)")
+        if columns and not any(col["name"] == "token_version" for col in columns):
+            await self._execute("ALTER TABLE users ADD COLUMN token_version INTEGER DEFAULT 0")
+
+    async def increment_token_version(self, user_id: str) -> dict[str, Any]:
+        """递增用户 token_version（登出时让旧 access/refresh 立即失效）"""
+        await self._execute(
+            "UPDATE users SET token_version = COALESCE(token_version, 0) + 1 WHERE id = ?",
+            user_id,
+        )
+        row = await self._fetchrow("SELECT token_version FROM users WHERE id = ?", user_id)
+        if row is None:
+            return {"success": False, "error": "User not found"}
+        return {"success": True, "token_version": int(row["token_version"] or 0)}
+
+    async def update_password_hash(self, user_id: str, hashed_password: str) -> dict[str, Any]:
+        """仅更新密码哈希（旧版哈希登录后透明升级为 bcrypt）"""
+        if not self._conn:
+            raise RuntimeError("Database not connected")
+        cursor = await self._conn.execute(
+            "UPDATE users SET hashed_password = ? WHERE id = ?", (hashed_password, user_id)
+        )
+        await self._conn.commit()
+        if cursor.rowcount == 0:
+            return {"success": False, "error": "User not found"}
+        return {"success": True}
+
+    async def update_password_and_bump_token_version(
+        self, user_id: str, hashed_password: str
+    ) -> dict[str, Any]:
+        """修改密码并递增 token_version（旧 access/refresh 全部失效）"""
+        if not self._conn:
+            raise RuntimeError("Database not connected")
+        cursor = await self._conn.execute(
+            """
+            UPDATE users
+            SET hashed_password = ?,
+                token_version = COALESCE(token_version, 0) + 1,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (hashed_password, user_id),
+        )
+        await self._conn.commit()
+        if cursor.rowcount == 0:
+            return {"success": False, "error": "User not found"}
+        row = await self._fetchrow("SELECT token_version FROM users WHERE id = ?", user_id)
+        return {"success": True, "token_version": int((row or {}).get("token_version") or 0)}
     
     # ========== CRUD操作 ==========
     

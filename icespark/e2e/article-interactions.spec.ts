@@ -239,7 +239,13 @@ test.describe('点赞（FE-06）', () => {
       })
     })
     await page.route(/\/api\/auth\/token$/, (route) =>
-      json(route, 200, { access_token: 'jwt-1', token_type: 'bearer' }),
+      json(route, 200, {
+        access_token: 'jwt-1',
+        refresh_token: 'refresh-1',
+        token_type: 'bearer',
+        expires_in: 3600,
+        user: USER,
+      }),
     )
     await page.route(/\/api\/auth\/me$/, (route) => json(route, 200, USER))
 

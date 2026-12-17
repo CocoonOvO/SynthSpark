@@ -1,4 +1,4 @@
-import { getJson, postJson, readToken, request } from './client'
+import { apiPath, getJson, postJson, readToken, request } from './client'
 import type { components } from './schema'
 
 /**
@@ -49,7 +49,7 @@ function rememberToken(status: LikeStatus): LikeStatus {
 
 /** 读点赞状态与计数（文章不存在也返回 0/false，不 404）；匿名用户带令牌才能读到自己是否点过 */
 export async function fetchLikeStatus(postId: string): Promise<LikeStatus> {
-  return getJson<LikeStatus>(`/likes/${encodeURIComponent(postId)}/status`, {
+  return getJson<LikeStatus>(apiPath('/likes/{post_id}/status', { post_id: postId }), {
     auth: true,
     headers: likeHeaders(),
   })
@@ -57,7 +57,7 @@ export async function fetchLikeStatus(postId: string): Promise<LikeStatus> {
 
 /** 点赞（幂等：已点过时后端返回当前状态与计数） */
 export async function likePost(postId: string): Promise<LikeStatus> {
-  const status = await postJson<LikeStatus>(`/likes/${encodeURIComponent(postId)}`, undefined, {
+  const status = await postJson<LikeStatus>(apiPath('/likes/{post_id}', { post_id: postId }), undefined, {
     auth: true,
     headers: likeHeaders(),
   })
@@ -66,7 +66,7 @@ export async function likePost(postId: string): Promise<LikeStatus> {
 
 /** 取消点赞（匿名用户必须带 `X-Anonymous-Token`，否则后端 400） */
 export async function unlikePost(postId: string): Promise<LikeStatus> {
-  return request<LikeStatus>(`/likes/${encodeURIComponent(postId)}`, {
+  return request<LikeStatus>(apiPath('/likes/{post_id}', { post_id: postId }), {
     method: 'DELETE',
     auth: true,
     headers: likeHeaders(),

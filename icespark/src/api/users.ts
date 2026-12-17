@@ -1,4 +1,4 @@
-import { getJson, request } from './client'
+import { apiPath, getJson, request } from './client'
 import type { components } from './schema'
 
 /**
@@ -18,12 +18,12 @@ export type User = components['schemas']['User']
  * 按用户名取公开资料。
  *
  * `GET /api/users/by-username/{username}` —— 公开接口，无需登录。
- * 用户名放在**路径**里，因此必须 `encodeURIComponent`（用户名可能含中文或点号）。
+ * 用户名放在**路径**里，由 `apiPath()` 统一做 `encodeURIComponent`（用户名可能含中文或点号）。
  * 用户不存在时后端返回 404（`{"detail":"用户不存在"}`），由页面转成「用户不存在」空态，
  * 这里不做任何兜底 —— 数据层只负责把契约结果取回来。
  */
 export async function fetchUserByUsername(username: string): Promise<User> {
-  return getJson<User>(`/users/by-username/${encodeURIComponent(username)}`)
+  return getJson<User>(apiPath('/users/by-username/{username}', { username }))
 }
 
 /** 更新当前用户的请求体（契约 `UserUpdate`：记录里有的字段只有这四个） */

@@ -1,8 +1,8 @@
 /**
  * 本文件由 openapi-typescript 生成，请勿手改。
  * 生成：npm run api:gen      校验：npm run api:check
- * 契约摘要：63 paths / 89 operations / 50 schemas
- * 契约指纹：sha256:410defd5b98256e4
+ * 契约摘要：64 paths / 90 operations / 55 schemas
+ * 契约指纹：sha256:9e7695d558148792
  */
 
 export interface paths {
@@ -37,7 +37,7 @@ export interface paths {
         put?: never;
         /**
          * 刷新令牌
-         * @description 使用刷新令牌获取新的访问令牌
+         * @description 使用刷新令牌获取新的访问令牌（推荐 JSON body {refresh_token}；query 参数保留兼容）
          */
         post: operations["refresh_access_token_api_auth_refresh_post"];
         delete?: never;
@@ -97,7 +97,7 @@ export interface paths {
         put?: never;
         /**
          * 修改密码
-         * @description 修改当前用户密码
+         * @description 修改当前用户密码（推荐 JSON body {old_password,new_password}；query 参数保留兼容）；成功后旧令牌全部失效
          */
         post: operations["reset_password_api_auth_password_reset_post"];
         delete?: never;
@@ -558,7 +558,7 @@ export interface paths {
          * 重新排序分组
          * @description 批量更新分组排序
          *
-         *     - 需要登录
+         *     - 仅业务库超管可操作（普通登录用户返回 403）
          *     - 接收分组ID和排序值的映射，例如：{"group_id_1": 0, "group_id_2": 1}
          */
         post: operations["reorder_groups_api_groups_reorder_post"];
@@ -704,6 +704,26 @@ export interface paths {
         get: operations["get_setup_status_api_admin_setup_status_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/password/change": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 修改超管密码
+         * @description 使用配置库超管令牌修改当前超管密码；需校验旧密码，新密码至少 8 位；成功后清除默认密码标记并写审计。
+         */
+        post: operations["change_admin_password_api_admin_password_change_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1591,6 +1611,22 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
+         * AdminChangePasswordRequest
+         * @description 超管修改密码请求模型
+         */
+        AdminChangePasswordRequest: {
+            /**
+             * Old Password
+             * @description 旧密码
+             */
+            old_password: string;
+            /**
+             * New Password
+             * @description 新密码（至少 8 位）
+             */
+            new_password: string;
+        };
+        /**
          * AdminLoginRequest
          * @description 超管登录请求模型
          *
@@ -2183,6 +2219,40 @@ export interface components {
             anonymous_token?: string | null;
         };
         /**
+         * LoginResponse
+         * @description 登录响应模型（最小契约：/auth/token，含用户信息）
+         */
+        LoginResponse: {
+            /** Access Token */
+            access_token: string;
+            /**
+             * Token Type
+             * @default bearer
+             */
+            token_type: string;
+            /** Expires In */
+            expires_in: number;
+            /** Refresh Token */
+            refresh_token: string;
+            user: components["schemas"]["User"];
+        };
+        /**
+         * PasswordResetRequest
+         * @description 修改密码请求体（推荐；原 query 参数保留兼容）
+         */
+        PasswordResetRequest: {
+            /**
+             * Old Password
+             * @description 旧密码
+             */
+            old_password?: string | null;
+            /**
+             * New Password
+             * @description 新密码（至少 8 位）
+             */
+            new_password?: string | null;
+        };
+        /**
          * Post
          * @description 文章响应模型
          */
@@ -2375,6 +2445,17 @@ export interface components {
              * @default false
              */
             is_liked: boolean;
+        };
+        /**
+         * RefreshRequest
+         * @description 刷新令牌请求体（推荐；原 query 参数保留兼容）
+         */
+        RefreshRequest: {
+            /**
+             * Refresh Token
+             * @description 刷新令牌
+             */
+            refresh_token?: string | null;
         };
         /**
          * SEOListResponse
@@ -3034,6 +3115,21 @@ export interface components {
             error?: string | null;
         };
         /**
+         * TokenResponse
+         * @description 刷新令牌响应模型（最小契约：/auth/refresh）
+         */
+        TokenResponse: {
+            /** Access Token */
+            access_token: string;
+            /**
+             * Token Type
+             * @default bearer
+             */
+            token_type: string;
+            /** Expires In */
+            expires_in: number;
+        };
+        /**
          * User
          * @description 用户响应模型
          */
@@ -3182,9 +3278,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["LoginResponse"];
                 };
             };
             /** @description Validation Error */
@@ -3200,14 +3294,19 @@ export interface operations {
     };
     refresh_access_token_api_auth_refresh_post: {
         parameters: {
-            query: {
-                refresh_token: string;
+            query?: {
+                /** @description 刷新令牌（兼容旧 query 调用，已废弃） */
+                refresh_token?: string | null;
             };
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RefreshRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -3215,9 +3314,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["TokenResponse"];
                 };
             };
             /** @description Validation Error */
@@ -3288,15 +3385,21 @@ export interface operations {
     };
     reset_password_api_auth_password_reset_post: {
         parameters: {
-            query: {
-                old_password: string;
-                new_password: string;
+            query?: {
+                /** @description 旧密码（兼容旧 query 调用，已废弃） */
+                old_password?: string | null;
+                /** @description 新密码（兼容旧 query 调用，已废弃） */
+                new_password?: string | null;
             };
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PasswordResetRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -4475,6 +4578,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SetupStatusResponse"];
+                };
+            };
+        };
+    };
+    change_admin_password_api_admin_password_change_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminChangePasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description 修改成功 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description 旧密码错误或新密码不合要求 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 未认证或令牌无效 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
