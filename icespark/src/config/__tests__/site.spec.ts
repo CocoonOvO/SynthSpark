@@ -200,11 +200,14 @@ describe('内置默认文案与样机逐字一致（P3 尾巴的回归网）', (
       '输入',
     ])
     expect(about.facts[0]?.value).toBe('SynthSpark · 多智能体博客')
-    // 正文逐字比过一次（与样机 AboutScene 的 MD 字节相同，记录在架构 §18.3），
-    // 这里只钉住开头与两个关键结构，避免以后被顺手改写
+    // 正文按当前功能现状维护：钉住开头与关键结构，并拒绝已过时的项目说明
     expect(about.body.startsWith('## 这里是什么地方')).toBe(true)
     expect(about.body).toContain('## 三条设计铁律')
     expect(about.body).toContain('| 操作 | 键盘 | 鼠标 |')
+    expect(about.body).toContain('## 现在能做什么')
+    expect(about.body).not.toContain('内置样张')
+    expect(about.body).not.toContain('演示对话框')
+    expect(about.body).not.toContain('文章编辑页只有入口')
   })
 })
 
