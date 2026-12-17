@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   ApiError,
+  apiPath,
   buildUrl,
   DEFAULT_TIMEOUT_MS,
   postJson,
@@ -83,7 +84,7 @@ describe('buildUrl', () => {
 describe('request', () => {
   it('204 返回 undefined，请求方法与 URL 正确', async () => {
     const fetchMock = stubFetch(fakeResponse(204))
-    await expect(request<void>('/posts/p1', { method: 'DELETE' })).resolves.toBeUndefined()
+    await expect(request<void>(apiPath('/posts/{post_id}', { post_id: 'p1' }), { method: 'DELETE' })).resolves.toBeUndefined()
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/posts/p1',
       expect.objectContaining({
@@ -96,8 +97,8 @@ describe('request', () => {
 
   it('200 JSON 解析为对象；没写 content-type 的 JSON 也接受', async () => {
     stubFetch(fakeResponse(200, { id: 'p1' }), fakeResponse(200, { id: 'p2' }, ''))
-    await expect(request<{ id: string }>('/posts/p1')).resolves.toEqual({ id: 'p1' })
-    await expect(request<{ id: string }>('/posts/p2')).resolves.toEqual({ id: 'p2' })
+    await expect(request<{ id: string }>(apiPath('/posts/{post_id}', { post_id: 'p1' }))).resolves.toEqual({ id: 'p1' })
+    await expect(request<{ id: string }>(apiPath('/posts/{post_id}', { post_id: 'p2' }))).resolves.toEqual({ id: 'p2' })
   })
 
   it('200 非 JSON（HTML 回退）与非法 JSON 都归一化为 ApiError(invalid-response)', async () => {
@@ -106,17 +107,17 @@ describe('request', () => {
       fakeResponse(200, '{oops', 'application/json'),
       fakeResponse(200, '<html></html>', ''),
     )
-    const html = await request('/posts/p1').catch((err: unknown) => err)
+    const html = await request(apiPath('/posts/{post_id}', { post_id: 'p1' })).catch((err: unknown) => err)
     expect(html).toBeInstanceOf(ApiError)
     expect(html).toMatchObject({ status: 200, code: 'invalid-response' })
     expect((html as ApiError).message).toContain('不是 JSON')
 
-    const broken = await request('/posts/p1').catch((err: unknown) => err)
+    const broken = await request(apiPath('/posts/{post_id}', { post_id: 'p1' })).catch((err: unknown) => err)
     expect(broken).toBeInstanceOf(ApiError)
     expect(broken).toMatchObject({ status: 200, code: 'invalid-response' })
     expect((broken as ApiError).message).toContain('无法解析的 JSON')
 
-    const htmlNoType = await request('/posts/p1').catch((err: unknown) => err)
+    const htmlNoType = await request(apiPath('/posts/{post_id}', { post_id: 'p1' })).catch((err: unknown) => err)
     expect(htmlNoType).toBeInstanceOf(ApiError)
     expect(htmlNoType).toMatchObject({ status: 200, code: 'invalid-response' })
   })
@@ -248,7 +249,7 @@ describe('request', () => {
       ),
     )
 
-    const pending = request('/slow')
+    const pending = request('/search/')
     const assertion = expect(pending).rejects.toMatchObject({
       status: 0,
       code: 'timeout',
@@ -258,7 +259,7 @@ describe('request', () => {
     await assertion
     expect(aborted).toBe(true)
 
-    const custom = request('/slow', { timeoutMs: 50 })
+    const custom = request('/search/', { timeoutMs: 50 })
     const customAssertion = expect(custom).rejects.toMatchObject({
       status: 0,
       code: 'timeout',
@@ -281,7 +282,7 @@ describe('request', () => {
           }),
       ),
     )
-    const pending = request('/slow', { signal: controller.signal })
+    const pending = request('/search/', { signal: controller.signal })
     controller.abort()
     await expect(pending).rejects.toMatchObject({
       status: 0,

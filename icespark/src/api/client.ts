@@ -1,3 +1,5 @@
+import type { paths } from './schema'
+
 /**
  * API 客户端（P0 只有通用能力，业务端点函数在 P3 起按域加）。
  *
@@ -9,6 +11,31 @@
 
 /** 后端 API 前缀 */
 export const API_BASE = '/api'
+
+/** 后端契约里的全部路径（生成物） */
+export type ApiPaths = paths
+
+type ApiFullPath = Extract<keyof ApiPaths, `/api/${string}`>
+
+/** 契约 `/api` 之后的路径联合（请求层 `path` 参数用；动态路径由 `apiPath()` 生成） */
+export type ApiPath = ApiFullPath extends `/api${infer Rest}` ? Rest : never
+
+type PathParams<P extends string> = P extends `${string}{${infer Key}}${infer Tail}`
+  ? Key | PathParams<Tail>
+  : never
+
+/** 按契约路径模板填参数并编码；编译期拒绝不存在的模板与写错/漏写的参数名 */
+export function apiPath<P extends ApiPath>(
+  template: P,
+  params: Record<PathParams<P>, string | number>,
+): ApiPath {
+  const path = template.replace(/\{([A-Za-z0-9_]+)\}/g, (_match, key: string) => {
+    const value = (params as Record<string, string | number | undefined>)[key]
+    if (value === undefined) throw new Error(`apiPath 缺少路径参数：${key}（${template}）`)
+    return encodeURIComponent(String(value))
+  })
+  return path as ApiPath
+}
 
 /** 登录令牌的存储键（AGENTS.md：前端存储键只允许 synthspark 写法） */
 export const TOKEN_KEY = 'synthspark-token'
@@ -136,11 +163,12 @@ function errorMessage(status: number, body: unknown): string {
 }
 
 /**
- * 发一次请求。`path` 用契约里的原样写法（含 `{post_id}` 这类占位符时由调用方填好）。
+ * 发一次请求。`path` 用契约里的原样写法（静态路径直接传字面量；含 `{post_id}` 这类
+ * 占位符的动态路径由 `apiPath()` 生成）。
  *
  * 204 或空响应体返回 undefined —— 删除类接口就是这样。
  */
-export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+export async function request<T>(path: ApiPath, options: RequestOptions = {}): Promise<T> {
   const { method = 'GET', query, body, headers = {}, signal, auth = false } = options
 
   const finalHeaders: Record<string, string> = { Accept: 'application/json', ...headers }
@@ -157,7 +185,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   })
 }
 
-export async function requestRaw<T>(path: string, options: RawRequestOptions = {}): Promise<T> {
+export async function requestRaw<T>(path: ApiPath, options: RawRequestOptions = {}): Promise<T> {
   const {
     method = 'GET',
     query,
@@ -251,13 +279,13 @@ export async function requestRaw<T>(path: string, options: RawRequestOptions = {
 }
 
 /** GET 便捷写法 */
-export function getJson<T>(path: string, options: Omit<RequestOptions, 'method' | 'body'> = {}) {
+export function getJson<T>(path: ApiPath, options: Omit<RequestOptions, 'method' | 'body'> = {}) {
   return request<T>(path, { ...options, method: 'GET' })
 }
 
 /** POST 便捷写法 */
 export function postJson<T>(
-  path: string,
+  path: ApiPath,
   body?: unknown,
   options: Omit<RequestOptions, 'method' | 'body'> = {},
 ) {
