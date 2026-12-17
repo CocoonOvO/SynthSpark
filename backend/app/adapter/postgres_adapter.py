@@ -3,13 +3,18 @@ PostgreSQL 业务库适配器
 用于存储业务数据：用户、文章、标签、分组等
 使用 asyncpg 实现异步操作
 """
+import asyncio
+import contextvars
 import json
 import logging
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Optional, Union, List
 import asyncpg
 from pydantic import BaseModel
 
+from ..errors import AppError, DatabaseUnavailableError
+from ..logging_config import redact_secrets
 from .base import BaseAdapter
 
 logger = logging.getLogger(__name__)
@@ -58,6 +63,10 @@ class PostgresAdapter(BaseAdapter):
         # 列名缓存：{表全名: (列名集合, 列名集合)}
         # 只用于 sort_by 白名单（标识符无法参数化，只能拼进 SQL）
         self._columns_cache: dict[str, tuple[set, set]] = {}
+        # 当前协程的事务连接（contextvar 保证并发请求互不串连接）
+        self._tx_var: contextvars.ContextVar = contextvars.ContextVar(
+            f"postgres_tx_{id(self)}", default=None
+        )
     
     @property
     def schema(self) -> str:
@@ -215,26 +224,132 @@ class PostgresAdapter(BaseAdapter):
         """获取数据库连接池"""
         return self._pool
     
+    def _wrap_db_error(self, exc: Exception) -> DatabaseUnavailableError:
+        """把底层连接/执行异常统一转为 503 语义（约束/数据格式错误原样透传）"""
+        return DatabaseUnavailableError(error=str(exc))
+
     async def _execute(self, query: str, *args) -> str:
-        """执行SQL语句（不返回结果）"""
-        if not self._pool:
-            raise RuntimeError("Database not connected")
-        async with self._pool.acquire() as conn:
-            return await conn.execute(query, *args)
-    
+        """执行SQL语句（不返回结果）；事务中复用事务连接"""
+        tx_conn = self._tx_var.get()
+        try:
+            if tx_conn is not None:
+                return await tx_conn.execute(query, *args)
+            if not self._pool:
+                raise DatabaseUnavailableError(error="数据库连接尚未建立")
+            async with self._pool.acquire() as conn:
+                return await conn.execute(query, *args)
+        except (
+            AppError,
+            asyncpg.IntegrityConstraintViolationError,
+            asyncpg.DataError,
+        ):
+            raise
+        except (
+            asyncpg.PostgresError,
+            asyncpg.InterfaceError,
+            ConnectionError,
+            TimeoutError,
+            asyncio.TimeoutError,
+            OSError,
+            RuntimeError,
+        ) as e:
+            logger.warning("[PostgreSQL] 执行失败: %s", redact_secrets(str(e)))
+            raise self._wrap_db_error(e) from e
+
     async def _fetchrow(self, query: str, *args) -> Optional[asyncpg.Record]:
-        """获取单行结果"""
-        if not self._pool:
-            raise RuntimeError("Database not connected")
-        async with self._pool.acquire() as conn:
-            return await conn.fetchrow(query, *args)
-    
+        """获取单行结果；事务中复用事务连接"""
+        tx_conn = self._tx_var.get()
+        try:
+            if tx_conn is not None:
+                return await tx_conn.fetchrow(query, *args)
+            if not self._pool:
+                raise DatabaseUnavailableError(error="数据库连接尚未建立")
+            async with self._pool.acquire() as conn:
+                return await conn.fetchrow(query, *args)
+        except (
+            AppError,
+            asyncpg.IntegrityConstraintViolationError,
+            asyncpg.DataError,
+        ):
+            raise
+        except (
+            asyncpg.PostgresError,
+            asyncpg.InterfaceError,
+            ConnectionError,
+            TimeoutError,
+            asyncio.TimeoutError,
+            OSError,
+            RuntimeError,
+        ) as e:
+            logger.warning("[PostgreSQL] 查询失败: %s", redact_secrets(str(e)))
+            raise self._wrap_db_error(e) from e
+
     async def _fetch(self, query: str, *args) -> List[asyncpg.Record]:
-        """获取多行结果"""
+        """获取多行结果；事务中复用事务连接"""
+        tx_conn = self._tx_var.get()
+        try:
+            if tx_conn is not None:
+                return await tx_conn.fetch(query, *args)
+            if not self._pool:
+                raise DatabaseUnavailableError(error="数据库连接尚未建立")
+            async with self._pool.acquire() as conn:
+                return await conn.fetch(query, *args)
+        except (
+            AppError,
+            asyncpg.IntegrityConstraintViolationError,
+            asyncpg.DataError,
+        ):
+            raise
+        except (
+            asyncpg.PostgresError,
+            asyncpg.InterfaceError,
+            ConnectionError,
+            TimeoutError,
+            asyncio.TimeoutError,
+            OSError,
+            RuntimeError,
+        ) as e:
+            logger.warning("[PostgreSQL] 查询失败: %s", redact_secrets(str(e)))
+            raise self._wrap_db_error(e) from e
+
+    @asynccontextmanager
+    async def transaction(self):
+        """
+        事务上下文（同一协程内共享同一事务连接；嵌套调用沿用外层事务）
+
+        - with 块内通过 self.insert/update/delete/find/... 执行的语句都走同一连接
+        - 块内抛出异常时整体回滚并原样向上抛出（唯一/FK 冲突仍为对应异常类型）
+        """
+        if self._tx_var.get() is not None:
+            yield self
+            return
         if not self._pool:
-            raise RuntimeError("Database not connected")
-        async with self._pool.acquire() as conn:
-            return await conn.fetch(query, *args)
+            raise DatabaseUnavailableError(error="数据库连接尚未建立")
+        try:
+            async with self._pool.acquire() as conn:
+                async with conn.transaction():
+                    token = self._tx_var.set(conn)
+                    try:
+                        yield self
+                    finally:
+                        self._tx_var.reset(token)
+        except (
+            AppError,
+            asyncpg.IntegrityConstraintViolationError,
+            asyncpg.DataError,
+        ):
+            raise
+        except (
+            asyncpg.PostgresError,
+            asyncpg.InterfaceError,
+            ConnectionError,
+            TimeoutError,
+            asyncio.TimeoutError,
+            OSError,
+            RuntimeError,
+        ) as e:
+            logger.warning("[PostgreSQL] 事务失败: %s", redact_secrets(str(e)))
+            raise self._wrap_db_error(e) from e
     
     async def _table_columns(self, full_table: str) -> tuple[set, set]:
         """
@@ -494,30 +609,35 @@ class PostgresAdapter(BaseAdapter):
         return {"success": True, "id": str(result["id"]), "data": result}
     
     async def get(self, table: str, id: Union[str, int]) -> dict[str, Any]:
-        """根据ID获取数据"""
+        """
+        根据ID获取数据
+
+        - 非法 UUID（asyncpg.DataError）→ not found（调用方返回 404）
+        - 其余数据库故障（连接失败/执行异常）→ 抛 DatabaseUnavailableError（503），
+          不再伪装成“记录不存在”
+        """
         full_table = self._get_table_name(table)
         query = f"SELECT * FROM {full_table} WHERE id = $1"
         try:
             row = await self._fetchrow(query, id)
-        except Exception:
-            # 非法 UUID 等参数错误按不存在处理（返回 not found 而非 500）
+        except asyncpg.DataError:
             return {"success": False, "error": f"Record not found in {table}: invalid id"}
-        
+
         if row is None:
             return {"success": False, "error": f"Record not found in {table}"}
-        
+
         # 转换为字典
         data = dict(row)
-        
+
         # 处理JSON字段
         if "agent_config" in data and data["agent_config"]:
             data["agent_config"] = json.loads(data["agent_config"])
-        
+
         # 将UUID转为字符串
         for key in ["id", "author_id", "group_id", "post_id", "tag_id", "parent_id"]:
             if key in data and data[key]:
                 data[key] = str(data[key])
-        
+
         return {"success": True, "data": data}
     
     async def update(self, table: str, id: Union[str, int], data: dict) -> dict[str, Any]:
@@ -1744,9 +1864,15 @@ class PostgresAdapter(BaseAdapter):
 
             return {"success": True, "allowed": True, "message": ""}
 
-        except Exception:
-            # 数据库错误时允许操作（降级处理）
-            return {"success": True, "allowed": True, "message": ""}
+        except Exception as e:
+            # 限流查询失败不再放行（fail-closed）：由调用方按数据库故障返回 503
+            logger.warning("[匿名点赞限流] 查询失败: %s", redact_secrets(str(e)))
+            return {
+                "success": False,
+                "allowed": False,
+                "message": "",
+                "error": "匿名点赞限流查询失败",
+            }
 
     async def check_ip_comment_limit(
         self,
@@ -1815,9 +1941,16 @@ class PostgresAdapter(BaseAdapter):
 
             return {"success": True, "allowed": True, "message": "", "retry_after": 0}
 
-        except Exception:
-            # 数据库错误时允许操作（降级处理）
-            return {"success": True, "allowed": True, "message": "", "retry_after": 0}
+        except Exception as e:
+            # 限流查询失败不再放行（fail-closed）：由调用方按数据库故障返回 503
+            logger.warning("[匿名评论限流] 查询失败: %s", redact_secrets(str(e)))
+            return {
+                "success": False,
+                "allowed": False,
+                "message": "",
+                "retry_after": 0,
+                "error": "匿名评论限流查询失败",
+            }
 
     async def increment_like_count(self, post_id: str) -> dict[str, Any]:
         """

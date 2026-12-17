@@ -137,17 +137,9 @@ async def update_site_config(
     except HTTPException:
         raise
     except Exception as e:
-        # debug 模式返回详细错误，生产只返回通用错误
-        if settings.DEBUG_MODE:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail={
-                    "message": "服务器内部错误",
-                    "error": str(e),
-                    "type": type(e).__name__
-                }
-            )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={"message": "服务器内部错误"}
-        )
+        # 统一集中错误映射：DEBUG 带脱敏详情，生产通用错误
+        from ..errors import http_exception_for, log_exception
+
+        exc = http_exception_for(e, settings.DEBUG_MODE)
+        log_exception(e, exc.status_code)
+        raise exc

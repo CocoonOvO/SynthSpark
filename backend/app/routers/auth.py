@@ -9,6 +9,7 @@ from datetime import timedelta
 from typing import Annotated, Optional
 from uuid import uuid4
 
+import asyncpg
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel, Field
@@ -17,6 +18,7 @@ from slowapi.util import get_remote_address
 
 from ..config import get_settings
 from ..db_manager import db_manager
+from ..errors import DatabaseUnavailableError
 from ..models.user import User, UserCreate, UserInDB, LoginResponse, TokenResponse
 from ..utils.security import (
     verify_password, hash_password, needs_password_rehash,
@@ -74,15 +76,12 @@ async def get_user_by_username(username: str) -> Optional[UserInDB]:
     """
     try:
         result = await db_manager.db.get_user_by_username(username)
-        if result.get("success") and result.get("data"):
-            return UserInDB(**result["data"])
-        return None
-    except RuntimeError:
-        # 数据库未初始化
-        return None
-    except Exception:
-        # 其他数据库错误
-        return None
+    except RuntimeError as e:
+        # 数据库未初始化/不可用 → 503，不再伪装成用户不存在（401）
+        raise DatabaseUnavailableError(error=str(e)) from e
+    if result.get("success") and result.get("data"):
+        return UserInDB(**result["data"])
+    return None
 
 
 async def authenticate_user(username: str, password: str) -> Optional[UserInDB]:
@@ -197,43 +196,43 @@ async def get_current_user_optional(
     """
     if not token:
         return None
-    
-    try:
-        # 解码Token
-        payload = decode_access_token(token)
-        if payload is None:
-            return None
-        if payload.get("type", "access") != "access":
-            return None
-        
-        # 获取用户ID
-        user_id: str = payload.get("sub")
-        if user_id is None:
-            return None
-        
-        # 从数据库获取用户
-        result = await db_manager.db.get("users", user_id)
-        if not result.get("success"):
-            return None
-        
-        user_data = result.get("data", {})
 
-        # 校验令牌版本（旧 token 无版本声明按 0 处理）
-        token_version = int(payload.get("token_version", 0) or 0)
-        current_version = int(user_data.get("token_version", 0) or 0)
-        if token_version != current_version:
-            return None
-
-        user = User(**user_data)
-        
-        # 检查用户是否激活
-        if not user.is_active:
-            return None
-        
-        return user
-    except Exception:
-        # 任何异常都返回None，不抛出错误
+    # 解码Token（非法/过期 token 一律按未登录处理）
+    payload = decode_access_token(token)
+    if payload is None:
         return None
+    if payload.get("type", "access") != "access":
+        return None
+
+    # 获取用户ID
+    user_id: str = payload.get("sub")
+    if user_id is None:
+        return None
+
+    try:
+        result = await db_manager.db.get("users", user_id)
+    except RuntimeError:
+        # 数据库未初始化：公开接口按未登录处理（保留未配置部署的只读兜底）
+        return None
+    # DatabaseUnavailableError 等数据库故障向上抛 503，不静默降级成匿名
+    if not result.get("success"):
+        return None
+
+    user_data = result.get("data", {})
+
+    # 校验令牌版本（旧 token 无版本声明按 0 处理）
+    token_version = int(payload.get("token_version", 0) or 0)
+    current_version = int(user_data.get("token_version", 0) or 0)
+    if token_version != current_version:
+        return None
+
+    user = User(**user_data)
+
+    # 检查用户是否激活
+    if not user.is_active:
+        return None
+
+    return user
 
 
 @router.post(
@@ -420,13 +419,9 @@ async def register_user(
     """
     # 检查数据库是否已初始化
     try:
-        # 尝试访问数据库，如果未初始化会抛出RuntimeError
         _ = db_manager.db
-    except RuntimeError:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="数据库服务暂不可用"
-        )
+    except RuntimeError as e:
+        raise DatabaseUnavailableError(error=str(e)) from e
 
     # 清理和验证用户名
     username = user_create.username.strip().lower()
@@ -453,24 +448,20 @@ async def register_user(
             detail="用户名已存在"
         )
 
-    # 检查邮箱是否已存在（如果提供了邮箱）
+    # 检查邮箱是否已存在（如果提供了邮箱；DB 故障向上抛 503，不再跳过校验）
     if user_create.email:
-        try:
-            result = await db_manager.db.find(
-                "users",
-                filters={"email": user_create.email.lower().strip()},
-                limit=1
+        result = await db_manager.db.find(
+            "users",
+            filters={"email": user_create.email.lower().strip()},
+            limit=1
+        )
+        if not result.get("success"):
+            raise DatabaseUnavailableError(error="检查邮箱失败")
+        if result.get("data") and len(result["data"]) > 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="邮箱已被注册"
             )
-            if result.get("data") and len(result["data"]) > 0:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="邮箱已被注册"
-                )
-        except HTTPException:
-            raise
-        except Exception:
-            # 数据库查询失败，继续注册流程
-            pass
 
     # 哈希密码（bcrypt 计算放线程池，避免阻塞事件循环）
     hashed_password = await asyncio.to_thread(hash_password, user_create.password)
@@ -523,26 +514,29 @@ async def register_user(
             "is_superuser": False
         }
 
-    # 创建用户
+    # 创建用户（并发同名/同邮箱由唯一约束兜底 → 409；不再泄露底层异常详情）
     try:
         result = await db_manager.db.insert("users", user_data)
-        if not result.get("success"):
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="创建用户失败"
-            )
-
-        # 返回用户信息（使用数据库返回的完整数据，包含created_at等字段）
-        user_response_data = result["data"]
-        user_response_data.pop("hashed_password", None)  # 移除密码字段
-        return User(**user_response_data)
-    except HTTPException:
-        raise
-    except Exception as e:
+    except asyncpg.UniqueViolationError as e:
+        text = f"{getattr(e, 'constraint_name', '') or ''} {e}".lower()
+        if "email" in text:
+            detail = "邮箱已被注册"
+        elif "username" in text:
+            detail = "用户名已存在"
+        else:
+            detail = "用户已存在"
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"创建用户失败: {str(e)}"
-        )
+            status_code=status.HTTP_409_CONFLICT,
+            detail=detail
+        ) from e
+
+    if not result.get("success"):
+        raise DatabaseUnavailableError(error="创建用户失败")
+
+    # 返回用户信息（使用数据库返回的完整数据，包含created_at等字段）
+    user_response_data = result["data"]
+    user_response_data.pop("hashed_password", None)  # 移除密码字段
+    return User(**user_response_data)
 
 
 @router.post("/logout", summary="用户登出", description="使当前访问令牌失效")
@@ -560,8 +554,8 @@ async def logout_user(
     result = await db_manager.db.increment_token_version(current_user.id)
     if not result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="登出失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="用户不存在"
         )
     return {
         "success": True,
@@ -629,8 +623,8 @@ async def reset_password(
     
     if not update_result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="修改密码失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="用户不存在"
         )
     
     return {

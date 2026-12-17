@@ -11,6 +11,7 @@ import secrets
 from app.models import LikeStatus, PostWithLikeStatus
 from app.routers.auth import get_current_user, get_current_user_optional
 from app.db_manager import db_manager
+from app.errors import DatabaseUnavailableError
 from app.utils.ip import get_client_ip
 
 router = APIRouter(tags=["点赞"])
@@ -31,13 +32,18 @@ async def check_anonymous_rate_limit(ip_address: str) -> tuple[bool, str]:
     Returns:
         (是否允许, 错误信息)
     """
-    result = await db_manager.db.check_ip_like_limit(ip_address, IP_DAILY_LIMIT)
-    
+    try:
+        result = await db_manager.db.check_ip_like_limit(ip_address, IP_DAILY_LIMIT)
+    except DatabaseUnavailableError:
+        raise
+    except Exception as e:
+        # 限流查询失败不再放行（fail-closed）：按数据库故障返回 503
+        raise DatabaseUnavailableError(error=str(e)) from e
+
     if not result.get("success"):
-        # 数据库错误时允许操作（降级处理）
-        return True, ""
-    
-    return result.get("allowed", True), result.get("message", "")
+        raise DatabaseUnavailableError(error=result.get("error") or "匿名点赞限流查询失败")
+
+    return bool(result.get("allowed", False)), result.get("message", "")
 
 
 async def increment_post_like_count(post_id: str) -> bool:
@@ -117,10 +123,7 @@ async def like_post(
         result = await db_manager.db.insert("likes", like_data)
         
         if not result.get("success"):
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="点赞失败"
-            )
+            raise DatabaseUnavailableError(error="点赞失败")
         
         # 原子增加点赞数
         await increment_post_like_count(post_id)
@@ -179,10 +182,7 @@ async def like_post(
         result = await db_manager.db.insert("likes", like_data)
         
         if not result.get("success"):
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="点赞失败"
-            )
+            raise DatabaseUnavailableError(error="点赞失败")
         
         # 原子增加点赞数
         await increment_post_like_count(post_id)
@@ -280,29 +280,27 @@ async def get_like_status(
     is_liked = False
     
     if current_user:
-        # 登录用户检查
+        # 登录用户检查（DB 故障向上抛 503，不静默伪装成未点赞）
         user_id = str(current_user.id)
-        try:
-            existing_like = await db_manager.db.find(
-                "likes",
-                filters={"post_id": post_id, "user_id": user_id},
-                limit=1
-            )
-            is_liked = existing_like.get("success") and len(existing_like.get("data", [])) > 0
-        except Exception:
-            is_liked = False
-    
+        existing_like = await db_manager.db.find(
+            "likes",
+            filters={"post_id": post_id, "user_id": user_id},
+            limit=1
+        )
+        if not existing_like.get("success"):
+            raise DatabaseUnavailableError(error="查询点赞状态失败")
+        is_liked = len(existing_like.get("data", [])) > 0
+
     elif x_anonymous_token:
         # 匿名用户检查
-        try:
-            existing_like = await db_manager.db.find(
-                "likes",
-                filters={"post_id": post_id, "anonymous_token": x_anonymous_token},
-                limit=1
-            )
-            is_liked = existing_like.get("success") and len(existing_like.get("data", [])) > 0
-        except Exception:
-            is_liked = False
+        existing_like = await db_manager.db.find(
+            "likes",
+            filters={"post_id": post_id, "anonymous_token": x_anonymous_token},
+            limit=1
+        )
+        if not existing_like.get("success"):
+            raise DatabaseUnavailableError(error="查询点赞状态失败")
+        is_liked = len(existing_like.get("data", [])) > 0
     
     return LikeStatus(
         post_id=post_id,
@@ -336,18 +334,15 @@ async def get_my_liked_posts(
     )
     
     if not result.get("success"):
-        return []
-    
+        raise DatabaseUnavailableError(error="获取点赞列表失败")
+
     likes_data = result.get("data", [])
     post_ids = list(dict.fromkeys(str(like_data["post_id"]) for like_data in likes_data if like_data.get("post_id")))
     posts_map = {}
     if post_ids:
-        try:
-            posts_map = await db_manager.db.get_many_by_ids(
-                "posts", post_ids, columns=["id", "like_count"]
-            )
-        except Exception:
-            posts_map = {}
+        posts_map = await db_manager.db.get_many_by_ids(
+            "posts", post_ids, columns=["id", "like_count"]
+        )
     
     # 构建响应列表（批量取文章缓存点赞数，避免逐条查询）
     liked_posts = []
@@ -377,20 +372,14 @@ async def get_post_likers(
     - 无需登录
     - 只返回登录用户的基本信息（匿名用户不显示）
     """
-    # 检查文章是否存在
-    try:
-        post_result = await db_manager.db.get("posts", post_id)
-        if not post_result.get("success") or not post_result.get("data"):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="文章不存在"
-            )
-    except Exception:
+    # 检查文章是否存在（DB 故障向上抛 503，不伪装成文章不存在）
+    post_result = await db_manager.db.get("posts", post_id)
+    if not post_result.get("success") or not post_result.get("data"):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="文章不存在"
         )
-    
+
     # 获取点赞记录（只取登录用户）
     result = await db_manager.db.find(
         "likes",
@@ -402,20 +391,17 @@ async def get_post_likers(
     )
     
     if not result.get("success"):
-        return []
-    
+        raise DatabaseUnavailableError(error="获取点赞记录失败")
+
     likes_data = result.get("data", [])
-    
+
     # 批量获取用户信息（避免逐条查询 users）
     user_ids = list(dict.fromkeys(str(like_data["user_id"]) for like_data in likes_data if like_data.get("user_id")))
     users_map = {}
     if user_ids:
-        try:
-            users_map = await db_manager.db.get_many_by_ids(
-                "users", user_ids, columns=["id", "username", "display_name", "avatar_url"]
-            )
-        except Exception:
-            users_map = {}
+        users_map = await db_manager.db.get_many_by_ids(
+            "users", user_ids, columns=["id", "username", "display_name", "avatar_url"]
+        )
 
     likers = []
     for like_data in likes_data:

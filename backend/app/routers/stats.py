@@ -5,6 +5,7 @@
 from fastapi import APIRouter, HTTPException, status
 
 from ..db_manager import db_manager
+from ..errors import DatabaseUnavailableError
 from ..models.stats import StatsSummaryResponse
 
 router = APIRouter(prefix="/stats", tags=["统计"])
@@ -24,9 +25,6 @@ async def get_stats_summary() -> StatsSummaryResponse:
     result = await db_manager.get_stats_summary()
 
     if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=result.get("error", "获取统计数据失败")
-        )
+        raise DatabaseUnavailableError(error=result.get("error") or "获取统计数据失败")
 
     return StatsSummaryResponse(**result["data"])

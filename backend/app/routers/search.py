@@ -7,6 +7,7 @@ from typing import List
 from fastapi import APIRouter, HTTPException, Query, status
 
 from ..db_manager import db_manager
+from ..errors import DatabaseUnavailableError
 from ..models.search import SearchResult
 from .posts import fetch_posts_relations
 
@@ -107,10 +108,7 @@ async def search(
     )
     
     if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=result.get("error", "搜索失败")
-        )
+        raise DatabaseUnavailableError(error=result.get("error") or "搜索失败")
     
     data = result.get("data", {})
     
@@ -137,6 +135,6 @@ async def search_suggest(
     result = await db_manager.db.search_suggest(q, limit)
 
     if not result.get("success"):
-        return {"suggestions": [], "error": result.get("error", "获取建议失败")}
+        raise DatabaseUnavailableError(error=result.get("error") or "获取搜索建议失败")
 
     return {"suggestions": result.get("data", {}).get("suggestions", [])}

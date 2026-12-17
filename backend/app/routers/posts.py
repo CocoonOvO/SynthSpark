@@ -11,6 +11,7 @@ import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..db_manager import db_manager
+from ..errors import DatabaseUnavailableError
 from ..models.post import Post, PostCreate, PostUpdate, PostListItem, PostListResponse
 from ..models.user import User
 from .auth import get_current_active_user, get_current_user_optional
@@ -53,10 +54,7 @@ async def _slug_exists(slug: str, exclude_id: Optional[str] = None) -> bool:
         columns=["id"],
     )
     if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="检查文章slug失败",
-        )
+        raise DatabaseUnavailableError(error="检查文章slug失败")
     data = result.get("data", [])
     if not data:
         return False
@@ -100,66 +98,60 @@ async def fetch_posts_relations(posts: List[dict]) -> dict:
     )
     groups = await db_manager.db.get_many_by_ids("groups", group_ids, columns=["id", "name"])
     tags = await db_manager.db.get_post_tags_map(post_ids)
-    try:
-        like_counts = await db_manager.db.count_likes_by_post_ids(post_ids)
-    except Exception:
-        like_counts = {}
+    # 点赞数一律以 likes 表真实聚合为准；DB 故障向上抛出（503），不再静默变成 0
+    like_counts = await db_manager.db.count_likes_by_post_ids(post_ids)
     return {"users": users, "groups": groups, "tags": tags, "like_counts": like_counts}
 
 
 async def _build_post_list_items(posts_data: List[dict]) -> List[PostListItem]:
-    """把文章行批量转换为列表项（响应字段/默认值与逐篇补全保持一致）"""
+    """把文章行批量转换为列表项（响应字段/默认值与逐篇补全保持一致；不再静默丢条目）"""
     if not posts_data:
         return []
     relations = await fetch_posts_relations(posts_data)
     items: List[PostListItem] = []
     for post_data in posts_data:
-        try:
-            post_id = str(post_data["id"])
-            author = relations["users"].get(str(post_data.get("author_id")))
-            if author:
-                author_name = author.get("display_name") or author.get("username")
-                author_username = author.get("username")
-                author_type = author.get("user_type", "user")
-                author_avatar = author.get("avatar_url")
-            else:
-                author_name = "未知用户"
-                author_username = "unknown"
-                author_type = "user"
-                author_avatar = None
+        post_id = str(post_data["id"])
+        author = relations["users"].get(str(post_data.get("author_id")))
+        if author:
+            author_name = author.get("display_name") or author.get("username")
+            author_username = author.get("username")
+            author_type = author.get("user_type", "user")
+            author_avatar = author.get("avatar_url")
+        else:
+            author_name = "未知用户"
+            author_username = "unknown"
+            author_type = "user"
+            author_avatar = None
 
-            tags = [
-                tag["name"]
-                for tag in relations["tags"].get(post_id, [])
-            ]
+        tags = [
+            tag["name"]
+            for tag in relations["tags"].get(post_id, [])
+        ]
 
-            group_id = post_data.get("group_id")
-            if group_id:
-                group = relations["groups"].get(str(group_id))
-                group_name = group.get("name") if group else None
-            else:
-                group_name = None
+        group_id = post_data.get("group_id")
+        if group_id:
+            group = relations["groups"].get(str(group_id))
+            group_name = group.get("name") if group else None
+        else:
+            group_name = None
 
-            items.append(PostListItem(
-                id=post_id,
-                title=post_data["title"],
-                slug=post_data.get("slug"),
-                introduction=post_data.get("introduction"),
-                cover_image=post_data.get("cover_image"),
-                author_name=author_name,
-                author_username=author_username,
-                author_avatar=author_avatar,
-                author_type=author_type,
-                tags=tags,
-                group_name=group_name,
-                view_count=post_data.get("view_count", 0),
-                like_count=relations["like_counts"].get(post_id, 0),
-                created_at=post_data["created_at"],
-                status=post_data["status"],
-            ))
-        except Exception:
-            # 保持既有行为：跳过无法解析的文章行
-            continue
+        items.append(PostListItem(
+            id=post_id,
+            title=post_data["title"],
+            slug=post_data.get("slug"),
+            introduction=post_data.get("introduction"),
+            cover_image=post_data.get("cover_image"),
+            author_name=author_name,
+            author_username=author_username,
+            author_avatar=author_avatar,
+            author_type=author_type,
+            tags=tags,
+            group_name=group_name,
+            view_count=post_data.get("view_count", 0),
+            like_count=relations["like_counts"].get(post_id, 0),
+            created_at=post_data["created_at"],
+            status=post_data["status"],
+        ))
     return items
 
 
@@ -193,13 +185,12 @@ async def get_post_with_details(post_id: str) -> Optional[Post]:
         post_data["author_type"] = "user"
         post_data["author_avatar"] = None
 
-    # 获取标签
+    # 获取标签（DB 故障向上抛出，不再静默吞成空标签）
     tags_result = await db_manager.db.get_post_tags(post_id)
-    if tags_result.get("success"):
-        post_data["tags"] = [tag["name"] for tag in tags_result["data"]]
-    else:
-        post_data["tags"] = []
-    
+    if not tags_result.get("success"):
+        raise DatabaseUnavailableError(error="获取文章标签失败")
+    post_data["tags"] = [tag["name"] for tag in tags_result["data"]]
+
     # 获取分组信息
     if post_data.get("group_id"):
         group_result = await db_manager.db.get("groups", post_data["group_id"])
@@ -209,7 +200,13 @@ async def get_post_with_details(post_id: str) -> Optional[Post]:
             post_data["group_name"] = None
     else:
         post_data["group_name"] = None
-    
+
+    # 点赞数统一以 likes 表真实聚合为准（与列表/搜索/点赞状态同口径）
+    like_result = await db_manager.db.count("likes", filters={"post_id": post_id})
+    if not like_result.get("success"):
+        raise DatabaseUnavailableError(error="获取文章点赞数失败")
+    post_data["like_count"] = int(like_result.get("count", 0) or 0)
+
     return Post(**post_data)
 
 
@@ -262,7 +259,9 @@ async def list_posts(
     if tag:
         # 标签筛选下推到 SQL（EXISTS），total 与分页口径和列表一致
         count_result = await db_manager.db.count_posts_with_tag(tag, filters=filter_arg)
-        total = count_result.get("count", 0) if count_result.get("success") else 0
+        if not count_result.get("success"):
+            raise DatabaseUnavailableError(error="统计文章数量失败")
+        total = count_result.get("count", 0)
         result = await db_manager.db.find_posts_with_tag(
             tag,
             filters=filter_arg,
@@ -274,7 +273,9 @@ async def list_posts(
         )
     else:
         count_result = await db_manager.db.count("posts", filters=filter_arg)
-        total = count_result.get("count", 0) if count_result.get("success") else 0
+        if not count_result.get("success"):
+            raise DatabaseUnavailableError(error="统计文章数量失败")
+        total = count_result.get("count", 0)
         result = await db_manager.db.find(
             "posts",
             filters=filter_arg,
@@ -286,10 +287,7 @@ async def list_posts(
         )
 
     if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="获取文章列表失败"
-        )
+        raise DatabaseUnavailableError(error="获取文章列表失败")
 
     posts_data = result.get("data", [])
     posts = await _build_post_list_items(posts_data)
@@ -327,10 +325,7 @@ async def count_posts(
         result = await db_manager.db.count("posts", filters=filter_arg)
 
     if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="统计文章数量失败"
-        )
+        raise DatabaseUnavailableError(error="统计文章数量失败")
     return {"count": result.get("count", 0)}
 
 
@@ -356,7 +351,9 @@ async def get_my_posts(
         filters["status"] = status
 
     count_result = await db_manager.db.count("posts", filters=filters)
-    total = count_result.get("count", 0) if count_result.get("success") else 0
+    if not count_result.get("success"):
+        raise DatabaseUnavailableError(error="统计文章数量失败")
+    total = count_result.get("count", 0)
 
     result = await db_manager.db.find(
         "posts",
@@ -369,10 +366,7 @@ async def get_my_posts(
     )
 
     if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="获取文章列表失败"
-        )
+        raise DatabaseUnavailableError(error="获取文章列表失败")
 
     posts_data = result.get("data", [])
     posts = await _build_post_list_items(posts_data)
@@ -422,14 +416,17 @@ async def get_post_by_slug(
     - 返回完整文章内容
     - 增加浏览计数
     """
-    # 查询文章 - 使用find方法避免SQL拼接
+    # 查询文章 - 使用find方法避免SQL拼接（DB 故障向上抛 503，不伪装成 404）
     result = await db_manager.db.find(
         "posts",
         filters={"slug": slug},
         limit=1
     )
 
-    if not result.get("success") or not result.get("data") or len(result["data"]) == 0:
+    if not result.get("success"):
+        raise DatabaseUnavailableError(error="查询文章失败")
+
+    if not result.get("data"):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="文章不存在"

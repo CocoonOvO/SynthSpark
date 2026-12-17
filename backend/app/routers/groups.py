@@ -10,6 +10,8 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..db_manager import db_manager
+from ..errors import DatabaseUnavailableError, is_database_error
+from ..logging_config import redact_secrets
 from ..models.group import Group, GroupCreate
 from ..models.user import User
 from .auth import get_current_active_user, get_current_active_superuser
@@ -32,7 +34,9 @@ async def _published_group_counts() -> Optional[dict[str, int]]:
         if result.get("success"):
             return {str(k): int(v) for k, v in (result.get("counts") or {}).items()}
     except Exception as e:
-        logger.warning(f"[分组计数] 实时统计失败，回退缓存列: {e}")
+        if is_database_error(e):
+            raise
+        logger.warning("[分组计数] 实时统计失败，回退缓存列: %s", redact_secrets(str(e)))
     return None
 
 
@@ -53,33 +57,26 @@ async def list_groups(
         # 数据库未初始化，返回空列表
         return []
     
-    try:
-        result = await db_manager.db.find(
-            "groups",
-            limit=limit,
-            offset=skip,
-            sort_by="sort_order",
-            sort_desc=False
-        )
-        
-        if not result.get("success"):
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="获取分组列表失败"
-            )
-        
-        groups_data = result.get("data", [])
+    result = await db_manager.db.find(
+        "groups",
+        limit=limit,
+        offset=skip,
+        sort_by="sort_order",
+        sort_desc=False
+    )
 
-        # 篇数以 posts 实时统计为准（缓存列只在统计失败时兜底）
-        counts = await _published_group_counts()
-        if counts is not None:
-            for group_data in groups_data:
-                group_data["post_count"] = counts.get(str(group_data["id"]), 0)
+    if not result.get("success"):
+        raise DatabaseUnavailableError(error="获取分组列表失败")
 
-        return [Group(**group_data) for group_data in groups_data]
-    except Exception:
-        # 数据库操作异常，返回空列表
-        return []
+    groups_data = result.get("data", [])
+
+    # 篇数以 posts 实时统计为准（缓存列只在统计失败时兜底）
+    counts = await _published_group_counts()
+    if counts is not None:
+        for group_data in groups_data:
+            group_data["post_count"] = counts.get(str(group_data["id"]), 0)
+
+    return [Group(**group_data) for group_data in groups_data]
 
 
 @router.post("/", response_model=Group, summary="创建分组", status_code=status.HTTP_201_CREATED)
@@ -100,6 +97,8 @@ async def create_group(
         limit=1
     )
     
+    if not existing_result.get("success"):
+        raise DatabaseUnavailableError(error="检查分组名失败")
     if existing_result.get("data") and len(existing_result["data"]) > 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -115,12 +114,9 @@ async def create_group(
     
     # 创建分组
     result = await db_manager.db.insert("groups", group_data)
-    
+
     if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="创建分组失败"
-        )
+        raise DatabaseUnavailableError(error="创建分组失败")
     
     return Group(**group_data)
 
@@ -174,6 +170,8 @@ async def update_group(
             filters={"name": group_update.name},
             limit=1
         )
+        if not name_check.get("success"):
+            raise DatabaseUnavailableError(error="检查分组名失败")
         if name_check.get("data") and len(name_check["data"]) > 0:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -186,15 +184,20 @@ async def update_group(
     
     # 更新分组
     result = await db_manager.db.update("groups", group_id, update_data)
-    
+
     if not result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="更新分组失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="分组不存在"
         )
-    
+
     # 获取更新后的分组
     updated_result = await db_manager.db.get("groups", group_id)
+    if not updated_result.get("success"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="分组不存在"
+        )
     return Group(**updated_result["data"])
 
 
@@ -222,7 +225,9 @@ async def delete_group(
     # 检查分组是否被使用
     # 以 posts 的真实行数为准：groups.post_count 是缓存列，脏了会误拦 / 误删
     usage = await db_manager.db.count("posts", filters={"group_id": group_id})
-    used = usage.get("count", 0) if usage.get("success") else existing_group.get("post_count", 0)
+    if not usage.get("success"):
+        raise DatabaseUnavailableError(error="检查分组引用失败")
+    used = usage.get("count", 0)
     if used > 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -234,8 +239,8 @@ async def delete_group(
 
     if not result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="删除分组失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="分组不存在"
         )
 
     return {"success": True, "message": "分组已删除"}
@@ -258,19 +263,17 @@ async def reorder_groups(
             detail="无效的排序数据"
         )
     
-    # 更新每个分组的排序
+    # 更新每个分组的排序（不存在则跳过；数据库故障向上抛 503）
     for group_id, sort_order in group_orders.items():
-        try:
-            await db_manager.db.update(
-                "groups",
-                group_id,
-                {
-                    "sort_order": sort_order,
-                    "updated_at": datetime.now(timezone.utc)
-                }
-            )
-        except Exception:
-            # 忽略不存在的分组
+        update_result = await db_manager.db.update(
+            "groups",
+            group_id,
+            {
+                "sort_order": sort_order,
+                "updated_at": datetime.now(timezone.utc)
+            }
+        )
+        if not update_result.get("success"):
             continue
     
     # 返回更新后的分组列表
@@ -281,10 +284,7 @@ async def reorder_groups(
     )
     
     if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="获取更新后的分组列表失败"
-        )
+        raise DatabaseUnavailableError(error="获取更新后的分组列表失败")
     
     groups_data = result.get("data", [])
     return [Group(**group_data) for group_data in groups_data]

@@ -9,10 +9,14 @@ SQLite 业务库适配器
 - 唯一约束冲突与 PostgreSQL 一样抛出 asyncpg.UniqueViolationError，供上层统一捕获
 - 已知差异见交付说明（如无 schema/INET 类型、时间精度为微秒文本、SQLite 不支持并发写等）
 """
+import asyncio
+import contextvars
 import json
+import logging
 import re
 import sqlite3
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, List, Optional, Union
 
@@ -20,7 +24,11 @@ import aiosqlite
 import asyncpg
 from pydantic import BaseModel
 
+from ..errors import AppError, DatabaseUnavailableError
+from ..logging_config import redact_secrets
 from .base import BaseAdapter
+
+logger = logging.getLogger(__name__)
 
 _DT_FIELDS = ("created_at", "updated_at", "published_at")
 _UUID_FIELDS = ("id", "author_id", "group_id", "post_id", "tag_id", "parent_id", "created_by")
@@ -62,6 +70,13 @@ class SQLiteBizAdapter(BaseAdapter):
         self.dsn = dsn or "sqlite+aiosqlite:///:memory:"
         self._conn: Optional[aiosqlite.Connection] = None
         self._columns_cache: dict[str, tuple[set, set]] = {}
+        # 单连接串行化：写事务用可重入锁按协程串行，避免并发事务互相串改
+        self._op_lock = asyncio.Lock()
+        self._lock_owner = None
+        self._lock_depth = 0
+        self._tx_var: contextvars.ContextVar = contextvars.ContextVar(
+            f"sqlite_tx_{id(self)}", default=None
+        )
 
         if ":memory:" in self.dsn:
             self.db_path = ":memory:"
@@ -93,29 +108,100 @@ class SQLiteBizAdapter(BaseAdapter):
 
     def _require_conn(self) -> aiosqlite.Connection:
         if not self._conn:
-            raise RuntimeError("Database not connected")
+            raise DatabaseUnavailableError(error="数据库连接尚未建立")
         return self._conn
 
+    @asynccontextmanager
+    async def _locked(self):
+        """可重入协程锁：同一协程事务内嵌套调用可重入，其他协程等待其提交/回滚"""
+        task = asyncio.current_task()
+        if self._lock_owner is task and self._lock_depth > 0:
+            self._lock_depth += 1
+            try:
+                yield
+            finally:
+                self._lock_depth -= 1
+            return
+        await self._op_lock.acquire()
+        self._lock_owner = task
+        self._lock_depth = 1
+        try:
+            yield
+        finally:
+            self._lock_depth -= 1
+            if self._lock_depth == 0:
+                self._lock_owner = None
+                self._op_lock.release()
+
     async def _execute(self, query: str, *args) -> int:
-        """执行 SQL 并返回受影响行数（autocommit 模式下语句立即生效）"""
-        conn = self._require_conn()
-        cursor = await conn.execute(query, args)
-        await conn.commit()
-        return cursor.rowcount
+        """执行 SQL 并返回受影响行数；事务中不自动提交（由事务上下文统一提交/回滚）"""
+        async with self._locked():
+            conn = self._require_conn()
+            try:
+                cursor = await conn.execute(query, args)
+                if self._tx_var.get() is None:
+                    await conn.commit()
+                return cursor.rowcount
+            except sqlite3.IntegrityError:
+                raise
+            except sqlite3.Error as e:
+                logger.warning("[SQLite] 执行失败: %s", redact_secrets(str(e)))
+                raise DatabaseUnavailableError(error=str(e)) from e
 
     async def _fetchrow(self, query: str, *args) -> Optional[dict]:
         """获取单行结果"""
-        conn = self._require_conn()
-        async with conn.execute(query, args) as cursor:
-            row = await cursor.fetchone()
-            return dict(row) if row else None
+        async with self._locked():
+            conn = self._require_conn()
+            try:
+                async with conn.execute(query, args) as cursor:
+                    row = await cursor.fetchone()
+                    return dict(row) if row else None
+            except sqlite3.Error as e:
+                logger.warning("[SQLite] 查询失败: %s", redact_secrets(str(e)))
+                raise DatabaseUnavailableError(error=str(e)) from e
 
     async def _fetch(self, query: str, *args) -> List[dict]:
         """获取多行结果"""
-        conn = self._require_conn()
-        async with conn.execute(query, args) as cursor:
-            rows = await cursor.fetchall()
-            return [dict(row) for row in rows]
+        async with self._locked():
+            conn = self._require_conn()
+            try:
+                async with conn.execute(query, args) as cursor:
+                    rows = await cursor.fetchall()
+                    return [dict(row) for row in rows]
+            except sqlite3.Error as e:
+                logger.warning("[SQLite] 查询失败: %s", redact_secrets(str(e)))
+                raise DatabaseUnavailableError(error=str(e)) from e
+
+    @asynccontextmanager
+    async def transaction(self):
+        """
+        事务上下文（BEGIN IMMEDIATE + 可重入协程锁）
+
+        - 同一协程内嵌套调用沿用外层事务；其他协程在锁上等待，避免共享连接串事务
+        - 块内异常整体回滚并原样向上抛出；提交/回滚失败转 DatabaseUnavailableError
+        """
+        async with self._locked():
+            if self._tx_var.get() is not None:
+                yield self
+                return
+            conn = self._require_conn()
+            try:
+                await conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as e:
+                logger.warning("[SQLite] 开启事务失败: %s", redact_secrets(str(e)))
+                raise DatabaseUnavailableError(error=str(e)) from e
+            token = self._tx_var.set(True)
+            try:
+                yield self
+                await conn.execute("COMMIT")
+            except BaseException:
+                try:
+                    await conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+            finally:
+                self._tx_var.reset(token)
 
     # ========== 值转换与校验 ==========
 
@@ -472,12 +558,9 @@ class SQLiteBizAdapter(BaseAdapter):
         return {"success": True, "id": str(result["id"]), "data": result}
 
     async def get(self, table: str, id: Union[str, int]) -> dict[str, Any]:
-        """根据 ID 获取数据（与 PG 同形状）"""
+        """根据 ID 获取数据（数据库故障抛 DatabaseUnavailableError，不再伪装成 not found）"""
         self._validate_table(table)
-        try:
-            row = await self._fetchrow(f"SELECT * FROM {table} WHERE id = ?", id)
-        except Exception:
-            return {"success": False, "error": f"Record not found in {table}: invalid id"}
+        row = await self._fetchrow(f"SELECT * FROM {table} WHERE id = ?", id)
         if row is None:
             return {"success": False, "error": f"Record not found in {table}"}
         return {"success": True, "data": self._normalize_row(row)}
@@ -973,43 +1056,31 @@ class SQLiteBizAdapter(BaseAdapter):
         return {"success": True, "data": [self._normalize_row(row) for row in rows]}
 
     async def add_post_tag(self, post_id: str, tag_id: str) -> dict[str, Any]:
-        """为文章添加标签（单事务：插入关联 + tags.post_count +1）"""
-        conn = self._require_conn()
+        """为文章添加标签（单事务：插入关联 + tags.post_count +1；嵌套时沿用外层事务）"""
         try:
-            await conn.execute("BEGIN")
-            await conn.execute(
-                "INSERT INTO post_tags (post_id, tag_id) VALUES (?, ?)", (post_id, tag_id)
-            )
-            await conn.execute(
-                "UPDATE tags SET post_count = post_count + 1 WHERE id = ?", (tag_id,)
-            )
-            await conn.execute("COMMIT")
+            async with self.transaction():
+                await self._execute(
+                    "INSERT INTO post_tags (post_id, tag_id) VALUES (?, ?)", post_id, tag_id
+                )
+                await self._execute(
+                    "UPDATE tags SET post_count = post_count + 1 WHERE id = ?", tag_id
+                )
             return {"success": True}
         except sqlite3.IntegrityError as e:
-            await conn.execute("ROLLBACK")
             if "UNIQUE constraint failed" in str(e):
                 return {"success": False, "error": "Tag already added to post"}
-            raise
-        except Exception:
-            await conn.execute("ROLLBACK")
             raise
 
     async def remove_post_tag(self, post_id: str, tag_id: str) -> dict[str, Any]:
         """移除文章的标签（单事务：删除关联 + tags.post_count 递减且下限 0）"""
-        conn = self._require_conn()
-        try:
-            await conn.execute("BEGIN")
-            await conn.execute(
-                "DELETE FROM post_tags WHERE post_id = ? AND tag_id = ?", (post_id, tag_id)
+        async with self.transaction():
+            await self._execute(
+                "DELETE FROM post_tags WHERE post_id = ? AND tag_id = ?", post_id, tag_id
             )
-            await conn.execute(
-                "UPDATE tags SET post_count = MAX(post_count - 1, 0) WHERE id = ?", (tag_id,)
+            await self._execute(
+                "UPDATE tags SET post_count = MAX(post_count - 1, 0) WHERE id = ?", tag_id
             )
-            await conn.execute("COMMIT")
-            return {"success": True}
-        except Exception:
-            await conn.execute("ROLLBACK")
-            raise
+        return {"success": True}
 
     async def increment_view_count(self, post_id: str) -> dict[str, Any]:
         """增加文章浏览计数"""
@@ -1356,9 +1427,15 @@ class SQLiteBizAdapter(BaseAdapter):
                     "message": f"该IP今日点赞次数已达上限 ({daily_limit}次)",
                 }
             return {"success": True, "allowed": True, "message": ""}
-        except Exception:
-            # 数据库错误时允许操作（降级处理，与 PG 一致）
-            return {"success": True, "allowed": True, "message": ""}
+        except Exception as e:
+            # 限流查询失败不再放行（fail-closed）：由调用方按数据库故障返回 503
+            logger.warning("[SQLite][匿名点赞限流] 查询失败: %s", redact_secrets(str(e)))
+            return {
+                "success": False,
+                "allowed": False,
+                "message": "",
+                "error": "匿名点赞限流查询失败",
+            }
 
     async def check_ip_comment_limit(
         self, ip_address: str, daily_limit: int, min_interval: int = 0
@@ -1402,8 +1479,16 @@ class SQLiteBizAdapter(BaseAdapter):
                         "retry_after": min_interval,
                     }
             return {"success": True, "allowed": True, "message": "", "retry_after": 0}
-        except Exception:
-            return {"success": True, "allowed": True, "message": "", "retry_after": 0}
+        except Exception as e:
+            # 限流查询失败不再放行（fail-closed）：由调用方按数据库故障返回 503
+            logger.warning("[SQLite][匿名评论限流] 查询失败: %s", redact_secrets(str(e)))
+            return {
+                "success": False,
+                "allowed": False,
+                "message": "",
+                "retry_after": 0,
+                "error": "匿名评论限流查询失败",
+            }
 
     # ========== 辅助查询（SQLite 兼容保留） ==========
 

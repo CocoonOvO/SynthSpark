@@ -49,31 +49,19 @@ def format_datetime(dt: Optional[datetime]) -> Optional[str]:
 
 def handle_exception(e: Exception, debug_mode: bool) -> HTTPException:
     """
-    统一处理异常
-    
-    根据debug模式决定是否返回详细错误信息
-    
-    Args:
-        e: 异常对象
-        debug_mode: 是否处于debug模式
-        
-    Returns:
-        HTTPException对象
+    统一处理异常（委托集中错误映射）
+
+    - HTTPException 原样抛出
+    - 数据库不可用 → 503、唯一/FK 冲突 → 409、数据格式 → 400
+    - 其余 → 500（DEBUG 带脱敏详情，生产通用错误）
     """
-    if debug_mode:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={
-                "message": "服务器内部错误",
-                "error": str(e),
-                "type": type(e).__name__
-            }
-        )
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail={"message": "服务器内部错误"}
-        )
+    from ..errors import http_exception_for, log_exception
+
+    if isinstance(e, HTTPException):
+        raise e
+    exc = http_exception_for(e, debug_mode)
+    log_exception(e, exc.status_code)
+    raise exc
 
 
 # ========== 请求/响应模型 ==========
