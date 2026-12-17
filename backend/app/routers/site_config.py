@@ -10,6 +10,7 @@
 鉴权说明：写接口复用业务库超管（get_current_active_superuser），
 与 links.py 一致（前端管理入口是业务库登录态），而非配置库超管。
 """
+import asyncio
 import json
 from typing import Annotated, Any, Dict
 
@@ -43,6 +44,13 @@ def _load_site_config() -> Dict[str, Any]:
     return config
 
 
+def _load_site_config_audit_page(limit: int, offset: int) -> Dict[str, Any]:
+    """读取站点配置审计日志页（同步实现，放线程池执行，避免阻塞事件循环）"""
+    logs = config_db_manager.get_site_config_audit_logs(limit=limit, offset=offset)
+    total = config_db_manager.count_site_config_audit_logs()
+    return {"logs": logs, "total": total}
+
+
 @router.get("/site-config", summary="获取站点配置（公开）")
 async def get_site_config_public() -> Dict[str, Any]:
     """
@@ -51,7 +59,7 @@ async def get_site_config_public() -> Dict[str, Any]:
     返回 config.db 中保存的配置 dict；未保存或异常时返回 {}。
     前端启动依赖此接口，必须保证不 500。
     """
-    return _load_site_config()
+    return await asyncio.to_thread(_load_site_config)
 
 
 @router.get("/admin/site-config", summary="获取站点配置（超管）")
@@ -63,7 +71,7 @@ async def get_site_config_admin(
 
     与公开 GET 同逻辑，供管理页编辑时加载当前值。
     """
-    return _load_site_config()
+    return await asyncio.to_thread(_load_site_config)
 
 
 @router.get("/admin/site-config/audit-logs", summary="查询站点配置审计日志（超管）")
@@ -80,9 +88,7 @@ async def get_site_config_audit_logs(
     `total` 是**符合条件的总条数**（另走一次 COUNT），不是本页条数 —— 前端按它算
     「共 N 条」「第 X / Y 页」，写成 `len(logs)` 会让这两处读数都偏小。
     """
-    logs = config_db_manager.get_site_config_audit_logs(limit=limit, offset=offset)
-    total = config_db_manager.count_site_config_audit_logs()
-    return {"logs": logs, "total": total}
+    return await asyncio.to_thread(_load_site_config_audit_page, limit, offset)
 
 
 @router.put("/admin/site-config", summary="保存站点配置（超管）")
@@ -116,22 +122,25 @@ async def update_site_config(
                 detail="站点配置过大（超过 100KB）"
             )
 
-        # 保存前读取旧值，用于审计
-        old_value = _load_site_config() or None
+        # 保存前读取旧值，用于审计（放线程池，不阻塞事件循环）
+        old_value = (await asyncio.to_thread(_load_site_config)) or None
+        audit_ip = get_client_ip(request)
+        audit_user_agent = request.headers.get("User-Agent")
 
-        # 保存整份配置（key=site_config, value_type=json）
-        config_db_manager.set_site_config(payload)
+        def _persist_site_config_and_audit() -> None:
+            # 保存整份配置 + 写入站点配置审计日志：同一连接/事务内原子完成，任一步失败整体回滚
+            config_db_manager.set_site_config_with_audit(
+                payload,
+                admin_id=str(current_user.id),
+                admin_username=current_user.username,
+                action="update",
+                old_value=old_value,
+                new_value=payload,
+                ip_address=audit_ip,
+                user_agent=audit_user_agent,
+            )
 
-        # 记录审计日志（站点配置独立审计表，业务库用户 id 不受配置库外键约束）
-        config_db_manager.add_site_config_audit_log(
-            admin_id=str(current_user.id),
-            admin_username=current_user.username,
-            action="update",
-            old_value=old_value,
-            new_value=payload,
-            ip_address=get_client_ip(request),
-            user_agent=request.headers.get("User-Agent")
-        )
+        await asyncio.to_thread(_persist_site_config_and_audit)
 
         return {"success": True, "message": "站点配置已保存"}
     except HTTPException:

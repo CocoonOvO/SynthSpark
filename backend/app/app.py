@@ -1,6 +1,7 @@
 """
 FastAPI 应用实例创建
 """
+import asyncio
 import time
 import logging
 from contextlib import asynccontextmanager
@@ -38,19 +39,22 @@ async def lifespan(app: FastAPI):
     需要通过 /api/admin 接口配置后才会连接
     """
     from .config_db import config_db_manager
+    from .config_db.auth import config_admin_auth
     
     settings = get_settings()
     
-    # 1. 初始化SQLite配置库
+    # 1. 初始化SQLite配置库（内部放线程池，不阻塞事件循环）
     await config_db_manager.initialize()
+    # 预热超管 jwt 密钥缓存（后续受保护请求不再每次读盘）
+    await asyncio.to_thread(config_admin_auth.warm_secret_cache)
     logger.info("配置库(SQLite)初始化完成")
     
-    # 2. 检查是否有业务数据库配置
-    if config_db_manager.has_database_config():
+    # 2. 检查是否有业务数据库配置（配置库读取放线程池）
+    if await asyncio.to_thread(config_db_manager.has_database_config):
         logger.info("检测到业务数据库配置，尝试连接...")
         try:
             # 获取数据库配置并创建适配器实例
-            db_config = config_db_manager.get_active_database_config()
+            db_config = await asyncio.to_thread(config_db_manager.get_active_database_config)
             if db_config:
                 from .db_manager import db_manager
                 
@@ -61,8 +65,10 @@ async def lifespan(app: FastAPI):
                 )
                 
                 # 更新连接状态
-                config_db_manager.update_database_connection_status(
-                    db_config.id, is_connected=True
+                await asyncio.to_thread(
+                    config_db_manager.update_database_connection_status,
+                    db_config.id,
+                    is_connected=True,
                 )
                 
                 logger.info("业务数据库连接成功")
@@ -77,9 +83,10 @@ async def lifespan(app: FastAPI):
     
     yield
     
-    # 关闭时清理 - 统一使用 db_manager 关闭所有连接
+    # 关闭时清理 - 统一使用 db_manager 关闭所有连接，并关闭配置库持久连接
     from .db_manager import db_manager
     await db_manager.close()
+    await asyncio.to_thread(config_db_manager.close)
     logger.info("应用关闭，资源已清理")
 
 

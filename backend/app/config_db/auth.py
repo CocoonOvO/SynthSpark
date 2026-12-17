@@ -2,7 +2,9 @@
 配置库超管认证模块
 独立于博客用户认证，专门用于配置库超管登录和权限验证
 """
+import asyncio
 import logging
+import threading
 from datetime import datetime, timedelta, UTC
 from typing import Optional, Dict, Any
 from fastapi import Depends, HTTPException, status, Request
@@ -47,28 +49,60 @@ class ConfigAdminAuth:
     
     def __init__(self):
         self.security = HTTPBearer(auto_error=False)
+        # jwt_secret_key 进程内缓存：配置库切换/重新初始化/密钥变更（config_version 变化）时自动刷新
+        self._secret_lock = threading.Lock()
+        self._secret_cache_identity = None
+        self._secret_cache_value: Optional[str] = None
+
+    def _secret_cache_key(self):
+        """缓存标识：配置库实例 + db_path + 配置版本号"""
+        manager = config_db_manager
+        version = getattr(manager, "config_version", 0)
+        db_path = str(getattr(manager, "db_path", ""))
+        return (id(manager), db_path, version)
+
+    def warm_secret_cache(self) -> None:
+        """启动预热 jwt 密钥缓存（避免首个受保护请求触发冷加载）"""
+        self._get_secret_key()
     
     def _get_secret_key(self) -> str:
-        """从配置库获取JWT密钥"""
-        secret = config_db_manager.get_system_config_value("jwt_secret_key", "")
-        if not secret:
-            import secrets
-            secret = secrets.token_urlsafe(32)
-            existing = config_db_manager.get_system_config("jwt_secret_key")
-            if existing is not None:
-                existing.value = secret
-                config_db_manager.set_system_config(existing)
-            else:
-                config_db_manager.set_system_config(SystemConfig(
-                    key="jwt_secret_key",
-                    value=secret,
-                    value_type="string",
-                    description="JWT密钥(请修改)",
-                    category="security",
-                    is_secret=True
-                ))
-        # 添加前缀区分不同类型的令牌
-        return f"{self.TOKEN_TYPE}:{secret}"
+        """
+        从配置库获取JWT密钥（进程内缓存，减少每请求磁盘 I/O）
+
+        - 首次调用从配置库读取并缓存；缺失/为空时生成并持久化后缓存
+        - 配置库切换（db_path 变化）、重新初始化或 jwt 密钥变更（config_version 变化）后自动刷新
+        """
+        lock = getattr(self, "_secret_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._secret_lock = lock
+        with lock:
+            cache_key = self._secret_cache_key()
+            cached_value = getattr(self, "_secret_cache_value", None)
+            if cached_value and getattr(self, "_secret_cache_identity", None) == cache_key:
+                return f"{self.TOKEN_TYPE}:{cached_value}"
+
+            secret = config_db_manager.get_system_config_value("jwt_secret_key", "")
+            if not secret:
+                import secrets
+                secret = secrets.token_urlsafe(32)
+                existing = config_db_manager.get_system_config("jwt_secret_key")
+                if existing is not None:
+                    existing.value = secret
+                    config_db_manager.set_system_config(existing)
+                else:
+                    config_db_manager.set_system_config(SystemConfig(
+                        key="jwt_secret_key",
+                        value=secret,
+                        value_type="string",
+                        description="JWT密钥(请修改)",
+                        category="security",
+                        is_secret=True
+                    ))
+            # 持久化可能递增了 config_version，缓存标识按最新版本记录
+            self._secret_cache_identity = self._secret_cache_key()
+            self._secret_cache_value = secret
+            return f"{self.TOKEN_TYPE}:{secret}"
     
     def authenticate_admin(self, username: str, password: str) -> Optional[ConfigAdmin]:
         """
@@ -201,7 +235,8 @@ class ConfigAdminAuth:
             raise credentials_exception
         
         token = credentials.credentials
-        payload = self.decode_token(token)
+        # 令牌解码（含密钥缓存读取）与查库放线程池，避免阻塞事件循环
+        payload = await asyncio.to_thread(self.decode_token, token)
         
         if payload is None:
             raise credentials_exception
@@ -210,9 +245,13 @@ class ConfigAdminAuth:
         admin_id = payload.get("sub")
         if admin_id is None:
             raise credentials_exception
+        try:
+            admin_pk = int(admin_id)
+        except (TypeError, ValueError):
+            raise credentials_exception
         
         # 查询管理员
-        admin = config_db_manager.get_admin_by_id(int(admin_id))
+        admin = await asyncio.to_thread(config_db_manager.get_admin_by_id, admin_pk)
         if admin is None:
             raise credentials_exception
         

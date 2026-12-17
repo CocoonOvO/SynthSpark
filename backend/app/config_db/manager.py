@@ -2,10 +2,12 @@
 配置库管理器
 管理SQLite配置数据库的初始化、连接和操作
 """
+import asyncio
 import json
 import logging
 import sqlite3
 import secrets
+import threading
 from pathlib import Path
 from typing import Optional, List, Any, Dict
 from contextlib import contextmanager
@@ -32,44 +34,138 @@ class ConfigDBManager:
     """
     
     _instance: Optional['ConfigDBManager'] = None
+    # 单条 SQLite 写锁等待上限（毫秒）；WAL + 进程内串行写 + 跨进程 busy_timeout
+    BUSY_TIMEOUT_MS = 10000
     
     def __new__(cls):
         """单例模式"""
         if cls._instance is None:
             cls._instance = super().__new__(cls)
             cls._instance._initialized = False
+            cls._instance._init_runtime_state()
         return cls._instance
+
+    def _init_runtime_state(self) -> None:
+        """惰性初始化运行时状态（兼容测试用 object.__new__ 绕过 __init__ 的夹具）"""
+        if getattr(self, "_db_lock", None) is None:
+            self._db_lock = threading.RLock()
+        if not hasattr(self, "_conn"):
+            self._conn = None
+        if not hasattr(self, "_conn_path"):
+            self._conn_path = None
+        if getattr(self, "_tx_local", None) is None:
+            self._tx_local = threading.local()
+        if not hasattr(self, "_config_version"):
+            self._config_version = 0
+
+    @property
+    def config_version(self) -> int:
+        """配置版本号（jwt 密钥/初始化变更时递增，用于缓存失效）"""
+        return int(getattr(self, "_config_version", 0) or 0)
     
     def __init__(self, db_path: str = "./config.db"):
+        self._init_runtime_state()
         if self._initialized:
             return
         
         self.db_path = Path(db_path)
         self._initialized = False
-    
+
+    def _close_conn_locked(self) -> None:
+        """关闭复用的持久连接（调用方需持有 _db_lock）"""
+        if getattr(self, "_conn", None) is not None:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+        self._conn = None
+        self._conn_path = None
+
+    def _get_persistent_conn(self) -> sqlite3.Connection:
+        """获取（或按当前 db_path 重建）持久连接：WAL + busy_timeout + 外键约束"""
+        self._init_runtime_state()
+        path_str = str(self.db_path)
+        if self._conn is not None and self._conn_path == path_str:
+            return self._conn
+
+        # db_path 变化/连接已关闭：先关旧连接，再按新路径建立持久连接
+        self._close_conn_locked()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(path_str, check_same_thread=False, timeout=self.BUSY_TIMEOUT_MS / 1000.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute(f"PRAGMA busy_timeout = {int(self.BUSY_TIMEOUT_MS)}").fetchone()
+            conn.execute("PRAGMA foreign_keys = ON").fetchone()
+            conn.execute("PRAGMA journal_mode = WAL").fetchone()
+            conn.execute("PRAGMA synchronous = NORMAL").fetchone()
+        except Exception:
+            conn.close()
+            raise
+        self._conn = conn
+        self._conn_path = path_str
+        return conn
+
+    def close(self) -> None:
+        """关闭复用的配置库连接（下次访问时按需重连）"""
+        self._init_runtime_state()
+        with self._db_lock:
+            self._close_conn_locked()
+
     @contextmanager
     def _get_conn(self):
-        """获取数据库连接上下文"""
-        # 确保目录存在
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        conn = sqlite3.connect(str(self.db_path))
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
-        
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+        """
+        获取数据库连接上下文
+
+        - 复用同一持久连接（check_same_thread=False），进程内用 RLock 串行化访问
+        - 若当前线程处于 transaction() 事务块内，直接复用事务连接（由外层统一提交/回滚）
+        - 正常退出自动 commit，异常自动 rollback
+        """
+        self._init_runtime_state()
+        tx_conn = getattr(self._tx_local, "conn", None)
+        if tx_conn is not None:
+            yield tx_conn
+            return
+
+        with self._db_lock:
+            conn = self._get_persistent_conn()
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+
+    @contextmanager
+    def transaction(self):
+        """
+        配置库事务上下文
+
+        - 块内所有公开方法调用共享同一连接，任一步失败整体回滚
+        - 嵌套调用沿用外层事务；跨线程/跨任务写操作由进程内 RLock 串行化
+        - 跨进程并发由 WAL + busy_timeout 兜底
+        """
+        self._init_runtime_state()
+        existing = getattr(self._tx_local, "conn", None)
+        if existing is not None:
+            yield existing
+            return
+
+        with self._db_lock:
+            conn = self._get_persistent_conn()
+            self._tx_local.conn = conn
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            finally:
+                self._tx_local.conn = None
     
     async def initialize(self) -> None:
         """
-        初始化配置库
-        
+        初始化配置库（异步入口；同步建表/默认数据放线程池，不阻塞事件循环）
+
         1. 创建所有表结构
         2. 插入默认超管账号
         3. 插入默认系统配置
@@ -77,14 +173,20 @@ class ConfigDBManager:
         """
         if self._initialized:
             return
-        
-        # 创建表结构
-        self._create_tables()
-        
-        # 初始化默认数据
-        self._init_default_data()
-        
-        self._initialized = True
+        await asyncio.to_thread(self._initialize_sync)
+
+    def _initialize_sync(self) -> None:
+        """初始化配置库（同步实现，供 initialize() 放线程池执行）"""
+        self._init_runtime_state()
+        with self._db_lock:
+            if self._initialized:
+                return
+            # 重新初始化（含测试切换 db_path/删除重建）时先关旧连接，确保打开当前文件并应用 WAL
+            self._close_conn_locked()
+            self._create_tables()
+            self._init_default_data()
+            self._initialized = True
+            self._config_version = self.config_version + 1
     
     def _create_tables(self) -> None:
         """创建配置库表结构"""
@@ -562,6 +664,9 @@ class ConfigDBManager:
                     config.category, config.is_editable, config.is_secret
                 )
             )
+            # jwt 密钥变更：递增配置版本号，使 ConfigAdminAuth 的密钥缓存自动失效/刷新
+            if config.key == "jwt_secret_key":
+                self._config_version = self.config_version + 1
     
     def get_site_config(self) -> Optional[Dict]:
         """获取站点配置（未配置返回 None）—— value 是 json 类型
@@ -587,6 +692,36 @@ class ConfigDBManager:
             is_secret=False
         )
         self.set_system_config(site_config)
+
+    def set_site_config_with_audit(
+        self,
+        config: Dict,
+        *,
+        admin_id: str,
+        admin_username: str,
+        action: str = "update",
+        old_value: Optional[Dict] = None,
+        new_value: Optional[Dict] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> None:
+        """
+        原子保存站点配置 + 写入站点配置审计日志
+
+        两次写入在同一个连接/事务内完成：任一步失败整体回滚，
+        不会出现“保存成功但无审计”或“有审计但未保存”。
+        """
+        with self.transaction():
+            self.set_site_config(config)
+            self.add_site_config_audit_log(
+                admin_id=admin_id,
+                admin_username=admin_username,
+                action=action,
+                old_value=old_value,
+                new_value=new_value,
+                ip_address=ip_address,
+                user_agent=user_agent,
+            )
 
     def list_system_configs(
         self, category: Optional[str] = None, include_secret: bool = False
