@@ -8,6 +8,7 @@ import {
   setUnauthorizedHandler,
   writeToken,
 } from '@/api/client'
+import type { LoginResponse } from '@/api/auth'
 import type { User } from '@/api/users'
 
 /**
@@ -123,15 +124,18 @@ export const useAuthStore = defineStore('auth', () => {
       return { ok: false, message: detail }
     }
 
-    const data = (await res.json().catch(() => null)) as { access_token?: string } | null
-    const t = data?.access_token
+    const data = (await res.json().catch(() => null)) as Partial<LoginResponse> | null
+    const t = typeof data?.access_token === 'string' ? data.access_token : ''
     if (!t) return { ok: false, message: '后端没有返回 access_token' }
+    const loginUser = data?.user
+    if (!loginUser || typeof loginUser.username !== 'string') {
+      return { ok: false, message: '后端没有返回用户信息' }
+    }
 
     token.value = t
     writeToken(t)
-    // 拿到令牌后顺手拉一次用户信息（菜单要昵称与超管标记）。
-    // 这一步失败也不算登录失败：loadMe 自己会保住 token（见下）。
-    await loadMe()
+    // 登录响应自带 user（契约 LoginResponse）：直接写 store / 缓存，不再紧接一次 /api/auth/me。
+    setUser(loginUser)
     return { ok: true }
   }
 
