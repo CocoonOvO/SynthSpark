@@ -80,6 +80,7 @@ class PostListItem(BaseModel):
     author_avatar: Optional[str] = None  # 作者头像URL
     author_type: str = Field(default="user", description="作者类型: user/agent")
     tags: List[str] = Field(default_factory=list)
+    group_id: Optional[str] = None
     group_name: Optional[str] = None
     view_count: int = 0
     like_count: int = 0  # 点赞数
