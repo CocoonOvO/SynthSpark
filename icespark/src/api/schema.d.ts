@@ -2,7 +2,7 @@
  * 本文件由 openapi-typescript 生成，请勿手改。
  * 生成：npm run api:gen      校验：npm run api:check
  * 契约摘要：59 paths / 79 operations / 50 schemas
- * 契约指纹：sha256:88adb85b63090ba6
+ * 契约指纹：sha256:f75ea392d3b1030c
  */
 
 export interface paths {
@@ -581,8 +581,8 @@ export interface paths {
          * 上传图片
          * @description 上传图片文件
          *
-         *     - 支持格式: jpg, png, gif, webp
-         *     - 最大 10MB
+         *     - 支持格式: jpg, png, gif, webp（按 magic bytes 嗅探真实内容）
+         *     - 最大 10MB（Settings.MAX_UPLOAD_SIZE，流式累计限长）
          *     - 保存到用户专属目录
          *     - 返回可访问的URL
          */
@@ -606,9 +606,9 @@ export interface paths {
          * 上传头像
          * @description 上传用户头像
          *
-         *     - 支持格式: jpg, png, gif, webp
-         *     - 建议尺寸: 200x200
-         *     - 覆盖旧头像
+         *     - 支持格式: jpg, png, gif, webp（按 magic bytes 嗅探真实内容）
+         *     - 校验大小 ≤ Settings.MAX_UPLOAD_SIZE
+         *     - 先写新文件并更新用户资料，成功后才清理旧头像；DB 更新失败回滚新文件
          */
         post: operations["upload_avatar_api_upload_avatar_post"];
         delete?: never;
@@ -630,8 +630,8 @@ export interface paths {
          * 上传附件
          * @description 上传附件文件
          *
-         *     - 支持格式: pdf, markdown, 图片
-         *     - 最大 10MB
+         *     - 支持格式: pdf, markdown, 纯文本, 图片（按内容嗅探校验）
+         *     - 最大 10MB（Settings.MAX_UPLOAD_SIZE，流式累计限长）
          */
         post: operations["upload_attachment_api_upload_attachment_post"];
         delete?: never;
@@ -653,6 +653,7 @@ export interface paths {
          *
          *     - 公开访问
          *     - 支持图片和附件
+         *     - 只允许 uploads 白名单子目录内、非符号链接的普通文件
          */
         get: operations["get_file_api_download__user_id___file_type___filename__get"];
         put?: never;
@@ -1129,7 +1130,7 @@ export interface paths {
          *     - **post_id**: 文章ID
          *     - 支持登录用户和匿名用户
          *     - 匿名用户需要传递 anonymous_token（首次可不传，会返回新的token）
-         *     - 重复点赞会返回已点赞状态
+         *     - 重复点赞幂等返回已点赞状态（不重复计数）
          */
         post: operations["like_post_api_likes__post_id__post"];
         /**
@@ -1139,6 +1140,7 @@ export interface paths {
          *     - **post_id**: 文章ID
          *     - 登录用户无需传递 anonymous_token
          *     - 匿名用户必须传递 anonymous_token
+         *     - 幂等：未点赞时返回当前真实点赞数
          */
         delete: operations["unlike_post_api_likes__post_id__delete"];
         options?: never;
@@ -1157,10 +1159,10 @@ export interface paths {
          * Get Like Status
          * @description 获取文章点赞状态
          *
-         *     - **post_id**: 文章ID
          *     - 登录用户无需传递 anonymous_token
          *     - 匿名用户传递 anonymous_token 可查询自己是否点赞
          *     - 文章不存在时返回 like_count=0, is_liked=false（而非404）
+         *     - 点赞数读取 likes 真实聚合（与列表/详情/搜索一致）
          */
         get: operations["get_like_status_api_likes__post_id__status_get"];
         put?: never;
@@ -1183,7 +1185,8 @@ export interface paths {
          * @description 获取当前用户点赞的文章列表
          *
          *     - 需要登录
-         *     - 返回文章ID和点赞状态列表
+         *     - 仅返回仍存在且已发布的文章（已删/未发布/归档不返回）
+         *     - like_count 以 likes 真实聚合为准（与列表/详情/搜索一致）
          */
         get: operations["get_my_liked_posts_api_likes_user_me_get"];
         put?: never;
@@ -1245,6 +1248,11 @@ export interface paths {
          *     - 用户: 按注册时间倒序
          *     - 分组: 按文章数量倒序
          *     - 评论: 按时间倒序
+         *
+         *     **分页语义**:
+         *     - 单类型（type=posts/tags/users/groups/comments）：`limit/offset` 精确分页该类型，`total` 为该类型匹配总数
+         *     - type=all：各类型按 posts → tags → users → groups → comments 合并为一个结果流，
+         *       `limit/offset` 作用于合并流（翻页不重不漏），`total` 为各类型匹配数之和
          *
          *     **示例**:
          *     - `/api/search/?q=python` - 搜索所有类型
@@ -2162,6 +2170,12 @@ export interface components {
              * @default 0
              */
             view_count: number;
+            /**
+             * Like Count
+             * @description 点赞数（likes 真实聚合）
+             * @default 0
+             */
+            like_count: number;
             /**
              * Created At
              * Format: date-time

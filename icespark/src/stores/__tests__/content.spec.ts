@@ -41,6 +41,7 @@ function post(over: Partial<Post> = {}): Post {
     group_id: null,
     group_name: null,
     view_count: 0,
+    like_count: 0,
     created_at: '2026-01-01T00:00:00',
     updated_at: '2026-01-01T00:00:00',
     published_at: null,

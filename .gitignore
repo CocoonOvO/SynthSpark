@@ -50,6 +50,10 @@ ENV/
 *.sqlite
 *.sqlite3
 config.db
+# 配置库 SQLite WAL 侧车文件（运行时生成；不入库，备份/恢复见 AGENTS.md §8）
+backend/config.db-wal
+backend/config.db-shm
+backend/config.db-journal
 
 # Logs
 *.log
