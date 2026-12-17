@@ -215,20 +215,36 @@ test('保存失败：后端 detail 原文（422 校验数组 / 500 字符串两�
   expect(errors).toEqual([])
 })
 
-test('fetchMe 401（令牌失效）：给一条人话，不白屏也不当后端故障', async ({ page }) => {
+test('fetchMe 401（令牌失效）：统一清登录态并回到主页', async ({ page }) => {
   const stub = await loggedIn(page)
   // 后注册的路由先匹配：把读自己资料改成 401（外壳那条 /api/auth/me 仍是 200，守卫照常放行）
   await page.route(/\/api\/users\/me/, (route) => json(route, 401, { detail: '无效的认证凭证' }))
+  await page.route(/\/api\/(posts|groups|tags)\//, (route) => {
+    const pathname = new URL(route.request().url()).pathname
+    return json(route, 200, pathname === '/api/posts/' ? { items: [], total: 0 } : [])
+  })
+  await page.route('**/api/stats/summary', (route) =>
+    json(route, 200, { agent_count: 0, post_count: 0, total_views: 0 }),
+  )
+  await page.route(/\/api\/services\/avatar\//, (route) =>
+    json(route, 404, { detail: 'Not Found' }),
+  )
   await page.goto('/profile')
   await booted(page)
 
-  await expect(page.locator('[data-testid="profile-guest"]')).toBeVisible()
-  await expect(page.locator('[data-testid="profile-guest"]')).toContainText('登录状态')
-  // 空态，不是错误态、也不留半张表单
-  await expect(page.locator('[data-testid="profile-error"]')).toHaveCount(0)
-  await expect(page.locator('[data-testid="profile-form"]')).toHaveCount(0)
-  // 可见 h1 仍然在（这一页自带标题）
-  await expect(page.locator('h1')).toHaveText('个人信息编辑')
+  // 统一 401 处理：清理令牌与用户缓存 → App 的 requiresAuth 收口把人送回主页
+  await expect(page).toHaveURL(/\/$/)
+  await expect(page.locator('.app')).toHaveAttribute('data-scene', 'home')
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('synthspark-token')))
+    .toBeNull()
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('synthspark-icespark-user')))
+    .toBeNull()
+  await page.keyboard.press('p')
+  const account = page.locator('[data-testid="pause-account"]')
+  await expect(account).toContainText('登录')
+  await expect(account).not.toContainText('退出登录')
   expect(stub.puts).toHaveLength(0)
 })
 
@@ -504,4 +520,72 @@ test('长文本编辑只给文档型文本框：图标在框里，昵称 / 邮�
   }
   // 页脚那一行键位提示里说明了这个功能（发现路径不能只靠图标）
   await expect(page.locator('.foot')).toContainText('F2 编辑全文')
+})
+
+test('图片头像：上限 10MB、上传成功立即生效并同步外壳缓存（保存不重复带 avatar_url）', async ({
+  page,
+}) => {
+  const stub = await loggedIn(page)
+  const uploadedUrl = '/api/download/e2e-id/avatars/new-avatar.png'
+  const uploads: number[] = []
+  await page.route('**/api/upload/avatar', async (route) => {
+    uploads.push(route.request().postDataBuffer()?.length ?? 0)
+    // 后端上传头像时会立即写 users.avatar_url，夹具同步模拟这一点
+    stub.me.avatar_url = uploadedUrl
+    await json(route, 200, {
+      success: true,
+      filename: 'new-avatar.png',
+      url: uploadedUrl,
+      size: 6 * 1024 * 1024,
+      content_type: 'image/png',
+    })
+  })
+  await page.route('**/api/download/**', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'image/png',
+      body: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC',
+        'base64',
+      ),
+    }),
+  )
+  await page.goto('/profile')
+  await booted(page)
+  await expect(page.locator('[data-testid="profile-form"]')).toBeVisible()
+  await expect(page.locator('[data-testid="profile-avatar-field"]')).toContainText('10MB')
+
+  await page.locator('[data-testid="profile-avatar-file"]').setInputFiles({
+    name: 'new-avatar.png',
+    mimeType: 'image/png',
+    buffer: Buffer.alloc(6 * 1024 * 1024, 1),
+  })
+  await expect(page.locator('[data-testid="profile-avatar-ok"]')).toContainText('立即生效')
+  await expect(page.locator('[data-testid="profile-avatar-ok"]')).not.toContainText('保存资料')
+  await expect(page.locator('[data-testid="profile-avatar-remove"]')).toBeVisible()
+  await expect(page.locator('[data-testid="profile-avatar-preview"]')).toHaveAttribute(
+    'data-avatar-mode',
+    'photo',
+  )
+  await expect(page.locator('[data-testid="profile-avatar-preview"]')).toHaveAttribute(
+    'src',
+    uploadedUrl,
+  )
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (JSON.parse(localStorage.getItem('synthspark-icespark-user') || 'null') as {
+            avatar_url?: string
+          } | null)?.avatar_url,
+      ),
+    )
+    .toBe(uploadedUrl)
+
+  await page.locator('[data-testid="profile-display-name"]').fill('新昵称')
+  await page.locator('[data-testid="profile-save"]').click()
+  await expect(page.locator('[data-testid="profile-saved"]')).toContainText('已保存')
+  expect(stub.puts).toHaveLength(1)
+  expect(stub.puts[0]).toEqual({ display_name: '新昵称' })
+  expect(uploads).toHaveLength(1)
 })

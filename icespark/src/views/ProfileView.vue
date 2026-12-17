@@ -7,9 +7,8 @@
  *   1. 读 `GET /api/users/me` —— 要的是后端**现在记着的**值，不是登录时那份缓存；
  *   2. 写 `PUT /api/users/me` —— 只带**改动过**的字段（契约 `UserUpdate` 一共四个：
  *      `email` / `display_name` / `bio` / `avatar_url`），返回更新后的整份用户；
- *   3. 头像两拍：先 `POST /api/upload/avatar`（multipart）拿 `url` 写进表单，
- *      点保存后才随 `avatar_url` 一起提交 —— 旧前端原话就是「上传成功，点击保存设置后生效」；
- *      限制照抄旧前端：只能图片、≤5MB；
+ *   3. 图片头像上传即生效：`POST /api/upload/avatar`（multipart）后端立即写入 `users.avatar_url`，
+ *      前端随即同步表单 / 基线 / auth store 缓存；上限与后端 `MAX_UPLOAD_SIZE` 对齐为 10MB；
  *   4. 改密码 `POST /api/auth/password/reset` —— 参数走 **query string**（不是 JSON body），
  *      两次新密码不一致在前端先拦下（旧前端同样拦）；
  *   5. 长文本编辑：文档型文本框（这一页只有「简介」）在框内右上角有个展开图标，
@@ -68,8 +67,8 @@ import { ACTIVE_PALETTE, PALETTES, avatarPalette } from '@/styles/tokens'
 /** 头像调色板按当前配色方案现算（与列表 / 文章 / 用户档案页同一处改法，加主题时不用改这里） */
 const AVATAR_PALETTE = avatarPalette(PALETTES[ACTIVE_PALETTE])
 
-/** 头像上限：旧前端 `uploadApi.uploadAvatar` 写的就是 5MB，这里照抄 */
-const MAX_AVATAR_BYTES = 5 * 1024 * 1024
+/** 头像上限：与后端 `MAX_UPLOAD_SIZE` 一致（10MB） */
+const MAX_AVATAR_BYTES = 10 * 1024 * 1024
 /** 契约上限（`UserUpdate`：display_name ≤100、bio ≤500），写在输入框上先挡一道 */
 const NAME_MAX = 100
 const BIO_MAX = 500
@@ -213,7 +212,7 @@ async function save(): Promise<void> {
   }
 }
 
-/** 选头像：先本地校验（类型 / 大小），再上传；上传成功只写进表单，保存时才生效 */
+/** 选头像：先本地校验（类型 / 大小），再上传；后端上传即写库，这里同步表单、基线与 auth 缓存 */
 async function onAvatarChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -230,7 +229,7 @@ async function onAvatarChange(event: Event): Promise<void> {
     return
   }
   if (file.size > MAX_AVATAR_BYTES) {
-    uploadError.value = '头像大小不能超过 5MB'
+    uploadError.value = '头像大小不能超过 10MB'
     return
   }
 
@@ -238,7 +237,14 @@ async function onAvatarChange(event: Event): Promise<void> {
   try {
     const res = await uploadAvatar(file)
     form.avatar_url = res.url
-    uploadNotice.value = '头像已上传，点「保存资料」后生效'
+    baseline.avatar_url = res.url
+    if (user.value) {
+      user.value = { ...user.value, avatar_url: res.url }
+      auth.setUser({ ...user.value, avatar_url: res.url })
+    } else if (auth.user) {
+      auth.setUser({ ...auth.user, avatar_url: res.url })
+    }
+    uploadNotice.value = '头像已上传，已立即生效'
   } catch (err) {
     uploadError.value = detailOf(err, '上传头像失败')
   } finally {
@@ -688,7 +694,7 @@ onUnmounted(off)
     <!-- 这一页自带标题：外壳的 SELF_TITLED_SCENES 含 profile，不会再发隐藏 h1 -->
     <h1 class="page-title">个人信息编辑</h1>
     <p class="page-lead hint">
-      这里改的是后端记着的账号资料；头像与其余字段都要点「保存资料」才生效。
+      这里改的是后端记着的账号资料；图片头像上传成功即生效，其余字段点「保存资料」后生效。
     </p>
 
     <!-- 状态一：读取中 -->
@@ -807,7 +813,7 @@ onUnmounted(off)
               >
                 清除头像
               </button>
-              <p class="hint">只能图片（JPG / PNG），≤ 5MB；上传后还要点「保存资料」才写进账号。</p>
+              <p class="hint">只能图片（JPG / PNG），≤ 10MB；上传成功立即生效。</p>
               <p v-if="myRows" class="hint" data-testid="avatar-photo-shadow-hint">
                 你还有一张点阵头像；图片拿掉之后它才会显示。
               </p>
