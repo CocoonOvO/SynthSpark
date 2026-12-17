@@ -69,6 +69,7 @@ describe('auth store', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock).toHaveBeenCalledWith('/api/auth/me', {
       headers: { Authorization: 'Bearer t-1' },
+      signal: expect.any(AbortSignal),
     })
 
     resolve(reply(200, USER))
@@ -232,6 +233,7 @@ describe('auth store', () => {
     })
     expect(fetchMock).toHaveBeenCalledWith('/api/auth/me', {
       headers: { Authorization: 'Bearer t-new' },
+      signal: expect.any(AbortSignal),
     })
 
     resolveOld(reply(401, { detail: '无效的认证凭证' }))

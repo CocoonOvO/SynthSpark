@@ -1,7 +1,13 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import { API_BASE, readToken, writeToken } from '@/api/client'
+import {
+  API_BASE,
+  DEFAULT_TIMEOUT_MS,
+  readToken,
+  setUnauthorizedHandler,
+  writeToken,
+} from '@/api/client'
 import type { User } from '@/api/users'
 
 /**
@@ -94,8 +100,12 @@ export const useAuthStore = defineStore('auth', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: body.toString(),
+        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError') {
+        return { ok: false, message: '登录请求超时，请稍后重试' }
+      }
       return { ok: false, message: '连不上后端：/api/auth/token 不可达' }
     }
 
@@ -135,7 +145,10 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function requestMe(t: string): Promise<void> {
     try {
-      const r = await fetch(`${API_BASE}/auth/me`, { headers: { Authorization: `Bearer ${t}` } })
+      const r = await fetch(`${API_BASE}/auth/me`, {
+        headers: { Authorization: `Bearer ${t}` },
+        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+      })
       if (r.status === 401) {
         if (token.value === t) logout()
         return
@@ -185,6 +198,10 @@ export const useAuthStore = defineStore('auth', () => {
     if (scene === 'profile') return
     if (token.value) void loadMe()
   }
+
+  setUnauthorizedHandler((rejectedToken) => {
+    if (rejectedToken && token.value === rejectedToken) logout()
+  })
 
   return {
     token,

@@ -13,6 +13,8 @@ export const API_BASE = '/api'
 /** 登录令牌的存储键（AGENTS.md：前端存储键只允许 synthspark 写法） */
 export const TOKEN_KEY = 'synthspark-token'
 
+export const DEFAULT_TIMEOUT_MS = 15_000
+
 /** 查询参数：空值会被丢掉，数组按重复键展开 */
 export type QueryValue = string | number | boolean | null | undefined | readonly (string | number)[]
 export type Query = Record<string, QueryValue>
@@ -26,21 +28,54 @@ export interface RequestOptions {
   signal?: AbortSignal
   /** 需要登录的接口传 true，自动带上 Bearer 令牌 */
   auth?: boolean
+  timeoutMs?: number
 }
+
+export interface RawRequestOptions {
+  method?: RequestOptions['method']
+  query?: Query
+  headers?: Record<string, string>
+  body?: BodyInit | null
+  signal?: AbortSignal
+  auth?: boolean
+  timeoutMs?: number
+}
+
+export type ApiErrorCode = 'http' | 'timeout' | 'network' | 'aborted' | 'invalid-response'
 
 /** 接口报错：带上状态码与后端原文，页面据此决定提示文案 */
 export class ApiError extends Error {
   readonly status: number
   readonly url: string
   readonly body: unknown
+  readonly code: ApiErrorCode
 
-  constructor(status: number, url: string, body: unknown, message: string) {
+  constructor(
+    status: number,
+    url: string,
+    body: unknown,
+    message: string,
+    code: ApiErrorCode = 'http',
+  ) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.url = url
     this.body = body
+    this.code = code
   }
+}
+
+type UnauthorizedHandler = (token: string | null) => void
+
+let unauthorizedHandler: UnauthorizedHandler | null = null
+
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  unauthorizedHandler = handler
+}
+
+export function reportUnauthorized(token: string | null): void {
+  if (token) unauthorizedHandler?.(token)
 }
 
 /** 读出登录令牌；没有则 null */
@@ -82,6 +117,10 @@ export function buildUrl(path: string, query?: Query): string {
   return search ? `${url}?${search}` : url
 }
 
+function timeoutMessage(ms: number): string {
+  return ms >= 1000 ? `请求超时（${Math.round(ms / 1000)} 秒）` : `请求超时（${ms} 毫秒）`
+}
+
 /** 从后端响应体里抠出一句人能读的错误信息 */
 function errorMessage(status: number, body: unknown): string {
   if (typeof body === 'object' && body !== null && 'detail' in body) {
@@ -107,19 +146,72 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   const finalHeaders: Record<string, string> = { Accept: 'application/json', ...headers }
   if (body !== undefined) finalHeaders['Content-Type'] = 'application/json'
 
+  return requestRaw<T>(path, {
+    method,
+    query,
+    headers: finalHeaders,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
+    auth,
+    timeoutMs: options.timeoutMs,
+  })
+}
+
+export async function requestRaw<T>(path: string, options: RawRequestOptions = {}): Promise<T> {
+  const {
+    method = 'GET',
+    query,
+    headers = {},
+    body,
+    signal,
+    auth = false,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+  } = options
+
+  const finalHeaders: Record<string, string> = { Accept: 'application/json', ...headers }
+  let sentToken: string | null = null
   if (auth) {
-    const token = readToken()
-    if (token) finalHeaders.Authorization = `Bearer ${token}`
+    sentToken = readToken()
+    if (sentToken) finalHeaders.Authorization = `Bearer ${sentToken}`
   }
 
   const url = buildUrl(`${API_BASE}${path.startsWith('/') ? path : `/${path}`}`, query)
 
-  const response = await fetch(url, {
-    method,
-    headers: finalHeaders,
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal,
-  })
+  const controller = new AbortController()
+  let timedOut = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const onCallerAbort = () => controller.abort()
+  if (signal) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', onCallerAbort, { once: true })
+  }
+  if (timeoutMs > 0) {
+    timer = setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+  }
+
+  let response: Response
+  try {
+    response = await fetch(url, {
+      method,
+      headers: finalHeaders,
+      body,
+      signal: controller.signal,
+    })
+  } catch {
+    if (timedOut) {
+      throw new ApiError(0, url, null, timeoutMessage(timeoutMs), 'timeout')
+    }
+    if (signal?.aborted) throw new ApiError(0, url, null, '请求已取消', 'aborted')
+    throw new ApiError(0, url, null, '连不上后端，请检查网络或稍后重试', 'network')
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    signal?.removeEventListener('abort', onCallerAbort)
+  }
+
+  if (response.status === 401) reportUnauthorized(sentToken)
 
   // 204 / 205 一定没有响应体
   if (response.status === 204 || response.status === 205) {
@@ -127,20 +219,35 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   }
 
   const text = await response.text()
-  let parsed: unknown = undefined
-  if (text !== '') {
-    try {
-      parsed = JSON.parse(text) as unknown
-    } catch {
-      parsed = text
-    }
-  }
-
   if (!response.ok) {
-    throw new ApiError(response.status, url, parsed, errorMessage(response.status, parsed))
+    let parsed: unknown = undefined
+    if (text !== '') {
+      try {
+        parsed = JSON.parse(text) as unknown
+      } catch {
+        parsed = text
+      }
+    }
+    throw new ApiError(response.status, url, parsed, errorMessage(response.status, parsed), 'http')
   }
 
-  return parsed as T
+  if (text === '') return undefined as T
+
+  const contentType = response.headers.get('content-type') ?? ''
+  if (contentType !== '' && !contentType.includes('json')) {
+    throw new ApiError(
+      response.status,
+      url,
+      text,
+      '接口返回的不是 JSON（可能被反向代理回退到了 HTML）',
+      'invalid-response',
+    )
+  }
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    throw new ApiError(response.status, url, text, '接口返回了无法解析的 JSON', 'invalid-response')
+  }
 }
 
 /** GET 便捷写法 */
