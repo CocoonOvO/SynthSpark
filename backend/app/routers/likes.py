@@ -5,11 +5,10 @@
 """
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Header, Request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import secrets
-import hashlib
 
-from app.models import Like, LikeCreate, LikeStatus, PostWithLikeStatus
+from app.models import LikeStatus, PostWithLikeStatus
 from app.routers.auth import get_current_user, get_current_user_optional
 from app.db_manager import db_manager
 from app.utils.ip import get_client_ip
@@ -17,7 +16,6 @@ from app.utils.ip import get_client_ip
 router = APIRouter(tags=["点赞"])
 
 # 匿名点赞限制配置
-ANONYMOUS_DAILY_LIMIT = 20  # 匿名用户每日点赞上限
 IP_DAILY_LIMIT = 50  # 每IP每日点赞上限
 
 

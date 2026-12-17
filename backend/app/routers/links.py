@@ -65,7 +65,7 @@ async def create_link(
     """
     创建新外链（仅超管）
 
-    - URL 必须以 http:// 或 https:// 开头
+    - URL 允许 http:// 或 https:// 绝对链接，或以 / 开头的站内路径
     """
     link_data = link.model_dump()
     link_data["id"] = str(uuid4())

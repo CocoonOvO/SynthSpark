@@ -18,7 +18,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from app.seo.models import SEOBase, SEOMetadata, SEORedirect
 from app.seo.config import SEOSettings, get_seo_settings
 from app.seo.middleware import SEOInterceptor
-from app.seo.factory import create_seo_adapter, SEO_TABLE_METADATA, SEO_TABLE_REDIRECTS
+from app.seo.factory import create_seo_adapter
 
 
 # ========== 模型测试 ==========

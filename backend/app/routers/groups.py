@@ -2,6 +2,7 @@
 分组路由模块
 处理文章分组的CRUD操作
 """
+import logging
 from datetime import datetime, timezone
 from typing import Annotated, List, Optional
 from uuid import uuid4
@@ -12,6 +13,8 @@ from ..db_manager import db_manager
 from ..models.group import Group, GroupCreate
 from ..models.user import User
 from .auth import get_current_active_user
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -29,7 +32,7 @@ async def _published_group_counts() -> Optional[dict[str, int]]:
         if result.get("success"):
             return {str(k): int(v) for k, v in (result.get("counts") or {}).items()}
     except Exception as e:
-        print(f"[分组计数] 实时统计失败，回退缓存列: {e}")
+        logger.warning(f"[分组计数] 实时统计失败，回退缓存列: {e}")
     return None
 
 
@@ -74,7 +77,7 @@ async def list_groups(
                 group_data["post_count"] = counts.get(str(group_data["id"]), 0)
 
         return [Group(**group_data) for group_data in groups_data]
-    except Exception as e:
+    except Exception:
         # 数据库操作异常，返回空列表
         return []
 

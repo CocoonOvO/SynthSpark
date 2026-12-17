@@ -69,18 +69,3 @@ class SEORedirect(BaseModel):
     redirect_type: int = Field(default=301, description="301永久/302临时重定向")
     hit_count: int = Field(default=0, description="触发次数")
     created_at: datetime = Field(default_factory=datetime.utcnow, description="创建时间")
-
-
-# 预留扩展模型 (暂不实现)
-class SEOMetadataExtended(SEOMetadata):
-    """SEO元数据扩展模型 - 预留"""
-    
-    # 结构化数据 - 预留
-    structured_data: Optional[dict] = Field(None, description="结构化数据(JSON-LD)")
-    
-    # Twitter Card - 预留
-    twitter_card: Optional[dict] = Field(None, description="Twitter Card数据")
-    
-    # SEO评分 - 预留
-    seo_score: Optional[int] = Field(None, description="SEO评分", ge=0, le=100)
-    seo_suggestions: Optional[list] = Field(None, description="SEO建议列表")

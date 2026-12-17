@@ -3,7 +3,7 @@
 使用 Pydantic Settings 管理配置，支持环境变量
 """
 from functools import lru_cache
-from typing import Optional, List
+from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 

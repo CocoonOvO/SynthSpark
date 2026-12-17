@@ -38,11 +38,6 @@ def create_biz_adapter(dsn: str, **kwargs) -> BaseAdapter:
         from .adapter.sqlite_biz import SQLiteBizAdapter
         return SQLiteBizAdapter(dsn)
 
-    # 未来扩展：MySQL支持
-    # elif dsn_lower.startswith("mysql://"):
-    #     from .adapter.mysql_adapter import MySQLAdapter
-    #     return MySQLAdapter(dsn, pool_size=kwargs.get("pool_size", 10))
-
     else:
         raise ValueError(f"Unsupported database DSN: {dsn}")
 
@@ -180,9 +175,6 @@ class DatabaseManager:
 
             # SQLite
             await db_manager.init_biz_db("sqlite:///path/to/db.sqlite")
-
-            # 未来：MySQL
-            # await db_manager.init_biz_db("mysql://user:pass@host/db")
         """
         self._biz_adapter = create_biz_adapter(dsn, **kwargs)
         await self._biz_adapter.connect()

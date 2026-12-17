@@ -2,7 +2,6 @@
 XSS防护工具单元测试
 测试HTML净化、标签过滤、URL清理等功能
 """
-import pytest
 from app.utils.xss_guard import (
     sanitize_html,
     remove_disallowed_tags,

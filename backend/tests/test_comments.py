@@ -341,9 +341,6 @@ async def test_create_anonymous_comment_invalid_email(client: AsyncClient):
 async def test_anonymous_comment_daily_limit(client: AsyncClient, monkeypatch):
     """测试匿名评论每日上限（触发429）"""
     import random
-    from app.routers.comments import (
-        ANONYMOUS_COMMENT_DAILY_LIMIT, ANONYMOUS_COMMENT_MIN_INTERVAL
-    )
     # 收紧限流参数便于测试：每日上限2条、关闭间隔限制
     monkeypatch.setattr("app.routers.comments.ANONYMOUS_COMMENT_DAILY_LIMIT", 2)
     monkeypatch.setattr("app.routers.comments.ANONYMOUS_COMMENT_MIN_INTERVAL", 0)
@@ -382,9 +379,6 @@ async def test_anonymous_comment_daily_limit(client: AsyncClient, monkeypatch):
 async def test_anonymous_comment_min_interval(client: AsyncClient, monkeypatch):
     """测试匿名评论最小间隔（触发429）"""
     import random
-    from app.routers.comments import (
-        ANONYMOUS_COMMENT_DAILY_LIMIT, ANONYMOUS_COMMENT_MIN_INTERVAL
-    )
     # 收紧限流参数便于测试：每日上限调大、间隔设为1小时
     monkeypatch.setattr("app.routers.comments.ANONYMOUS_COMMENT_DAILY_LIMIT", 100)
     monkeypatch.setattr("app.routers.comments.ANONYMOUS_COMMENT_MIN_INTERVAL", 3600)
@@ -421,9 +415,6 @@ async def test_anonymous_comment_min_interval(client: AsyncClient, monkeypatch):
 @pytest.mark.asyncio
 async def test_logged_in_comment_not_rate_limited(client: AsyncClient, auth_headers, monkeypatch):
     """测试登录用户评论不受匿名限流影响"""
-    from app.routers.comments import (
-        ANONYMOUS_COMMENT_DAILY_LIMIT, ANONYMOUS_COMMENT_MIN_INTERVAL
-    )
     # 收紧匿名限流：每日上限1条、关闭间隔，登录用户应完全不受影响
     monkeypatch.setattr("app.routers.comments.ANONYMOUS_COMMENT_DAILY_LIMIT", 1)
     monkeypatch.setattr("app.routers.comments.ANONYMOUS_COMMENT_MIN_INTERVAL", 0)

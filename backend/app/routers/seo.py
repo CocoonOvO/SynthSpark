@@ -8,8 +8,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from pydantic import BaseModel, Field
 
-from ..seo.models import SEOMetadata, SEORedirect
-from ..seo.factory import SEO_TABLE_METADATA, SEO_TABLE_REDIRECTS, get_seo_adapter
+from ..seo.factory import SEO_TABLE_METADATA, SEO_TABLE_REDIRECTS
 from ..db_manager import db_manager
 from .auth import get_current_user
 

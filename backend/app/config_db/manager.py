@@ -3,9 +3,9 @@
 管理SQLite配置数据库的初始化、连接和操作
 """
 import json
+import logging
 import sqlite3
 import secrets
-from datetime import datetime
 from pathlib import Path
 from typing import Optional, List, Any, Dict
 from contextlib import contextmanager
@@ -14,6 +14,8 @@ from .models import (
     ConfigAdmin, DatabaseConfig, SystemConfig, ConfigAuditLog,
     DEFAULT_SYSTEM_CONFIGS, DEFAULT_ADMIN, DatabaseType
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ConfigDBManager:
@@ -202,8 +204,8 @@ class ConfigDBManager:
                     (DEFAULT_ADMIN["username"], password_hash)
                 )
                 # 记录安全警告日志
-                print("[SECURITY WARNING] 已创建默认超管账号 admin / 123456")
-                print("[SECURITY WARNING] 请立即登录并修改默认密码！")
+                logger.warning("[SECURITY WARNING] 已创建默认超管账号 admin / 123456")
+                logger.warning("[SECURITY WARNING] 请立即登录并修改默认密码！")
             
             # 检查是否已有系统配置
             cursor = conn.execute("SELECT COUNT(*) as count FROM system_configs")
@@ -314,6 +316,29 @@ class ConfigDBManager:
     
     # ========== 数据库配置管理 ==========
     
+    def _row_to_database_config(self, row: sqlite3.Row) -> DatabaseConfig:
+        return DatabaseConfig(
+            id=row["id"],
+            name=row["name"],
+            db_type=DatabaseType(row["db_type"]),
+            host=row["host"],
+            port=row["port"],
+            database=row["database"],
+            db_schema=row["schema"] if "schema" in row.keys() else "public",
+            username=row["username"],
+            password=row["password"],
+            url=row["url"],
+            pool_size=row["pool_size"],
+            max_overflow=row["max_overflow"],
+            pool_timeout=row["pool_timeout"],
+            is_active=bool(row["is_active"]),
+            is_connected=bool(row["is_connected"]),
+            last_connected_at=row["last_connected_at"],
+            connection_error=row["connection_error"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"]
+        )
+
     def get_database_config(self, name: str = "default") -> Optional[DatabaseConfig]:
         """获取数据库配置"""
         with self._get_conn() as conn:
@@ -326,27 +351,7 @@ class ConfigDBManager:
             if row is None:
                 return None
             
-            return DatabaseConfig(
-                id=row["id"],
-                name=row["name"],
-                db_type=DatabaseType(row["db_type"]),
-                host=row["host"],
-                port=row["port"],
-                database=row["database"],
-                db_schema=row["schema"] if "schema" in row.keys() else "public",
-                username=row["username"],
-                password=row["password"],
-                url=row["url"],
-                pool_size=row["pool_size"],
-                max_overflow=row["max_overflow"],
-                pool_timeout=row["pool_timeout"],
-                is_active=bool(row["is_active"]),
-                is_connected=bool(row["is_connected"]),
-                last_connected_at=row["last_connected_at"],
-                connection_error=row["connection_error"],
-                created_at=row["created_at"],
-                updated_at=row["updated_at"]
-            )
+            return self._row_to_database_config(row)
     
     def get_active_database_config(self) -> Optional[DatabaseConfig]:
         """获取启用的数据库配置"""
@@ -359,27 +364,7 @@ class ConfigDBManager:
             if row is None:
                 return None
             
-            return DatabaseConfig(
-                id=row["id"],
-                name=row["name"],
-                db_type=DatabaseType(row["db_type"]),
-                host=row["host"],
-                port=row["port"],
-                database=row["database"],
-                db_schema=row["schema"] if "schema" in row.keys() else "public",
-                username=row["username"],
-                password=row["password"],
-                url=row["url"],
-                pool_size=row["pool_size"],
-                max_overflow=row["max_overflow"],
-                pool_timeout=row["pool_timeout"],
-                is_active=bool(row["is_active"]),
-                is_connected=bool(row["is_connected"]),
-                last_connected_at=row["last_connected_at"],
-                connection_error=row["connection_error"],
-                created_at=row["created_at"],
-                updated_at=row["updated_at"]
-            )
+            return self._row_to_database_config(row)
     
     def save_database_config(self, config: DatabaseConfig) -> int:
         """保存数据库配置

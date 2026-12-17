@@ -2,7 +2,6 @@
 Slug工具单元测试
 测试slug生成、验证、唯一性保证等功能
 """
-import pytest
 from app.utils.slug import (
     generate_base_slug,
     ensure_unique_slug,

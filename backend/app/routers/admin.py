@@ -741,7 +741,6 @@ async def get_database_config(
     }
 )
 async def connect_database(
-    request: Request,
     admin: ConfigAdmin = Depends(require_config_admin)
 ) -> Dict[str, Any]:
     """
@@ -750,7 +749,6 @@ async def connect_database(
     用于配置数据库后手动建立连接。
     
     Args:
-        request: FastAPI请求对象
         admin: 当前登录的超管（通过依赖注入获取）
         
     Returns:
@@ -1317,7 +1315,6 @@ async def switch_database(
         HTTPException: 500 - 切换失败
     """
     from ..db_initializer import DatabaseInitializer
-    from ..adapter.postgres_adapter import PostgresAdapter
     
     settings = get_settings()
     try:
@@ -1359,11 +1356,6 @@ async def switch_database(
                 is_active=True
             )
         
-        # 关闭现有连接
-        postgres_adapter = getattr(request.app.state, "postgres_adapter", None)
-        if postgres_adapter is not None:
-            await postgres_adapter.disconnect()
-            request.app.state.postgres_adapter = None
         
         # 创建数据库初始化器
         initializer = DatabaseInitializer(new_config)

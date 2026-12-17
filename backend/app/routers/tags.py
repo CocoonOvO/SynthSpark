@@ -2,6 +2,7 @@
 标签路由模块
 处理标签的CRUD操作
 """
+import logging
 from datetime import datetime, timezone
 from typing import Annotated, List, Optional
 from uuid import uuid4
@@ -12,6 +13,8 @@ from ..db_manager import db_manager
 from ..models.tag import Tag, TagCreate
 from ..models.user import User
 from .auth import get_current_active_user
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -28,7 +31,7 @@ async def _published_tag_counts() -> Optional[dict[str, int]]:
         if result.get("success"):
             return {str(k): int(v) for k, v in (result.get("counts") or {}).items()}
     except Exception as e:
-        print(f"[标签计数] 实时统计失败，回退缓存列: {e}")
+        logger.warning(f"[标签计数] 实时统计失败，回退缓存列: {e}")
     return None
 
 
@@ -69,7 +72,7 @@ async def list_tags(
         raise
     except Exception as e:
         # 实时统计这条 SQL 出问题（例如旧库缺 post_tags）时退回缓存列，不让列表整页空掉
-        print(f"[标签列表] 实时统计失败，回退缓存列: {e}")
+        logger.warning(f"[标签列表] 实时统计失败，回退缓存列: {e}")
         result = await db_manager.db.find(
             "tags",
             limit=limit,
