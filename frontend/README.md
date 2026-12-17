@@ -21,6 +21,7 @@ Vue3 + TypeScript + Vite
 
 ```
 src/
+├── __tests__/        # vitest 单测与 setup（npm run test:unit）
 ├── api/              # 后端 API 封装（旧前端，与后端的差异见 API-SURFACE.md 第 14 节）
 ├── components/       # 组件
 │   ├── common/       # 通用组件（按钮 / 卡片 / 代码块）
@@ -158,6 +159,8 @@ themeStore.setTheme('theme-id')
 ```
 
 默认主题：由站点配置 `site.defaultTheme` 控制（仅首次访问用户生效）。
+
+> 历史设计稿：[`docs/theme-system-design.md`](docs/theme-system-design.md)（已被现行自动发现主题系统取代，仅作历史记录，不代表现状）。
 
 ---
 

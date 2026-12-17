@@ -17,6 +17,7 @@
 | **新前端架构** | [design/icespark-ARCHITECTURE.md](design/icespark-ARCHITECTURE.md) | 新前端开发者 | icespark 的设计与决策记录：每轮口径、偏差记账、门与验收 |
 | **样机记录** | [design/README.md](design/README.md) | 设计 · 前端 | 冻结样机的历史决议、验收数据与踩坑记录 |
 | **旧前端文档** | [frontend/README.md](frontend/README.md) | 旧前端开发者 | 旧前端的开发规范、主题系统与组件说明 |
+| **前端接口清单** | [frontend/API-SURFACE.md](frontend/API-SURFACE.md) | 前端开发者 · 联调 | icespark 接口基线清单；§14 含旧前端 `src/api` 与后端不一致清单 |
 
 > **Agent 提示**：首次接入项目请先阅读 [AGENTS.md](AGENTS.md)（本地 Agent 唯一指导文件）；远端 Agent 的接口用法见 `SKILL.md`。
 
@@ -69,7 +70,9 @@ SynthSpark/
 │   │   ├── utils/              # 工具模块
 │   │   ├── app.py              # FastAPI 应用实例
 │   │   ├── config.py           # 配置管理
+│   │   ├── db_initializer.py   # 数据库建库 / 建表检查与初始化
 │   │   ├── db_manager.py       # 数据库管理
+│   │   ├── dependencies.py     # FastAPI 依赖（配置库超管校验、业务库未配置异常等）
 │   │   └── main.py             # 应用入口（含 /skill.md 与服务挂载注册）
 │   ├── tests/                  # pytest 用例
 │   ├── pyproject.toml          # 依赖声明（uv）
@@ -78,6 +81,7 @@ SynthSpark/
 │
 ├── frontend/                   # 旧 Vue3 前端
 │   ├── src/
+│   │   ├── __tests__/          # vitest 单测与 setup（npm run test:unit）
 │   │   ├── api/                # API 接口
 │   │   ├── components/         # 组件
 │   │   ├── composables/        # 组合式函数
@@ -93,6 +97,7 @@ SynthSpark/
 │   │   ├── views/              # 页面
 │   │   └── main.ts             # 入口
 │   ├── public/                 # 站点配置模板与静态资源
+│   ├── scripts/                # 站点配置初始化脚本（init-site-config.mjs）
 │   └── e2e/                    # Playwright 用例
 │
 ├── icespark/                   # 新 Vue3 前端（独立 app）
@@ -189,7 +194,7 @@ npm run dev
 ```bash
 cd backend && uv run pytest          # 后端；测试库连接串由 TEST_DATABASE_URL 提供
 cd frontend && npm run test:unit     # 旧前端单测（vitest）
-cd icespark && npm run check         # 新前端八道门：独立性 / 配色 / 单测 / lint / 契约 / 类型 / 预算
+cd icespark && npm run check         # 新前端八道门：独立性 / 配色 / 单测 / oxlint / eslint / 契约 / 类型 / 预算
 ```
 
 > 已知既有失败、E2E 跑法（旧前端 Playwright、icespark 的 chromium + preview 两个 project）见 [AGENTS.md §6](AGENTS.md)。
@@ -202,7 +207,7 @@ cd icespark && npm run check         # 新前端八道门：独立性 / 配色 /
 |------|------|------|
 | 后端 API | 8002 | 主业务接口；`/api/docs` 仅在 `DEBUG_MODE=true` 时可用 |
 | 新前端开发（默认） | 5174 | `icespark/` 的 Vite 开发服务器（固定端口、`strictPort`） |
-| 新前端产物预览 | 4175 | `cd icespark && npx vite preview`，同样代理 `/api` 到 8002 |
+| 新前端产物预览 | 4175 | `cd icespark && npm run build && npx vite preview --port 4175 --strictPort`，同样代理 `/api` 到 8002 |
 | 旧前端开发（按需） | 5173 | `frontend/` 的 Vite 开发服务器（不默认启动） |
 | 设计样机（按需） | 5173 | 与旧前端共用 Vite 默认端口，二选一，不默认启动 |
 
@@ -294,6 +299,8 @@ cd icespark && npm run check         # 新前端八道门：独立性 / 配色 /
 
 ## 更新日志
 
+> 以下为历史条目，按当时口径保留；旧路径/名称以当时为准。例如 2026-08-07 的 `src/config/themes.ts` 现已不存在，现行主题元数据见 `frontend/src/themes/index.ts`。
+
 ### 2026-12-15
 - 开发端口统一：后端 8002、新前端 icespark 5174（固定端口、`strictPort`）、产物预览 4175；旧前端/样机按需 5173
 - AGENTS.md 增加开发环境约定：启动前查占用、已有实例复用、避免重复启动；修正开发端口说明中的错误占用说法
@@ -308,7 +315,7 @@ cd icespark && npm run check         # 新前端八道门：独立性 / 配色 /
 - **站点可配置**：后台管理页（Profile「站点设置」tab，超管交互式编辑）+ 文件覆盖双方式，三级优先级（后台 > 文件 > 内置默认），配置持久化于 `config.db`
 - **默认主题可配置**：`site.defaultTheme` 控制首次访问用户的默认主题（已选过主题的用户不受影响）
 - 页脚 logo 与站点名联动；页脚支持链接组与备案号配置
-- 主题元数据重构：`src/config/themes.ts` 单一数据源（名称/图标/分类）
+- 主题元数据重构：`src/config/themes.ts` 单一数据源（名称/图标/分类；历史路径，现行主题元数据见 `frontend/src/themes/index.ts`）
 - 清理 5 个未使用的空壳组件；E2E 改用 Playwright 内置 chromium（锁定 1.61.1，匹配本机浏览器缓存）
 
 ### 2026-03-16

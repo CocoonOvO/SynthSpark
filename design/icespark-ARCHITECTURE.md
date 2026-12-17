@@ -3,8 +3,8 @@
 > 这份文档是**决定记录**，也是后续开发的**可执行约束**。
 > 第 3 节里的每一条都会落成 `scripts/` 下的脚本和 `e2e/` 下的用例，不是建议。
 >
-> 状态：**P0 骨架 + P1 设计系统已落地**（`icespark/` 独立 app · 构建 / 类型检查 / 六段门 / e2e 全绿，
-> 见 §13、§14）；P2 交互内核起进入真实页面开发。`design/icespark-prototype/` 仍留作视觉与交互的参考实现。
+> 状态：**持续追加的决策记录**（截至 §70，2026-10-27）：每轮口径、偏差、门与验收按轮次记在下面各节，
+> **现行口径以最新章节与 `AGENTS.md` 为准**；`design/icespark-prototype/` 仍留作视觉与交互的冻结参考实现。
 
 ---
 
@@ -27,7 +27,7 @@
    - `src/utils/` 只有 1 个文件（hljs 语言表）
    - `src/composables/` 只有 1 个文件（milkdown 主题）
    - `src/effects/` 是十几个行的玩具
-   - `src/themes/` 11 套主题是旧前端专属
+   - `src/themes/` 10 套主题是旧前端专属
    → 要么是**派生物**，要么是**旧架构专属**，没有一个是真正的通用件。
 4. **旧前端最终会被本前端替换**，把新前端绑到一个将死的目录上没有收益。
 
@@ -1661,7 +1661,7 @@ P0–P3 期间的 `NotFoundView` 是占位皮肤（约 19 行），本轮按**�
 3. **四张页面都没有真账号跑过一遍**：e2e 全程打桩（不写死凭据），
    「整份写回不丢段」「保存成功」这类路径缺一次真实后端的旁证（§23.5 的取舍）。
 4. **`/admin/site` 没做 `defaultTheme` 下拉**：icespark 的配色走 `styles/tokens.ts`，
-   与旧前端 11 套主题不是一回事，它作为普通字段 / 整段 JSON 可编辑。
+   与旧前端主题（当时记为 11 套，现为 10 套）不是一回事，它作为普通字段 / 整段 JSON 可编辑。
 5. 「我的文章 / 草稿」与 `/write` 已在 **P6 落地**（编辑器形态改为 E2，不迁 Milkdown，见 §28.9）；
    字体子集化与 highlight.js 的 DOMPurify `span` 白名单仍在 **P7**。
 
@@ -4332,6 +4332,9 @@ C 不做键盘路径。用户选 **A**。
 
 ## 67. 点阵头像：**不做后端接口**，由 icespark 自己的路由管（2026-10-05，已实施）
 
+> **本节结论已被 §70 取代（2026-10-27）**：点阵头像现已迁到后端内置服务 `/api/services/avatar/`（默认关闭），
+> 数据存 `backend/avatars.local.json`。下面保留当时的取舍与实现记录，现行口径见 §70。
+
 §66 那版方案（后端加 `users.avatar_pixels` + 词表 + 校验）**用户否掉了**，理由记在下面 ——
 这条理由比方案本身重要，别过一阵又绕回来。
 
@@ -4390,7 +4393,9 @@ C 不做键盘路径。用户选 **A**。
 
 不是 `/avatar` 的请求原样 `next()`，所以它和静态资源、SPA 回退、`/api` 代理并存（都实测过）。
 
-### 67.3 存储：`icespark/avatars.local.json`（**不入库**，已 gitignore）
+### 67.3 存储：`icespark/avatars.local.json`（**不入库**，已 gitignore）—— **已迁至 `backend/avatars.local.json`，见 §70.3**
+
+> 以下为当时的前端存储实现；2026-10-27 起存储路径为 `backend/avatars.local.json`，行为以 §70.3 为准。
 
 ```json
 { "version": 1,
@@ -4772,7 +4777,7 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
 
 ### 70.1 落点：`/api/services/avatar/`，默认关闭
 
-用仓库自带的服务挂载框架（§7.4 / `backend/app/services/README.md`），新增一个
+用仓库自带的服务挂载框架（`AGENTS.md` §7.4 / `backend/app/services/README.md`），新增一个
 **内置服务来源** `backend/app/services/builtin/`：
 
 | 来源 | 入库 | 加载方式 | 默认状态 |
