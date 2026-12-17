@@ -3,6 +3,8 @@
 > 本文从 `master` 后端代码实测整理，作为 **icespark** 新前端的接口契约与交接依据；2026-12-07 在 base `8486a2e1` 上重新核对了一遍，随后在最终集成树 `9948ca9f` 上补核了文章可见性与 `/api/admin/database/test` 的鉴权/限流口径。
 > 后端权威定义在 `backend/app/routers/`，接口文档在 `DEBUG_MODE=true` 时可用 `GET /api/docs` 查看。
 > 现有 `frontend/src/api/` 是旧前端的封装，存在若干与后端不一致之处，见 [第 14 节](#14-旧前端-srcapi-与后端不一致清单)。
+>
+> **历史快照（2026-12-17 注）**：本文是 2026-12-07 时点的记录，仅作历史核对；旧前端 `frontend/` 已冻结保留（不修 §14 的 20 条漂移）。现行接口契约以仓库根 `SKILL.md`、`AGENTS.md` 与 `icespark/src/api/schema.d.ts` 为准：SEO 模块已下线（§11 仅历史）、MySQL 已移除、SQLite 业务库已补齐，认证/错误语义/分页/计数等口径也有变化。
 
 ---
 
@@ -260,8 +262,10 @@ URL 规则：`http(s)://` 绝对链接，或 `/` 开头的站内路径（可指�
 
 ## 11. SEO（旧前端与 icespark 都尚未调用）
 
+> **2026-12-17 更新**：SEO 模块已整体下线，`/api/seo/*`、`SEOInterceptor`、`SEO_ENABLED` 均已移除；本节仅作历史记录。
+
 `/api/seo/metadata`（GET 列表 / POST 新建 / GET|PUT|DELETE `/{slug}`）、`/api/seo/redirects`（GET / POST / GET|PUT|DELETE `/{old_slug}`）、`/api/seo/stats`。
-读接口公开，写接口需登录。注意：`SEOInterceptor` 中间件与新版 starlette 不兼容（`test_seo` 的已知失败，见仓库根 `AGENTS.md` 第 6 节），开启 `SEO_ENABLED` 前需先处理。
+读接口公开，写接口需登录。（历史注：当时 `SEOInterceptor` 与新版 starlette 不兼容并有 `test_seo` 已知失败；2026-12-17 起 SEO 模块与相关测试已整体移除，见 `AGENTS.md` §6。）
 
 ---
 

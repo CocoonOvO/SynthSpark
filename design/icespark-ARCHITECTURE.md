@@ -3,7 +3,7 @@
 > 这份文档是**决定记录**，也是后续开发的**可执行约束**。
 > 第 3 节里的每一条都会落成 `scripts/` 下的脚本和 `e2e/` 下的用例，不是建议。
 >
-> 状态：**持续追加的决策记录**（截至 §70，2026-10-27）：每轮口径、偏差、门与验收按轮次记在下面各节，
+> 状态：**持续追加的决策记录**（截至 §71，2026-12-17）：每轮口径、偏差、门与验收按轮次记在下面各节，
 > **现行口径以最新章节与 `AGENTS.md` 为准**；`design/icespark-prototype/` 仍留作视觉与交互的冻结参考实现。
 
 ---
@@ -20,7 +20,7 @@
 理由不是洁癖，而是"复用 api"这个方向本身错了：
 
 1. **API 层的真相来源是后端，不是旧前端。**
-   后端在 `/api/openapi.json` 暴露 63 paths / 50 schemas / 80 个带 200 响应体 schema 的 operation。
+   后端在 `/api/openapi.json` 暴露 63 paths / 50 schemas / 80 个带 200 响应体 schema 的 operation（2026-12-17 最终为 **59 paths / 79 operations / 50 schemas**：SEO 下线、MySQL 移除等后端口径变化见 §71）。
 2. **旧前端的 `src/api` 是从后端派生的产物**，且 `frontend/API-SURFACE.md` 已记录 **20 处不匹配**。
    复用它 = 连它的错误一起继承。
 3. **旧前端里除 api/config 外没有值得共享的东西**（已逐个核对）：
@@ -150,6 +150,8 @@ icespark/
 | **P7 收尾** ⬜ | — | **未开工**：字体子集化（§14.5）、highlight.js + DOMPurify `span` 白名单、meta / JSON-LD / sitemap、axe 审计、预渲染、性能预算门 |
 
 覆盖率口径：旧前端 11 个视图（`frontend/src/views/`）**全部有着落** —— 10 个已迁移或按用户裁定换形态落地（SearchResultsView → 菜单弹窗、LoginView → 外壳弹窗），最后一个是 `PostEditView`，P6 以 E2 形态（源码 + 实时预览）落地到 `WriteView.vue`，旧 `MilkdownEditor.vue` 按裁决不迁（编辑器形态由用户选 E2）。icespark 现有 12 个视图共 11,015 行。
+
+> **后续轮次取代注记（2026-12-17，§71）**：P4 的「不建独立搜索页」已被推翻——FE-06 新增独立 `/search` 页（暂停菜单保留 6 条文章速查 + 「查看全部结果」入口）；P7 表中部分项也已后续落地（性能预算门见 §30、axe 审计见 §33、字体 preload / sanitize 缓存等），字体子集化与预渲染仍未做。旧前端现已冻结保留、不再维护；本节表格保留当时决策记录，不改写。
 
 ---
 
@@ -4858,3 +4860,59 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
     无令牌 401 / 假令牌 401 / `skill.md` 两种大小写都是 `text/plain` 且正文含四个端点）。
   - **默认关闭**：6 passed / 1 skipped，其余 UI 用例（打桩）全绿 —— 退化路径不影响编辑与展示。
 - 单测 112 条通过；`vue-tsc`、oxlint、eslint 干净。
+
+---
+
+## 71. 最终优化批：后端契约收口 + 前端体验与 E2E 工程化（2026-12-17）
+
+> 本轮覆盖 FE-02 / FE-04 / FE-05 / FE-06 / FE-07 / FE-08 / FE-09 / FE-14 / FE-16 / FE-19、头像口径与登录去重，以及与之联动的后端平台/契约改动（认证安全、错误语义、计数口径、搜索分页、上传下载安全、配置库 WAL、SEO 下线、MySQL 移除、SQLite 补齐、测试基础设施）。旧前端 `frontend/` 按主人决策**冻结保留**（线上是 icespark，不修 20 条契约漂移）；冻结样机不改。历史章节保留当时口径，本节记录后续取代与新口径。
+
+### 71.1 后端平台与契约联动
+
+- **SEO 下线 / MySQL 移除 / SQLite 补齐**：SEO 模块（路由、中间件、表、配置项、相关测试）整体移除，OpenAPI 从 63 paths / 89 operations 降为 59 / 79；`DatabaseType` 只保留 `postgresql` / `sqlite`，MySQL 半成品分支与错误信息清理；`SQLiteBizAdapter` 补齐全部表（含 comments/likes）与契约，已知差异：无 schema/INET/JSONB 原生类型、搜索用 LIKE、单写者、`:memory:` 不能后台初始化、`/admin/database/test` 仅 PG。
+- **配置真相与日志/错误**：`Settings` 是进程级配置唯一来源（`DEBUG_MODE` 默认 **false**、`LOG_LEVEL`、`TRUSTED_PROXIES`、`ALLOWED_ORIGINS`、`MAX_UPLOAD_SIZE`、`UPLOAD_DIR`、限流档）；配置库 `system_configs` 只承载 `site_config` 与 `jwt_secret_key`（旧 `allowed_upload_types` 等键不再生效）；`errors.py` 统一 `AppError`/集中映射（DB 故障 503、唯一/FK 冲突 409、数据格式 400、其余 500；DEBUG 才带脱敏详情）；`logging_config.py` 统一日志与脱敏，`backend/app` 移除 `print`；访问日志改用统一 `get_client_ip`。
+- **认证安全**：密码改 bcrypt（12 rounds、72 字节截断），旧 `salt$sha256` 登录成功时透明升级，明文回退移除；业务库用户令牌加 `token_version`（logout/改密/重置递增 → 旧 access+refresh 立即失效，旧无版本 token 按 0 兼容）；`/auth/refresh` 与 `/auth/password/reset` 推荐 JSON body、保留 query 兼容；登录响应 `LoginResponse` 直接含 `user`；`/admin/login` 限流；配置库超管新增 `POST /api/admin/password/change`（清 `is_default`、写审计；不强制拦截登录；旧超管令牌仍有效至过期）。
+- **IP / 限流 / 时区**：`TRUSTED_PROXIES` 默认空（不信任 XFF/X-Real-IP），仅直连对端可信时解析、非法头回退直连 IP 不 500，统一用于评论/点赞限流与落库、管理/站点审计、访问日志；匿名评论（24h 20 条 + 30s 间隔）与匿名点赞（每日 50 次）的检查+写入在事务内原子执行，DB 故障 503（fail-closed）；DB 写入统一 aware UTC。
+- **数据一致性与契约**：点赞以 `likes` 真实聚合为准，`posts.like_count` 缓存列在事务内同步并对账（`reconcile_like_counts`），重复点赞幂等；标签/分组展示按真实已发布关联实时统计、删除守卫按真实行数（含草稿）、删文/改分组/删用户重算分组计数；`/stats/summary` 仅统计已发布文章与活跃 Agent；搜索 `type=all` 改为五类合并流分页（`limit/offset` 作用于合并流，`total` 为各类型匹配数之和），单类型精确分页，`/posts/` 的 `tag` 过滤下推 SQL 且 `total` 一致；`Post` 增加 `like_count`、`PostListItem` 增加 `group_id`、`/posts/my` 支持 `group_id`。
+- **上传/下载与配置库**：上传按 magic-byte/内容嗅探 + 扩展名一致校验、流式累计密封限长（统一 `MAX_UPLOAD_SIZE` 10MB，超限 413）、文件名净化、路径段/符号链接/目录穿越防护、`O_EXCL` 落盘；头像上传写库成功后才清旧文件、写库失败回滚，上传即生效；点阵头像内置服务写体上限 4KB；配置库 SQLite 改持久连接 + WAL + `busy_timeout=10000ms` + 进程内 RLock，站点配置保存与审计写入同事务原子化。
+
+### 71.2 FE-02：服务端分页/筛选与 URL 口径
+
+- `/posts` 的浏览状态唯一来源仍是 URL：`?group=<分组名>&tag=<标签名>&page=<1 起页码>`（`page=1` 省略，非法/越界自动归一/收敛）；每页条数沿用偏好 4/6。**分组名在 groups 加载后映射成 `group_id`** 再请求；若名字找不到（改名/删除后的旧链接）**不静默忽略筛选**，显示「分组不存在」空态并可回全部文章；groups 读取失败有独立错误态与重试；列表错误态保留当前筛选条件可重试。`?tag=` 由服务端筛选、`total` 与列表自洽，不再有「60 条窗口」或客户端按 `group_name` 内存过滤。
+- 写作页文稿面板按状态（published/draft）+ `group_id` 服务端分页（`MY_POSTS_PAGE_SIZE=20`，加载更多按 `total`），分组改名不再让文章从面板消失；用户主页按 `total` 以 100 条/页循环取全作者已发布文章（文章数取 `total`，获赞/阅读为全部文章求和）；首页预览只取 3 条。
+
+### 71.3 FE-04 / FE-05 / FE-07：请求层、契约类型与登录去重
+
+- 请求层（FE-04）：默认 15s 超时（可配）、`AbortSignal` 取消；`ApiError` 归一化 `http / timeout / network / aborted / invalid-response`（含 200 非 JSON/非法 JSON 与网络异常）；401 走统一 `unauthorizedHandler`，auth store 仅对 401 的当前 token 登出（网络/5xx 保留本地登录态与缓存）；`fetchPost` 只对 404 回退另一路径（id/slug 形状先判，其余错误不重试）。
+- 契约类型（FE-05）：登录/刷新响应、上传、外链等改用生成契约类型（`LoginResponse`/`TokenResponse`/`UploadResponse`/`LinkPayload` 等），`ApiPath`/`apiPath()` 收口请求路径；后端补最小 `LoginResponse`/`TokenResponse` 模型。**已知边界**：前端 `client.errorMessage` 解析字符串与 422 数组 `detail`；后端统一错误处理（errors.py）后部分错误的 `detail` 是 `{message, code}` 对象，前端会回退为 `请求失败（HTTP xxx）`（待后续统一，不在本轮改产品逻辑）。
+- 登录去重（FE-07）：`POST /auth/token` 返回的 `user` 直接写 store/缓存，不再紧接 `/api/auth/me`；`loadMe` 做 in-flight 去重；`/profile` 冷启动自己取当前用户、保存资料后把返回的整份 User 同步回 auth store；登录框仍走真实 `/auth/token`。
+
+### 71.4 FE-06：真实互动、独立搜索页与边界
+
+- 文章页点赞接真实 `/api/likes/{post_id}`（状态/计数/取消；不乐观翻转，等后端返回再落 UI；匿名首次保存 `synthspark-anonymous-like-token` 并带 `X-Anonymous-Token`，登录后不发匿名头；错误 429/503 等展示文案并保留原状态）。评论接真实提交：登录/匿名（匿名必填称呼、可选邮箱）、回复（最多三层）、顶层分页「加载更多」、提交成功就地在评论树插入并更新 total/reply_count；失败不丢正文草稿；未发布文章不可评论（后端 400）。
+- 独立搜索页 `/search`（FE-06）：URL `?q=&type=all|posts|comments|users|tags|groups&page=` 为唯一真相，每页 20；`type=all` 按后端合并流分页（`total` 为各类型之和），单类型分页；URL 归一（非法 type→all、空 q、非法 page→1）；请求自增序号防竞态；错误态可重试、空态区分首页/后续页；暂停菜单保留 6 条文章速查（`searchPosts`）并新增「查看全部结果」跳 `/search`。
+- **FE-06 边界**：旧前端不补互动/搜索（冻结）；icespark 文章页评论只加载已发布文章（与后端可见性一致）；匿名评论/点赞仍受 IP 限流与 fail-closed 503 约束；搜索建议仍是轻量列表（不做独立建议页）。
+
+### 71.5 FE-08 / FE-19：资源缓存与按域数据源
+
+- `api/resources.ts` 用 `createCachedResource` 包装 groups/tags/links/stats：会话内缓存、并发共用 in-flight、`force` 强制刷新、`invalidate()` 清空；`stores/site.ts` 的站点配置加载同样 in-flight 去重，`force` 刷新失败时保留上次已命中的后台配置；`stores/content.ts` 的文章/评论/加载状态与 `postsSeq`/`postSeq` 序号防过期响应覆盖，评论加载更多失败保留已加载内容。
+- FE-19：`content` store 以 `sources` 按域记录 `loading/live/demo`（posts/post/stats/groups/tags/links），单个接口失败只降级该域，不再把整站标成 DEMO；兼容旧消费方的 `dataSource` 仅指文章列表域；`site` store 的 `live` 只表示后台配置层是否命中。旧前端 `dataSource` 语义不追溯。
+
+### 71.6 FE-14 / FE-16 / 头像口径 / 其他细节
+
+- FE-14：编辑器语言清单抽到 `signal/editor-languages.ts`（34 项下拉 = 纯文本 + 33 语言）；`signal/highlight.ts` 的 `HIGHLIGHT_LOADERS` 补齐为 34 个键（含 `shell` 别名、`powershell/dockerfile/lua/perl/r/scala/dart/elixir/haskell/clojure/julia/vim` 等），`normalizeHighlightLanguage` 处理 `js/ts/tsx/sh/c++/c#` 等别名；单测断言每个非空下拉语言都有加载器且加载器指向真实模块。
+- FE-16：默认关于页正文 `ABOUT_BODY` 按当前功能现状重写（不再写「编辑页未实现 / 显示样张 / 评论演示」）；同时清理过期 spec 注释。
+- **头像口径**：图片头像 `POST /api/upload/avatar` 上传即写 `users.avatar_url`（成功后才清旧、失败回滚），前端同步表单/基线/auth store 并提示「已上传，已立即生效」；上限与后端 `MAX_UPLOAD_SIZE` 对齐为 10MB；点阵头像服务保持默认关闭、4KB 写体上限、按 `ICESPARK_AVATAR_ENABLED` 开启与静默退化（§70 口径不变）。
+- 其它：`LinksView` 同源站内路径（含 `/`、带 query/hash）走前端路由，绝对外链与 `/api/...` 开新标签页；首页 `loadPosts(3)`；字体预加载/`MarkdownBody` sanitize 缓存等小性能项沿用前批；FE-18 大 SFC/helper 重构未做；字体子集化仍待裁定。
+
+### 71.7 FE-09：E2E 工程化
+
+- 拆成三种显式跑法与裸命令：`npm run test:e2e:dev`（`--project=chromium`，只起 5174，不构建/不碰 4175/不需要后端）、`npm run test:e2e:preview`（`scripts/e2e-preview.mjs` 查 4175 → 构建 → 只起 `vite preview` 跑 `production.spec.ts`）、`npm run test:e2e:integration`（`scripts/e2e-integration.mjs` 检 8002 + 账号 + `ICESPARK_AVATAR_ENABLED=true`，`--project=integration` 跑 `real-login.spec.ts` + `avatar-service.spec.ts`，缺前置明确 FAIL 不 skip）；裸 `npx playwright test` 仍是 chromium + preview。Playwright 1.61.1 不支持 project 级 webServer，由 `playwright.config.ts` 按目标决定顶层 webServer。
+- 默认 dev 套件（37 个 spec）/preview（1 个 spec）统一走 `e2e/test.ts` 的 auto fixture：非 integration project 自动铺 `stubFixtureApi`（站点配置/统计/头像/文章/评论/点赞/分组/标签/外链/用户/管理端配置固定夹具），各 spec 自己的 `page.route()` 后注册可覆盖夹具；**默认套件无 `test.skip`**，不再依赖本机后端/库数据/本地覆盖层；`document-title` 改为固定夹具逐字断言；`user-profile`/`pages`/`a11y-audit`/`deck-always`/`shell`/`terminology` 等去掉真实探针依赖。integration 两个 spec 不铺夹具。
+- 用例文件共 40 个（dev 37 + preview `production.spec.ts` + integration `real-login`/`avatar-service`）；旧前端 8 个 spec 冻结、不作验收门。
+
+### 71.8 门禁、验证与已知边界
+
+- `npm run check` 八段保持不变；前批 FE-10/FE-15/FE-01 口径沿用（无 `--fix` 验收、`build:only` 去重 type-check、契约生成物不含来源、`api:check` 在线/离线互认）。本轮实测（worktree，离线 spec）：`api:check` PASS（59 paths / 79 operations / 50 schemas，指纹 `sha256:f75ea392d3b1030c`）；`type-check` PASS；单测 25 文件 / 243 条 PASS；预算（2026-12-17 实测）：入口 JS 59.38/72 kB、入口 CSS 4.33/8 kB、最大懒加载块 55.48/72 kB、像素字体 738.23/800 kB、dist 总量 1456.27/2048 kB（75 个懒加载块），五项通过。
+- 后端默认门（task-62 验收）：无 8002/`SMOKE_*`/遗留 `config.db`、干净独立库下 436 passed / 38 deselected / 0 failed / 0 skipped（两次一致，约 2 分钟）；`live` 仅 `test_smoke.py` 38 条；`test_register_api` 重写为 ASGI 20 例、`test_integration` 3 例；`auth_headers`/`account_factory`/`published_post` 直接写库建号/造数据并清理。
+- **已知边界/未做**：旧前端冻结（不修漂移、旧 E2E 过时）；冻结样机不改；字体子集化未做；FE-18 未做；前端对象形态 `detail`（`{message,code}`）尚未统一提取（见 §71.3）；SQLite 语义差异见 §71.1/`AGENTS.md` §6；`frontend/API-SURFACE.md` 为历史快照，现行契约以 `SKILL.md`/`AGENTS.md` 与生成物 `schema.d.ts` 为准。

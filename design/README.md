@@ -6,6 +6,7 @@
 > 设计与偏差记录见 [`icespark-ARCHITECTURE.md`](./icespark-ARCHITECTURE.md)。
 >
 > 本文件保留样机阶段的历史决议与验收记录；其中「尚待确定」的条目已在 §8 按正式版现状逐项标注。
+> 2026-12-17 补记：正式版后续已补齐独立搜索页、真实点赞/评论、列表服务端分页等（见 `icespark-ARCHITECTURE.md` §71）；样机本身保持冻结不改。
 
 ---
 

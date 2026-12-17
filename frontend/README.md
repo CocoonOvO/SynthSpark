@@ -2,6 +2,8 @@
 
 Vue3 + TypeScript + Vite
 
+> **状态（2026-12-17）**：旧前端已**冻结保留**（默认/线上前端是 `icespark/`）；不再新增功能、不修 `API-SURFACE.md` 第 14 节的契约漂移，旧 E2E 不作为默认验收门。现行接口契约见仓库根 `SKILL.md` / `AGENTS.md` 与 `icespark/src/api/schema.d.ts`；本目录文档与 `API-SURFACE.md` 仅作历史/回滚参考。
+
 ---
 
 ## 技术栈

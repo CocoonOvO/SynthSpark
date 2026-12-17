@@ -29,6 +29,7 @@ backend/app/services/
     （`__package__` 为空，**不能写相对导入**）。
   - 同 `name` 时 builtin 先占位，impl 会被判重复并跳过。
 - 新增/修改服务后**重启后端**生效（启动时自动发现）。
+- 当前内置服务只有 `avatar`（点阵头像，默认关闭）：`ICESPARK_AVATAR_ENABLED=true` 开启；写接口请求体上限 4KB（超限 413）；存储 `backend/avatars.local.json`（可用 `AVATAR_STORE_FILE` 覆盖）；接口与用法见 `builtin/avatar.py`、`builtin/avatar-skill.md`（运行时由 `GET /api/services/avatar/skill.md` 提供）。
 
 ## 服务契约（模块级变量）
 
