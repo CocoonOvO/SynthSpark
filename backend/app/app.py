@@ -12,12 +12,11 @@ from slowapi.errors import RateLimitExceeded
 
 from .config import get_settings
 from .db_manager import db_manager
+from .logging_config import configure_logging, redact_secrets
+from .utils.ip import get_client_ip
 
-# 配置日志
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
+# 统一日志初始化（级别由 Settings.LOG_LEVEL 控制，默认 INFO）
+configure_logging()
 logger = logging.getLogger(__name__)
 
 # 创建限流器
@@ -32,7 +31,7 @@ async def lifespan(app: FastAPI):
     - 启动时: 初始化配置库(SQLite)
     - 关闭时: 清理资源
     
-    注意：业务数据库(PostgreSQL)不会自动初始化，
+    注意：业务数据库(PostgreSQL/SQLite)不会自动初始化，
     需要通过 /api/admin 接口配置后才会连接
     """
     from .config_db import config_db_manager
@@ -63,21 +62,13 @@ async def lifespan(app: FastAPI):
                     db_config.id, is_connected=True
                 )
                 
-                # 3. 初始化SEO表结构
-                try:
-                    from .seo.factory import init_seo_tables
-                    await init_seo_tables(db_manager.db)
-                    logger.info("SEO表结构初始化完成")
-                except Exception as e:
-                    logger.warning(f"SEO表结构初始化失败: {e}")
-                
                 logger.info("业务数据库连接成功")
         except Exception as e:
-            logger.warning(f"业务数据库连接失败: {e}")
-            logger.info("请使用超管账号访问 /api/admin/database 配置数据库")
+            logger.warning("业务数据库连接失败: %s", redact_secrets(str(e)))
+            logger.info("请使用配置库超管账号访问 /api/admin/database 配置数据库")
     else:
         logger.info("业务数据库未配置，请访问 /api/admin/setup-status 查看状态")
-        logger.info("使用默认超管账号 admin / 123456 登录后配置数据库")
+        logger.info("请使用配置库超管账号登录后配置业务数据库")
     
     logger.info(f"应用 {settings.APP_NAME} v{settings.VERSION} 启动成功")
     
@@ -117,14 +108,6 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # 配置SEO中间件（在CORS之后，限流之前）
-    from .seo.middleware import SEOInterceptor
-    from .seo.config import get_seo_settings
-    seo_settings = get_seo_settings()
-    if seo_settings.SEO_ENABLED:
-        app.add_middleware(SEOInterceptor)
-        logger.info("SEO中间件已启用")
-
     # 配置限流
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
@@ -141,14 +124,11 @@ def create_app() -> FastAPI:
         """
         start_time = time.time()
         
-        # 获取客户端IP
-        client_ip = request.client.host if request.client else "unknown"
-        forwarded_for = request.headers.get("X-Forwarded-For")
-        if forwarded_for:
-            client_ip = forwarded_for.split(",")[0].strip()
+        # 获取客户端IP（统一走可信代理校验逻辑，默认忽略可伪造的转发头）
+        client_ip = get_client_ip(request)
         
-        # 记录请求开始
-        logger.info(f"[{client_ip}] {request.method} {request.url.path} - 开始处理")
+        # 记录请求开始（DEBUG 级别，减少生产访问日志噪音）
+        logger.debug(f"[{client_ip}] {request.method} {request.url.path} - 开始处理")
         
         try:
             response = await call_next(request)
@@ -168,11 +148,11 @@ def create_app() -> FastAPI:
             return response
             
         except Exception as e:
-            # 记录异常
+            # 记录异常（异常文本先脱敏，避免连接串口令进入日志）
             process_time = time.time() - start_time
             logger.error(
                 f"[{client_ip}] {request.method} {request.url.path} - "
-                f"异常: {str(e)} - 耗时: {process_time:.3f}s"
+                f"异常: {redact_secrets(str(e))} - 耗时: {process_time:.3f}s"
             )
             raise
     
@@ -188,7 +168,7 @@ def create_app() -> FastAPI:
         try:
             return await call_next(request)
         except Exception as e:
-            logger.exception(f"未处理的异常: {str(e)}")
+            logger.exception("未处理的异常: %s", redact_secrets(str(e)))
             from fastapi.responses import JSONResponse
             return JSONResponse(
                 status_code=500,

@@ -203,9 +203,11 @@ class ConfigDBManager:
                     """,
                     (DEFAULT_ADMIN["username"], password_hash)
                 )
-                # 记录安全警告日志
-                logger.warning("[SECURITY WARNING] 已创建默认超管账号 admin / 123456")
-                logger.warning("[SECURITY WARNING] 请立即登录并修改默认密码！")
+                # 记录安全警告日志（不在日志中输出默认口令）
+                logger.warning(
+                    "[SECURITY WARNING] 已创建默认超管账号 %s，请首次登录后立即修改密码！",
+                    DEFAULT_ADMIN["username"],
+                )
             
             # 检查是否已有系统配置
             cursor = conn.execute("SELECT COUNT(*) as count FROM system_configs")
@@ -313,6 +315,38 @@ class ConfigDBManager:
                 (username, password_hash)
             )
             return cursor.lastrowid
+
+    def update_admin_password(
+        self, admin_id: int, password_hash: str, clear_default: bool = False
+    ) -> None:
+        """
+        更新超管密码哈希
+
+        Args:
+            admin_id: 超管ID
+            password_hash: 新密码哈希
+            clear_default: 是否同时清除默认密码标记（改密成功后传 True；
+                登录时旧哈希透明升级传 False，保留原有 is_default 状态）
+        """
+        with self._get_conn() as conn:
+            if clear_default:
+                conn.execute(
+                    """
+                    UPDATE config_admins
+                    SET password_hash = ?, is_default = 0, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (password_hash, admin_id)
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE config_admins
+                    SET password_hash = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (password_hash, admin_id)
+                )
     
     # ========== 数据库配置管理 ==========
     

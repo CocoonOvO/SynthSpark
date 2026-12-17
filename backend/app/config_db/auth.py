@@ -2,6 +2,7 @@
 配置库超管认证模块
 独立于博客用户认证，专门用于配置库超管登录和权限验证
 """
+import logging
 from datetime import datetime, timedelta, UTC
 from typing import Optional, Dict, Any
 from fastapi import Depends, HTTPException, status, Request
@@ -11,7 +12,9 @@ from pydantic import BaseModel
 
 from .manager import config_db_manager
 from .models import ConfigAdmin, SystemConfig
-from ..utils.security import verify_password
+from ..utils.security import verify_password, hash_password, needs_password_rehash
+
+logger = logging.getLogger(__name__)
 
 
 class ConfigAdminToken(BaseModel):
@@ -88,7 +91,16 @@ class ConfigAdminAuth:
         
         if not verify_password(password, admin.password_hash):
             return None
-        
+
+        # 旧版 salt$sha256 哈希：验证成功后透明升级为 bcrypt（不改 is_default）
+        if needs_password_rehash(admin.password_hash):
+            try:
+                config_db_manager.update_admin_password(
+                    admin.id, hash_password(password), clear_default=False
+                )
+            except Exception:
+                logger.warning("超管旧版密码哈希升级失败（admin_id=%s），下次登录重试", admin.id)
+
         return admin
     
     def create_access_token(
@@ -260,8 +272,8 @@ class ConfigAdminAuth:
             username=admin.username
         )
         
-        # 检查是否使用默认密码
-        is_default = getattr(admin, 'is_default', False) or admin.username == "admin"
+        # 检查是否使用默认密码（以库中 is_default 标记为准；改密成功后会被清除）
+        is_default = bool(getattr(admin, 'is_default', False))
         security_warning = None
         if is_default:
             security_warning = "警告：您正在使用默认密码，请立即修改密码以确保安全！"
@@ -293,6 +305,41 @@ class ConfigAdminAuth:
             target_type="admin",
             target_id=str(admin.id),
             ip_address=ip_address
+        )
+
+    def change_password(
+        self,
+        admin: ConfigAdmin,
+        old_password: str,
+        new_password: str,
+        ip_address: Optional[str] = None,
+    ) -> None:
+        """
+        超管修改自己的密码
+
+        - 校验旧密码，错误返回 400
+        - 新密码至少 8 位，不足返回 400
+        - 成功后写 bcrypt 哈希、清除 is_default 标记，并记录审计日志（不记录任何口令值）
+        """
+        if not old_password or not verify_password(old_password, admin.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="旧密码错误"
+            )
+        if not new_password or len(new_password) < 8:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="新密码长度不能少于8个字符"
+            )
+        new_hash = hash_password(new_password)
+        config_db_manager.update_admin_password(admin.id, new_hash, clear_default=True)
+        config_db_manager.add_audit_log(
+            admin_id=admin.id,
+            admin_username=admin.username,
+            action="change_password",
+            target_type="admin",
+            target_id=str(admin.id),
+            ip_address=ip_address,
         )
 
 

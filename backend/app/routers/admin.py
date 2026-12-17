@@ -7,6 +7,7 @@
 Attributes:
     router: FastAPI路由实例，前缀为/admin
 """
+import asyncio
 from datetime import datetime
 from typing import Optional, List, Dict, Any
 from urllib.parse import urlparse
@@ -87,6 +88,12 @@ class AdminLoginRequest(BaseModel):
     """
     username: str = Field(..., min_length=3, max_length=50, description="超管用户名")
     password: str = Field(..., min_length=1, description="密码")
+
+
+class AdminChangePasswordRequest(BaseModel):
+    """超管修改密码请求模型"""
+    old_password: str = Field(..., description="旧密码")
+    new_password: str = Field(..., description="新密码（至少 8 位）")
 
 
 class AdminLoginResponse(BaseModel):
@@ -315,7 +322,7 @@ class SwitchDatabaseResponse(BaseModel):
     "/login",
     response_model=AdminLoginResponse,
     summary="超管登录",
-    description="使用配置库超管账号登录，获取访问令牌。默认账号: admin，默认密码: 123456",
+    description="使用配置库超管账号登录，获取访问令牌",
     responses={
         200: {"description": "登录成功", "model": AdminLoginResponse},
         401: {"description": "用户名或密码错误"},
@@ -347,7 +354,9 @@ async def admin_login(
     settings = get_settings()
     try:
         ip = get_client_ip(request)
-        return config_admin_auth.login(
+        # bcrypt 校验/哈希为 CPU 密集操作，放线程池避免阻塞事件循环
+        return await asyncio.to_thread(
+            config_admin_auth.login,
             username=login_data.username,
             password=login_data.password,
             ip_address=ip
@@ -400,6 +409,46 @@ async def get_setup_status() -> SetupStatusResponse:
 
 
 # ========== 需要超管认证的接口 ==========
+
+@router.post(
+    "/password/change",
+    summary="修改超管密码",
+    description="使用配置库超管令牌修改当前超管密码；需校验旧密码，新密码至少 8 位；成功后清除默认密码标记并写审计。",
+    responses={
+        200: {"description": "修改成功"},
+        400: {"description": "旧密码错误或新密码不合要求"},
+        401: {"description": "未认证或令牌无效"}
+    }
+)
+async def change_admin_password(
+    request: Request,
+    payload: AdminChangePasswordRequest,
+    admin: ConfigAdmin = Depends(require_config_admin)
+) -> Dict[str, Any]:
+    """
+    修改当前配置库超管密码
+
+    - 需要配置库超管令牌
+    - 校验旧密码；新密码至少 8 位
+    - 成功后写 bcrypt 哈希、清除 is_default 标记（登录不再提示默认密码），并写审计日志
+    """
+    settings = get_settings()
+    try:
+        ip = get_client_ip(request)
+        # bcrypt 校验/哈希放线程池，避免阻塞事件循环
+        await asyncio.to_thread(
+            config_admin_auth.change_password,
+            admin,
+            payload.old_password,
+            payload.new_password,
+            ip
+        )
+        return {"success": True, "message": "密码修改成功"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        handle_exception(e, settings.DEBUG_MODE)
+
 
 @router.post(
     "/logout",
@@ -1336,7 +1385,8 @@ async def switch_database(
                 db_schema=switch_request.db_schema,
                 username=current_config.username,
                 password=current_config.password,
-                url=current_config.url,
+                # SQLite 切换以 database（文件路径）为准：不沿用旧 url，否则新库名被旧 url 覆盖
+                url=None if current_config.db_type == DatabaseType.SQLITE else current_config.url,
                 pool_size=current_config.pool_size,
                 max_overflow=current_config.max_overflow,
                 pool_timeout=current_config.pool_timeout,

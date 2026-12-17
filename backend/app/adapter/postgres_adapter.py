@@ -38,9 +38,10 @@ class PostgresAdapter(BaseAdapter):
     TABLE_COMMENTS = "comments"
     TABLE_LIKES = "likes"
     TABLE_EXTERNAL_LINKS = "external_links"
+    TABLE_USER_API_TOKENS = "user_api_tokens"
     
     # 所有表名列表
-    ALL_TABLES = [TABLE_USERS, TABLE_POSTS, TABLE_TAGS, TABLE_GROUPS, TABLE_POST_TAGS, TABLE_COMMENTS, TABLE_LIKES, TABLE_EXTERNAL_LINKS]
+    ALL_TABLES = [TABLE_USERS, TABLE_POSTS, TABLE_TAGS, TABLE_GROUPS, TABLE_POST_TAGS, TABLE_COMMENTS, TABLE_LIKES, TABLE_EXTERNAL_LINKS, TABLE_USER_API_TOKENS]
     
     def __init__(self, dsn: str, schema: str = "public"):
         """
@@ -85,9 +86,8 @@ class PostgresAdapter(BaseAdapter):
     # 允许的表名白名单（防止SQL注入）
     VALID_TABLES = {
         'users', 'posts', 'tags', 'groups', 'post_tags', 'comments', 'likes',
-        'seo_configs', 'seo_templates', 'seo_analyses', 'seo_reports',
-        'metadata', 'redirects'  # SEO模块相关表
-        , 'external_links'  # 外链表（工具页面）
+        'external_links',  # 外链表（工具页面）
+        'user_api_tokens',  # 用户 API 令牌表
     }
     
     def _get_table_name(self, table: str) -> str:
@@ -97,7 +97,7 @@ class PostgresAdapter(BaseAdapter):
         进行表名白名单校验，防止SQL注入攻击
         支持两种格式：
         1. 纯表名（如 'posts'）-> 返回 '{schema}.posts'
-        2. 带schema前缀（如 'seo.metadata'）-> 直接返回，只校验表名部分
+        2. 带schema前缀（如 'custom.metadata'）-> 直接返回，只校验表名部分
         """
         # 检查是否已包含schema前缀
         if '.' in table:
@@ -300,6 +300,7 @@ class PostgresAdapter(BaseAdapter):
                     agent_config JSONB,
                     is_active BOOLEAN DEFAULT TRUE,
                     is_superuser BOOLEAN DEFAULT FALSE,
+                    token_version INTEGER NOT NULL DEFAULT 0,
                     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
                 )
@@ -404,37 +405,21 @@ class PostgresAdapter(BaseAdapter):
                 )
             """)
         
-        elif name == 'metadata':
+        elif name == 'user_api_tokens':
+            # 用户 API 令牌表（与既有 PG schema 对齐；本仓库暂时没有读写接口）
             await self._execute(f"""
                 CREATE TABLE IF NOT EXISTS {full_table_name} (
                     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    resource_id VARCHAR(100) NOT NULL,
-                    resource_type VARCHAR(20) NOT NULL,
-                    slug VARCHAR(100) UNIQUE NOT NULL,
-                    meta_title VARCHAR(200),
-                    meta_description TEXT,
-                    meta_keywords VARCHAR(500),
-                    canonical_url TEXT,
-                    og_title VARCHAR(200),
-                    og_description TEXT,
-                    og_image TEXT,
+                    user_id UUID NOT NULL REFERENCES {self.schema}.users(id) ON DELETE CASCADE,
+                    name VARCHAR(100) NOT NULL,
+                    token_hash VARCHAR(255) UNIQUE NOT NULL,
+                    scopes JSONB,
+                    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
                     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE(resource_id, resource_type)
-                )
-            """)
-        
-        elif name == 'redirects':
-            await self._execute(f"""
-                CREATE TABLE IF NOT EXISTS {full_table_name} (
-                    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                    old_slug VARCHAR(100) UNIQUE NOT NULL,
-                    new_slug VARCHAR(100) NOT NULL,
-                    resource_type VARCHAR(20) DEFAULT 'post',
-                    status_code INTEGER DEFAULT 301,
-                    is_active BOOLEAN DEFAULT TRUE,
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-                    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+                    created_by UUID,
+                    revoked BOOLEAN DEFAULT FALSE,
+                    last_used_at TIMESTAMP WITH TIME ZONE,
+                    UNIQUE(user_id, name)
                 )
             """)
         
@@ -1085,8 +1070,11 @@ class PostgresAdapter(BaseAdapter):
         await self.create_table(self.TABLE_COMMENTS)
         await self.create_table(self.TABLE_LIKES)
         await self.create_table(self.TABLE_EXTERNAL_LINKS)
+        await self.create_table(self.TABLE_USER_API_TOKENS)
         # 对已存在的旧表执行幂等迁移（匿名评论支持 + 点赞/评论 IP 落库）
         await self.ensure_anonymous_features()
+        # 迁移 users.token_version（旧库默认 0；旧 token 无版本声明按 0 处理）
+        await self.ensure_token_version()
         # 幂等补建高频查询索引
         await self.ensure_indexes()
 
@@ -1144,6 +1132,20 @@ class PostgresAdapter(BaseAdapter):
         except Exception as e:
             # 迁移失败不阻塞启动，打印警告后降级（表操作由后续请求触发时再次尝试）
             logger.warning(f"[匿名评论迁移] 表结构升级失败: {e}")
+
+    async def ensure_token_version(self) -> None:
+        """
+        幂等迁移：users 表补 token_version 列（旧库默认 0）
+
+        令牌版本用于登出/改密后让旧 access/refresh 立即失效；
+        旧 token 不含版本声明时按 0 处理，与迁移后的历史行（默认 0）兼容。
+        """
+        try:
+            await self._ensure_column(
+                self.TABLE_USERS, "token_version", "token_version INTEGER NOT NULL DEFAULT 0"
+            )
+        except Exception as e:
+            logger.warning(f"[令牌版本迁移] 表结构升级失败: {e}")
     
     # ========== 业务特有方法 ==========
     
@@ -1161,6 +1163,60 @@ class PostgresAdapter(BaseAdapter):
         data["id"] = str(data["id"])
         
         return {"success": True, "data": data}
+
+    async def increment_token_version(self, user_id: str) -> dict[str, Any]:
+        """递增用户 token_version（登出时让旧 access/refresh 立即失效）"""
+        full_users = self._get_table_name(self.TABLE_USERS)
+        row = await self._fetchrow(
+            f"""
+            UPDATE {full_users}
+            SET token_version = COALESCE(token_version, 0) + 1
+            WHERE id = $1
+            RETURNING token_version
+            """,
+            user_id,
+        )
+        if row is None:
+            return {"success": False, "error": "User not found"}
+        return {"success": True, "token_version": int(row["token_version"])}
+
+    async def update_password_hash(self, user_id: str, hashed_password: str) -> dict[str, Any]:
+        """仅更新密码哈希（旧版哈希登录后透明升级为 bcrypt，不递增 token_version）"""
+        full_users = self._get_table_name(self.TABLE_USERS)
+        row = await self._fetchrow(
+            f"""
+            UPDATE {full_users}
+            SET hashed_password = $2
+            WHERE id = $1
+            RETURNING id
+            """,
+            user_id,
+            hashed_password,
+        )
+        if row is None:
+            return {"success": False, "error": "User not found"}
+        return {"success": True}
+
+    async def update_password_and_bump_token_version(
+        self, user_id: str, hashed_password: str
+    ) -> dict[str, Any]:
+        """修改密码并递增 token_version（旧 access/refresh 全部失效）"""
+        full_users = self._get_table_name(self.TABLE_USERS)
+        row = await self._fetchrow(
+            f"""
+            UPDATE {full_users}
+            SET hashed_password = $2,
+                token_version = COALESCE(token_version, 0) + 1,
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING token_version
+            """,
+            user_id,
+            hashed_password,
+        )
+        if row is None:
+            return {"success": False, "error": "User not found"}
+        return {"success": True, "token_version": int(row["token_version"])}
     
     async def get_posts_by_author(self, author_id: str, **kwargs) -> dict[str, Any]:
         """获取指定作者的文章列表"""

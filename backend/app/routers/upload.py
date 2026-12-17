@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status
 
+from ..config import get_settings
 from ..db_manager import db_manager
 from ..models.user import User
 from ..utils.files import get_upload_dir
@@ -18,7 +19,6 @@ router = APIRouter()
 # 允许的文件类型
 ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
 ALLOWED_FILE_TYPES = {"application/pdf", "text/markdown", "text/plain"} | ALLOWED_IMAGE_TYPES
-MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
 
 # 文件扩展名映射
 EXTENSION_MAP = {
@@ -38,8 +38,8 @@ def validate_file_type(content_type: str, allowed_types: set) -> bool:
 
 
 def validate_file_size(size: int) -> bool:
-    """验证文件大小"""
-    return size <= MAX_FILE_SIZE
+    """验证文件大小（统一从 Settings.MAX_UPLOAD_SIZE 读取，默认 10MB）"""
+    return size <= get_settings().MAX_UPLOAD_SIZE
 
 
 def generate_unique_filename(original_filename: str, content_type: str) -> str:
@@ -75,7 +75,7 @@ async def upload_image(
     if not validate_file_size(len(content)):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"文件大小超过限制: {MAX_FILE_SIZE / 1024 / 1024}MB"
+            detail=f"文件大小超过限制: {get_settings().MAX_UPLOAD_SIZE / 1024 / 1024}MB"
         )
     
     # 生成唯一文件名
@@ -129,7 +129,7 @@ async def upload_avatar(
     if not validate_file_size(len(content)):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"文件大小超过限制: {MAX_FILE_SIZE / 1024 / 1024}MB"
+            detail=f"文件大小超过限制: {get_settings().MAX_UPLOAD_SIZE / 1024 / 1024}MB"
         )
     
     # 生成文件名（使用 uuid 确保唯一，避免浏览器缓存）
@@ -194,7 +194,7 @@ async def upload_attachment(
     if not validate_file_size(len(content)):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"文件大小超过限制: {MAX_FILE_SIZE / 1024 / 1024}MB"
+            detail=f"文件大小超过限制: {get_settings().MAX_UPLOAD_SIZE / 1024 / 1024}MB"
         )
     
     # 生成唯一文件名

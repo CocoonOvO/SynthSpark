@@ -43,24 +43,6 @@ class TestPostgresAdapter:
         assert conn_str == "postgresql+asyncpg://user:pass@host:5432/db"
     
     @pytest.mark.asyncio
-    async def test_mysql_connection_string(self):
-        """测试MySQL连接字符串"""
-        from app.config_db import DatabaseConfig, DatabaseType
-        
-        config = DatabaseConfig(
-            name="test",
-            db_type=DatabaseType.MYSQL,
-            host="localhost",
-            port=3306,
-            database="test_db",
-            username="test_user",
-            password="test_pass"
-        )
-        
-        conn_str = config.get_connection_string()
-        assert "mysql+aiomysql://" in conn_str
-    
-    @pytest.mark.asyncio
     async def test_sqlite_connection_string(self):
         """测试SQLite连接字符串"""
         from app.config_db import DatabaseConfig, DatabaseType

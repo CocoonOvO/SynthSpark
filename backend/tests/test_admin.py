@@ -12,7 +12,7 @@ from fastapi import status
 
 from app.config import get_settings
 from app.config_db import config_db_manager
-from app.config_db.models import DEFAULT_ADMIN, DatabaseConfig, DatabaseType
+from app.config_db.models import DEFAULT_ADMIN, DatabaseConfig, DatabaseType, SystemConfig
 from app.db_manager import db_manager
 from app.main import app
 from app.routers.admin import database_test_limiter
@@ -285,7 +285,7 @@ async def test_database_test_rejects_non_postgresql_db_type(admin_client, monkey
     monkeypatch.setattr("app.adapter.postgres_adapter.PostgresAdapter", _Adapter)
     headers = await _admin_headers(admin_client)
 
-    for db_type in ("mysql", "sqlite", "oracle"):
+    for db_type in ("sqlite", "oracle"):
         response = await admin_client.post(
             _DATABASE_TEST_URL, json=_payload(db_type=db_type), headers=headers
         )
@@ -298,7 +298,7 @@ async def test_database_test_rejects_non_postgresql_db_type(admin_client, monkey
 @pytest.mark.parametrize(
     "url",
     [
-        "mysql://synthspark:secret@db.internal:3306/synthspark",
+        "mongodb://synthspark:secret@db.internal:27017/synthspark",
         "sqlite:///./synthspark.db",
         "http://127.0.0.1:8002/api/admin/setup-status",
         "file:///etc/passwd",
@@ -551,7 +551,12 @@ async def test_get_secret_system_config_forbidden(admin_client):
     assert response.status_code == status.HTTP_403_FORBIDDEN
     assert secret_value not in response.text
 
-    normal = await admin_client.get("/api/admin/configs/site_name", headers=headers)
+    # 非敏感配置可正常读取（默认种子已收敛为仅 jwt_secret_key，这里显式写入一条公共配置）
+    config_db_manager.set_system_config(SystemConfig(
+        key="public_test_key", value="SynthSpark", value_type="string",
+        description="test", category="test",
+    ))
+    normal = await admin_client.get("/api/admin/configs/public_test_key", headers=headers)
     assert normal.status_code == status.HTTP_200_OK
     assert normal.json()["value"] == "SynthSpark"
 
@@ -615,6 +620,12 @@ async def test_admin_audit_logs_pagination_bounds(admin_client):
 @pytest.mark.asyncio
 async def test_admin_configs_list_pagination_bounds(admin_client):
     headers = await _admin_headers(admin_client)
+    # 默认种子已收敛为仅敏感项 jwt_secret_key（列表默认不返回敏感项），这里显式写入两条公共配置验证分页
+    for idx in ("a", "b"):
+        config_db_manager.set_system_config(SystemConfig(
+            key=f"pagination_{idx}", value=idx, value_type="string",
+            description="", category="test",
+        ))
     for params in ({"limit": 0}, {"limit": 101}, {"limit": -1}, {"offset": -1}):
         response = await admin_client.get(
             "/api/admin/configs", params=params, headers=headers
