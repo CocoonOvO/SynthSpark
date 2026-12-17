@@ -3,9 +3,23 @@
 
 测试 /api/comments/* 相关接口
 """
+import uuid
+
 import pytest
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from fastapi import status
+
+from app.main import app
+
+
+def _unique_ip() -> str:
+    h = uuid.uuid4().hex
+    return f"2001:db8:{h[0:4]}:{h[4:8]}:{h[8:12]}:{h[12:16]}:{h[16:20]}:{h[20:24]}"
+
+
+def _client_with_ip(ip: str) -> AsyncClient:
+    """按直连对端 IP 构造客户端（默认不信任 XFF，匿名限流按直连 IP 计）"""
+    return AsyncClient(transport=ASGITransport(app=app, client=(ip, 4321)), base_url="http://test")
 
 
 # ========== 公开接口测试 ==========
@@ -285,20 +299,18 @@ async def _get_first_published_post(client: AsyncClient) -> str:
 @pytest.mark.asyncio
 async def test_create_anonymous_comment_success(client: AsyncClient):
     """测试匿名评论成功（名称必填、邮箱可选、按IP落库）"""
-    import random
     post_id = await _get_first_published_post(client)
-    # 每次运行使用随机IP，避免测试库累积数据触发限流
-    headers = {"X-Forwarded-For": f"10.10.{random.randint(1, 200)}.{random.randint(1, 200)}"}
-    response = await client.post(
-        "/api/comments",
-        headers=headers,
-        json={
-            "post_id": post_id,
-            "content": "匿名测试评论",
-            "author_name": "路人甲",
-            "author_email": "guest@example.com"
-        }
-    )
+    # 默认不信任 XFF：用独立直连 IP 的客户端，避免测试库累积数据触发匿名限流
+    async with _client_with_ip(_unique_ip()) as anon_client:
+        response = await anon_client.post(
+            "/api/comments",
+            json={
+                "post_id": post_id,
+                "content": "匿名测试评论",
+                "author_name": "路人甲",
+                "author_email": "guest@example.com"
+            }
+        )
     assert response.status_code == status.HTTP_201_CREATED
     data = response.json()
     # 作者信息为匿名名称
@@ -340,76 +352,68 @@ async def test_create_anonymous_comment_invalid_email(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_anonymous_comment_daily_limit(client: AsyncClient, monkeypatch):
     """测试匿名评论每日上限（触发429）"""
-    import random
     # 收紧限流参数便于测试：每日上限2条、关闭间隔限制
     monkeypatch.setattr("app.routers.comments.ANONYMOUS_COMMENT_DAILY_LIMIT", 2)
     monkeypatch.setattr("app.routers.comments.ANONYMOUS_COMMENT_MIN_INTERVAL", 0)
 
     post_id = await _get_first_published_post(client)
-    # 每次运行使用随机IP，避免测试库累积数据互相污染
-    headers = {"X-Forwarded-For": f"10.20.{random.randint(1, 200)}.{random.randint(1, 200)}"}
+    # 每个测试用独立直连 IP，避免测试库累积数据互相污染
+    async with _client_with_ip(_unique_ip()) as anon_client:
+        # 前两条应成功
+        for i in range(2):
+            response = await anon_client.post(
+                "/api/comments",
+                json={
+                    "post_id": post_id,
+                    "content": f"限流测试评论{i}",
+                    "author_name": "限流测试"
+                }
+            )
+            assert response.status_code == status.HTTP_201_CREATED
 
-    # 前两条应成功
-    for i in range(2):
-        response = await client.post(
+        # 第三条触发每日上限
+        response = await anon_client.post(
             "/api/comments",
-            headers=headers,
             json={
                 "post_id": post_id,
-                "content": f"限流测试评论{i}",
+                "content": "限流测试评论2",
                 "author_name": "限流测试"
             }
         )
-        assert response.status_code == status.HTTP_201_CREATED
-
-    # 第三条触发每日上限
-    response = await client.post(
-        "/api/comments",
-        headers=headers,
-        json={
-            "post_id": post_id,
-            "content": "限流测试评论2",
-            "author_name": "限流测试"
-        }
-    )
-    assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
 
 
 @pytest.mark.asyncio
 async def test_anonymous_comment_min_interval(client: AsyncClient, monkeypatch):
     """测试匿名评论最小间隔（触发429）"""
-    import random
     # 收紧限流参数便于测试：每日上限调大、间隔设为1小时
     monkeypatch.setattr("app.routers.comments.ANONYMOUS_COMMENT_DAILY_LIMIT", 100)
     monkeypatch.setattr("app.routers.comments.ANONYMOUS_COMMENT_MIN_INTERVAL", 3600)
 
     post_id = await _get_first_published_post(client)
-    # 每次运行使用随机IP，避免测试库累积数据互相污染
-    headers = {"X-Forwarded-For": f"10.30.{random.randint(1, 200)}.{random.randint(1, 200)}"}
+    # 每个测试用独立直连 IP，避免测试库累积数据互相污染
+    async with _client_with_ip(_unique_ip()) as anon_client:
+        # 第一条成功
+        response = await anon_client.post(
+            "/api/comments",
+            json={
+                "post_id": post_id,
+                "content": "间隔测试评论1",
+                "author_name": "间隔测试"
+            }
+        )
+        assert response.status_code == status.HTTP_201_CREATED
 
-    # 第一条成功
-    response = await client.post(
-        "/api/comments",
-        headers=headers,
-        json={
-            "post_id": post_id,
-            "content": "间隔测试评论1",
-            "author_name": "间隔测试"
-        }
-    )
-    assert response.status_code == status.HTTP_201_CREATED
-
-    # 第二条触发间隔限制
-    response = await client.post(
-        "/api/comments",
-        headers=headers,
-        json={
-            "post_id": post_id,
-            "content": "间隔测试评论2",
-            "author_name": "间隔测试"
-        }
-    )
-    assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        # 第二条触发间隔限制
+        response = await anon_client.post(
+            "/api/comments",
+            json={
+                "post_id": post_id,
+                "content": "间隔测试评论2",
+                "author_name": "间隔测试"
+            }
+        )
+        assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
 
 
 @pytest.mark.asyncio

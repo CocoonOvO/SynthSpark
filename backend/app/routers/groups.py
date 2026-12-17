@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from ..db_manager import db_manager
 from ..models.group import Group, GroupCreate
 from ..models.user import User
-from .auth import get_current_active_user
+from .auth import get_current_active_user, get_current_active_superuser
 
 logger = logging.getLogger(__name__)
 
@@ -244,12 +244,12 @@ async def delete_group(
 @router.post("/reorder", summary="重新排序分组")
 async def reorder_groups(
     group_orders: dict,
-    current_user: Annotated[User, Depends(get_current_active_user)]
+    current_user: Annotated[User, Depends(get_current_active_superuser)]
 ) -> List[Group]:
     """
     批量更新分组排序
 
-    - 需要登录
+    - 仅业务库超管可操作（普通登录用户返回 403）
     - 接收分组ID和排序值的映射，例如：{"group_id_1": 0, "group_id_2": 1}
     """
     if not group_orders or not isinstance(group_orders, dict):

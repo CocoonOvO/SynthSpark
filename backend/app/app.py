@@ -12,6 +12,7 @@ from slowapi.errors import RateLimitExceeded
 
 from .config import get_settings
 from .db_manager import db_manager
+from .utils.ip import get_client_ip
 
 # 配置日志
 logging.basicConfig(
@@ -141,11 +142,8 @@ def create_app() -> FastAPI:
         """
         start_time = time.time()
         
-        # 获取客户端IP
-        client_ip = request.client.host if request.client else "unknown"
-        forwarded_for = request.headers.get("X-Forwarded-For")
-        if forwarded_for:
-            client_ip = forwarded_for.split(",")[0].strip()
+        # 获取客户端IP（统一走可信代理校验逻辑，默认忽略可伪造的转发头）
+        client_ip = get_client_ip(request)
         
         # 记录请求开始
         logger.info(f"[{client_ip}] {request.method} {request.url.path} - 开始处理")
