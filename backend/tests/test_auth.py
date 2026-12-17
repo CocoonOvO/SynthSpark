@@ -55,7 +55,7 @@ async def test_login_no_data(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_login_wrong_password_format(client: AsyncClient):
-    """测试登录格式错误"""
+    """测试错误凭据登录：认证失败返回 401（不返回 500）"""
     response = await client.post(
         "/api/auth/token",
         data={
@@ -63,8 +63,7 @@ async def test_login_wrong_password_format(client: AsyncClient):
             "password": "wrong"
         }
     )
-    # 如果没有数据库，可能返回500，但格式正确
-    assert response.status_code in [status.HTTP_401_UNAUTHORIZED, status.HTTP_500_INTERNAL_SERVER_ERROR]
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.text
 
 
 @pytest.mark.asyncio

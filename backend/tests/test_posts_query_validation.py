@@ -10,7 +10,7 @@
   同时也是一条拼接面。
 
 现在的口径与 `limit` 一致：两类取值都在**进入业务逻辑之前**由 FastAPI
-校验成 422。这些用例只走参数校验，不碰数据库，因此不依赖测试库可用。
+校验成 422；合法取值则返回真实 200 分页/计数结果。
 """
 import pytest
 from httpx import AsyncClient
@@ -64,17 +64,21 @@ async def test_list_posts_rejects_sort_by_out_of_whitelist(client: AsyncClient, 
     ["updated_at", "created_at", "published_at", "view_count", "like_count"],
 )
 async def test_list_posts_accepts_whitelisted_sort_by(client: AsyncClient, sort_by: str):
-    """白名单内的排序字段必须通过参数校验（不受数据库状态影响：200 或 500 均非 422）"""
+    """白名单内的排序字段通过参数校验并返回 200 分页结果"""
     response = await client.get(f"{POSTS}?limit=1&sort_by={sort_by}")
-    assert response.status_code != status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_200_OK, response.text
+    data = response.json()
+    assert isinstance(data.get("items"), list) and isinstance(data.get("total"), int)
 
 
 @pytest.mark.asyncio
 async def test_list_posts_accepts_valid_uuid_filter(client: AsyncClient):
-    """合法 UUID 的 group_id / author_id 必须过校验（不得因参数类型被拦）"""
+    """合法 UUID 的 group_id / author_id 通过校验；不存在的 UUID 返回空结果 200"""
     for key in ("group_id", "author_id"):
         response = await client.get(f"{POSTS}?limit=1&{key}={UNKNOWN_UUID}")
-        assert response.status_code != status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert response.status_code == status.HTTP_200_OK, response.text
+        data = response.json()
+        assert data["items"] == [] and data["total"] == 0
 
 
 @pytest.mark.asyncio
@@ -86,6 +90,7 @@ async def test_count_posts_rejects_non_uuid_group_id(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_count_posts_accepts_valid_uuid_group_id(client: AsyncClient):
-    """count 接口的合法 UUID 取值不收参数校验的拦截"""
+    """count 接口合法 UUID 取值通过校验，不存在的分组计数为 0"""
     response = await client.get(f"{COUNT}?group_id={UNKNOWN_UUID}")
-    assert response.status_code != status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert response.json() == {"count": 0}

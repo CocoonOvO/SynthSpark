@@ -22,7 +22,7 @@ from app.utils.security import create_access_token
 
 @pytest.mark.asyncio
 async def test_admin_login_wrong_password(client: AsyncClient):
-    """测试超管登录密码错误"""
+    """测试超管登录密码错误（真实路由返回 401）"""
     response = await client.post(
         "/api/admin/login",
         json={
@@ -30,13 +30,13 @@ async def test_admin_login_wrong_password(client: AsyncClient):
             "password": "wrongpassword"
         }
     )
-    # 应该返回401或404（如果路由未注册）
-    assert response.status_code in [status.HTTP_401_UNAUTHORIZED, status.HTTP_404_NOT_FOUND]
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.text
+    assert "detail" in response.json()
 
 
 @pytest.mark.asyncio
 async def test_admin_login_invalid_username(client: AsyncClient):
-    """测试超管登录用户名不存在"""
+    """测试超管登录用户名不存在（真实路由返回 401）"""
     response = await client.post(
         "/api/admin/login",
         json={
@@ -44,46 +44,44 @@ async def test_admin_login_invalid_username(client: AsyncClient):
             "password": "123456"
         }
     )
-    # 应该返回401或404
-    assert response.status_code in [status.HTTP_401_UNAUTHORIZED, status.HTTP_404_NOT_FOUND]
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.text
+    assert "detail" in response.json()
 
 
 @pytest.mark.asyncio
 async def test_get_setup_status(client: AsyncClient):
-    """测试获取项目设置状态（公开接口）"""
+    """测试获取项目设置状态（公开接口，真实响应结构与当前配置库状态）"""
     response = await client.get("/api/admin/setup-status")
-    # 可能返回200或404（如果路由未注册）
-    assert response.status_code in [status.HTTP_200_OK, status.HTTP_404_NOT_FOUND]
-    
-    if response.status_code == 200:
-        data = response.json()
-        assert "config_db_initialized" in data
-        assert "has_admin_account" in data
-        assert "has_database_config" in data
-        assert "database_connected" in data
+    assert response.status_code == status.HTTP_200_OK, response.text
+    data = response.json()
+    assert data["config_db_initialized"] is True
+    assert data["has_admin_account"] is True
+    assert data["has_database_config"] is False
+    assert data["database_connected"] is False
+    assert data["database_error"] is None
 
 
 @pytest.mark.asyncio
 async def test_get_database_configs_no_auth(client: AsyncClient):
-    """测试未认证获取数据库配置列表"""
-    response = await client.get("/api/admin/database-configs")
-    # 应该返回401或404
-    assert response.status_code in [status.HTTP_401_UNAUTHORIZED, status.HTTP_404_NOT_FOUND]
+    """测试未认证获取数据库配置（真实路由 GET /api/admin/database）"""
+    response = await client.get("/api/admin/database")
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.text
+    assert "detail" in response.json()
 
 
 @pytest.mark.asyncio
 async def test_get_system_configs_no_auth(client: AsyncClient):
-    """测试未认证获取系统配置列表"""
-    response = await client.get("/api/admin/system-configs")
-    # 应该返回401或404
-    assert response.status_code in [status.HTTP_401_UNAUTHORIZED, status.HTTP_404_NOT_FOUND]
+    """测试未认证获取系统配置列表（真实路由 GET /api/admin/configs）"""
+    response = await client.get("/api/admin/configs")
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.text
+    assert "detail" in response.json()
 
 
 @pytest.mark.asyncio
 async def test_create_database_config_no_auth(client: AsyncClient):
-    """测试未认证创建数据库配置"""
+    """测试未认证创建数据库配置（真实路由 POST /api/admin/database）"""
     response = await client.post(
-        "/api/admin/database-configs",
+        "/api/admin/database",
         json={
             "name": "test_config",
             "host": "localhost",
@@ -93,26 +91,29 @@ async def test_create_database_config_no_auth(client: AsyncClient):
             "password": "test123"
         }
     )
-    assert response.status_code in [status.HTTP_401_UNAUTHORIZED, status.HTTP_404_NOT_FOUND]
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.text
+    assert "detail" in response.json()
 
 
 @pytest.mark.asyncio
 async def test_update_system_config_no_auth(client: AsyncClient):
-    """测试未认证更新系统配置"""
+    """测试未认证更新系统配置（真实路由 PUT /api/admin/configs/{key}）"""
     response = await client.put(
-        "/api/admin/system-configs/test_key",
+        "/api/admin/configs/test_key",
         json={
             "value": "test_value"
         }
     )
-    assert response.status_code in [status.HTTP_401_UNAUTHORIZED, status.HTTP_404_NOT_FOUND]
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.text
+    assert "detail" in response.json()
 
 
 @pytest.mark.asyncio
 async def test_get_audit_logs_no_auth(client: AsyncClient):
-    """测试未认证获取审计日志"""
+    """测试未认证获取审计日志（真实路由 GET /api/admin/audit-logs）"""
     response = await client.get("/api/admin/audit-logs")
-    assert response.status_code in [status.HTTP_401_UNAUTHORIZED, status.HTTP_404_NOT_FOUND]
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.text
+    assert "detail" in response.json()
 
 
 _DATABASE_TEST_URL = "/api/admin/database/test"
@@ -145,6 +146,7 @@ async def admin_client(tmp_path, monkeypatch):
     await config_db_manager.initialize()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
+    config_db_manager.close()
 
 
 def _payload(**overrides):

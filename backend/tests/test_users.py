@@ -46,12 +46,18 @@ async def test_get_current_user_no_auth(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_get_user_not_found(client: AsyncClient):
-    """测试获取不存在的用户（需要认证）"""
-    # 使用一个假的token
-    headers = {"Authorization": "Bearer fake_token"}
-    response = await client.get("/api/users/non-existent-id", headers=headers)
-    # 应该返回401或404
-    assert response.status_code in [status.HTTP_401_UNAUTHORIZED, status.HTTP_404_NOT_FOUND]
+    """测试获取不存在的用户：公开查询非法/不存在 ID → 404；受保护接口伪造 token → 401"""
+    fake_on_protected = await client.get(
+        "/api/users/me", headers={"Authorization": "Bearer fake_token"}
+    )
+    assert fake_on_protected.status_code == status.HTTP_401_UNAUTHORIZED, fake_on_protected.text
+
+    fake = await client.get(
+        "/api/users/non-existent-id", headers={"Authorization": "Bearer fake_token"}
+    )
+    assert fake.status_code == status.HTTP_404_NOT_FOUND, fake.text
+    missing = await client.get(f"/api/users/{uuid4()}")
+    assert missing.status_code == status.HTTP_404_NOT_FOUND, missing.text
 
 
 @pytest.mark.asyncio

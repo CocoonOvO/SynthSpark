@@ -10,18 +10,19 @@ from fastapi import status
 
 @pytest.mark.asyncio
 async def test_list_posts_public(client: AsyncClient):
-    """测试公开获取文章列表"""
+    """测试公开获取文章列表（真实 200 契约与响应结构）"""
     response = await client.get("/api/posts/")
-    # 如果没有数据库连接，可能返回500，但接口应该是公开的
-    assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
+    assert response.status_code == status.HTTP_200_OK, response.text
+    data = response.json()
+    assert isinstance(data.get("items"), list)
+    assert isinstance(data.get("total"), int) and data["total"] >= len(data["items"])
 
 
 @pytest.mark.asyncio
 async def test_get_post_not_found(client: AsyncClient):
-    """测试获取不存在的文章"""
+    """测试获取不存在的文章（非法/不存在 ID → 404）"""
     response = await client.get("/api/posts/non-existent-id")
-    # 如果没有数据库连接，可能返回500
-    assert response.status_code in [status.HTTP_404_NOT_FOUND, status.HTTP_500_INTERNAL_SERVER_ERROR]
+    assert response.status_code == status.HTTP_404_NOT_FOUND, response.text
 
 
 @pytest.mark.asyncio

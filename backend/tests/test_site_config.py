@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 import pytest_asyncio
 from httpx import AsyncClient, ASGITransport
+from fastapi import status
 
 from app.main import app
 from app.config_db import config_db_manager
@@ -36,7 +37,8 @@ async def http_client(monkeypatch, tmp_path):
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
 
-    # 恢复全局单例状态：下次使用真实配置库时会重新初始化
+    # 恢复全局单例状态：关闭临时连接，下次使用时按当前 db_path 重新初始化/重连
+    config_db_manager.close()
     config_db_manager._initialized = False
 
 
@@ -50,12 +52,13 @@ async def isolated_config_db(monkeypatch, tmp_path):
 
     yield
 
+    config_db_manager.close()
     config_db_manager._initialized = False
 
 
 @pytest_asyncio.fixture
 async def superuser_headers(client):
-    """创建业务库超管认证头（自建独立超管用户，避免污染其他用例）
+    """创建业务库超管认证头（自建独立超管用户，结束清理，不污染其他用例）
 
     register 接口本身需要超管权限（鸡生蛋问题），因此直接向业务库
     users 表插入超管用户，再通过登录接口换取令牌。
@@ -64,28 +67,32 @@ async def superuser_headers(client):
 
     from app.utils.security import get_password_hash
 
+    if not db_manager.is_biz_db_ready:
+        pytest.skip("业务数据库未配置（未设置 TEST_DATABASE_URL 或连接失败）")
+
     username = f"site_cfg_{uuid_mod.uuid4().hex[:8]}"
-    try:
-        # 直接插入超管用户（仅测试环境使用）
-        await db_manager.db.insert("users", {
-            "id": str(uuid_mod.uuid4()),
-            "username": username,
-            "email": f"{username}@example.com",
-            "hashed_password": get_password_hash("testpassword123"),
-            "user_type": "user",
-            "is_active": True,
-            "is_superuser": True,
-        })
-    except Exception:
-        pytest.skip("无法创建测试超管用户，数据库可能未配置")
+    inserted = await db_manager.db.insert("users", {
+        "id": str(uuid_mod.uuid4()),
+        "username": username,
+        "email": f"{username}@example.com",
+        "hashed_password": get_password_hash("testpassword123"),
+        "user_type": "user",
+        "is_active": True,
+        "is_superuser": True,
+    })
+    assert inserted.get("success"), f"测试超管创建失败: {inserted}"
+    user_id = str(inserted["data"]["id"])
 
     login = await client.post(
         "/api/auth/token",
         data={"username": username, "password": "testpassword123"}
     )
-    if login.status_code != 200:
-        pytest.skip("无法获取测试超管令牌，数据库可能未配置")
-    return {"Authorization": f"Bearer {login.json()['access_token']}"}
+    assert login.status_code == 200, f"测试超管登录失败: {login.text}"
+    try:
+        yield {"Authorization": f"Bearer {login.json()['access_token']}"}
+    finally:
+        if db_manager.is_biz_db_ready:
+            await db_manager.db.delete("users", user_id)
 
 
 # ═══════════════ 配置库管理器层（不依赖业务库） ═══════════════
@@ -176,38 +183,13 @@ async def test_put_requires_auth(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_put_forbidden_for_normal_user(client, superuser_headers):
+async def test_put_forbidden_for_normal_user(client, superuser_headers, account_factory):
     """普通用户 PUT 返回 403（非超管拒绝）"""
-    import uuid as uuid_mod
-
-    from app.utils.security import get_password_hash
-
-    # 自建普通用户（绕过 register 的超管限制）
-    username = f"site_cfg_u_{uuid_mod.uuid4().hex[:8]}"
-    try:
-        await db_manager.db.insert("users", {
-            "id": str(uuid_mod.uuid4()),
-            "username": username,
-            "email": f"{username}@example.com",
-            "hashed_password": get_password_hash("testpassword123"),
-            "user_type": "user",
-            "is_active": True,
-            "is_superuser": False,
-        })
-    except Exception:
-        pytest.skip("无法创建测试用户，数据库可能未配置")
-
-    login = await client.post(
-        "/api/auth/token",
-        data={"username": username, "password": "testpassword123"}
-    )
-    if login.status_code != 200:
-        pytest.skip("无法获取测试用户令牌，数据库可能未配置")
-
+    normal = await account_factory(prefix="site_cfg_u", is_superuser=False)
     response = await client.put(
         "/api/admin/site-config",
         json={"site_name": "测试"},
-        headers={"Authorization": f"Bearer {login.json()['access_token']}"}
+        headers=normal["headers"],
     )
     assert response.status_code == 403
 
@@ -231,7 +213,7 @@ async def test_put_non_dict_rejected(client, superuser_headers):
         json=["not", "a", "dict"],
         headers=superuser_headers
     )
-    assert response.status_code in [400, 422]
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
 
 
 @pytest.mark.asyncio

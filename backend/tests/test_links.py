@@ -46,10 +46,10 @@ def test_link_url_invalid(url: str):
 
 @pytest.mark.asyncio
 async def test_list_links_public(client: AsyncClient):
-    """测试公开获取外链列表"""
+    """测试公开获取外链列表（真实 200 列表契约）"""
     response = await client.get("/api/links/")
-    # 没有数据库连接时可能返回500或空列表
-    assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert isinstance(response.json(), list)
 
 
 @pytest.mark.asyncio
@@ -63,17 +63,15 @@ async def test_create_link_no_auth(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_create_link_invalid_url(client: AsyncClient):
-    """测试非法URL（非http/https）应被拒绝"""
+async def test_create_link_invalid_url(client: AsyncClient, account_factory):
+    """测试非法URL（非http/https）被模型校验拒绝（超管鉴权通过后精确 422）"""
+    superuser = await account_factory(is_superuser=True, prefix="link_admin")
     response = await client.post(
         "/api/links/",
-        json={"name": "危险链接", "url": "javascript:alert(1)"}
+        json={"name": "危险链接", "url": "javascript:alert(1)"},
+        headers=superuser["headers"],
     )
-    assert response.status_code in [
-        status.HTTP_422_UNPROCESSABLE_ENTITY,
-        status.HTTP_401_UNAUTHORIZED,
-        status.HTTP_500_INTERNAL_SERVER_ERROR
-    ]
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, response.text
 
 
 @pytest.mark.asyncio

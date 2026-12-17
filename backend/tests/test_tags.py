@@ -10,18 +10,17 @@ from fastapi import status
 
 @pytest.mark.asyncio
 async def test_list_tags_public(client: AsyncClient):
-    """测试公开获取标签列表"""
+    """测试公开获取标签列表（真实 200 列表契约）"""
     response = await client.get("/api/tags/")
-    # 如果没有数据库连接，可能返回500
-    assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
+    assert response.status_code == status.HTTP_200_OK, response.text
+    assert isinstance(response.json(), list)
 
 
 @pytest.mark.asyncio
 async def test_get_tag_not_found(client: AsyncClient):
-    """测试获取不存在的标签"""
+    """测试获取不存在的标签（非法/不存在 ID → 404）"""
     response = await client.get("/api/tags/non-existent-id")
-    # 如果没有数据库连接，可能返回500
-    assert response.status_code in [status.HTTP_404_NOT_FOUND, status.HTTP_500_INTERNAL_SERVER_ERROR]
+    assert response.status_code == status.HTTP_404_NOT_FOUND, response.text
 
 
 @pytest.mark.asyncio

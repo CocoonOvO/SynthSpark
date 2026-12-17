@@ -508,12 +508,8 @@ async def test_site_config_atomic_at_db_level_with_trigger(site_config_env):
         )
     try:
         r = await client.put("/api/admin/site-config", json={"site": {"name": "不应落库"}})
-        assert r.status_code in (
-            status.HTTP_400_BAD_REQUEST,
-            status.HTTP_409_CONFLICT,
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-        ), r.text
+        assert r.status_code == status.HTTP_400_BAD_REQUEST, r.text
+        assert r.json()["detail"]["code"] == "INVALID_DATA"
         assert manager.get_site_config() == original
         assert manager.count_site_config_audit_logs() == before_logs
         public = await client.get("/api/site-config")
