@@ -1,5 +1,3 @@
-import type { paths } from './schema'
-
 /**
  * API 客户端（P0 只有通用能力，业务端点函数在 P3 起按域加）。
  *
@@ -14,10 +12,6 @@ export const API_BASE = '/api'
 
 /** 登录令牌的存储键（AGENTS.md：前端存储键只允许 synthspark 写法） */
 export const TOKEN_KEY = 'synthspark-token'
-
-/** 后端契约里的全部路径（生成物） */
-export type ApiPaths = paths
-export type ApiPath = keyof paths
 
 /** 查询参数：空值会被丢掉，数组按重复键展开 */
 export type QueryValue = string | number | boolean | null | undefined | readonly (string | number)[]

@@ -122,18 +122,6 @@ export async function fetchAvatarMap(): Promise<AvatarMap> {
   return body?.avatars && typeof body.avatars === 'object' ? body.avatars : {}
 }
 
-/** 取某一个用户的点阵（公开）。没有则抛 404 的 `ApiError` */
-export async function fetchAvatarOf(username: string): Promise<AvatarSaved> {
-  const url = `${AVATAR_ENDPOINT}${encodeURIComponent(username)}`
-  let res: Response
-  try {
-    res = await fetch(url, { headers: { Accept: 'application/json' } })
-  } catch (err) {
-    throw new ApiError(0, url, null, err instanceof Error ? err.message : '取不到头像服务')
-  }
-  return (await ensureJson(res, url)) as AvatarSaved
-}
-
 /** 保存**我自己**的点阵头像；身份由服务端从令牌里解，客户端不传用户名 */
 export async function saveMyAvatar(rows: AvatarRows): Promise<AvatarSaved> {
   const url = AVATAR_ENDPOINT

@@ -20,8 +20,6 @@
 export const GRID_ROWS = 16
 /** 每行字符数（= 边长） */
 export const GRID_COLS = 16
-/** 合法字符表：调色板下标 */
-export const GRID_CHARS = '01234567'
 /** 总格子数（= 边长²） */
 export const GRID_TOTAL = GRID_ROWS * GRID_COLS
 /** 单行合法形状 */
