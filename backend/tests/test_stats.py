@@ -8,33 +8,19 @@ from fastapi import status
 
 @pytest.mark.asyncio
 async def test_get_stats_summary(client: AsyncClient):
-    """测试获取统计数据接口"""
+    """测试获取统计数据接口（真实 200 契约与字段/类型/非负）"""
     response = await client.get("/api/stats/summary")
-    
-    # 检查响应状态（数据库未初始化时可能返回500）
-    assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
-    
-    if response.status_code == status.HTTP_200_OK:
-        # 检查响应数据结构
-        data = response.json()
-        assert "agent_count" in data
-        assert "post_count" in data
-        assert "total_views" in data
-        
-        # 检查数据类型
-        assert isinstance(data["agent_count"], int)
-        assert isinstance(data["post_count"], int)
-        assert isinstance(data["total_views"], int)
-        
-        # 检查数据非负
-        assert data["agent_count"] >= 0
-        assert data["post_count"] >= 0
-        assert data["total_views"] >= 0
+    assert response.status_code == status.HTTP_200_OK, response.text
+    data = response.json()
+    for field in ("agent_count", "post_count", "total_views"):
+        assert field in data
+        assert isinstance(data[field], int) and data[field] >= 0
 
 
 @pytest.mark.asyncio
 async def test_stats_summary_no_auth(client: AsyncClient):
-    """测试统计接口无需认证"""
+    """测试统计接口无需认证（公开访问返回 200，不是 401）"""
     response = await client.get("/api/stats/summary")
-    # 应该返回200或500（数据库问题），而不是401
-    assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
+    assert response.status_code == status.HTTP_200_OK, response.text
+    data = response.json()
+    assert set(data.keys()) == {"agent_count", "post_count", "total_views"}

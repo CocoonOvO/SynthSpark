@@ -596,6 +596,7 @@ async def admin_api(tmp_path, monkeypatch):
     auth_limiter.reset()
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         yield ac
+    config_db_manager.close()
     auth_limiter.reset()
 
 

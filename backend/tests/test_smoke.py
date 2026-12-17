@@ -22,6 +22,10 @@ import uuid
 import os
 from typing import Dict, Optional
 
+# 整套冒烟测试面向运行中的 8002 服务（显式 live 集成；默认 pytest 由 marker 排除）
+# 运行方式：cd backend && uv run pytest -m live tests/test_smoke.py
+pytestmark = pytest.mark.live
+
 # ═══════════════════════════════════════════════════════════
 # 配置
 # ═══════════════════════════════════════════════════════════

@@ -3,6 +3,7 @@
 测试PostgreSQL数据库连接、适配器功能等
 """
 import pytest
+import pytest_asyncio
 import os
 
 
@@ -82,64 +83,65 @@ class TestDatabaseDependencies:
 
 
 @pytest.mark.skipif(
-    not os.getenv("TEST_POSTGRES_URL"),
-    reason="需要设置TEST_POSTGRES_URL环境变量"
+    not os.getenv("TEST_DATABASE_URL"),
+    reason="未设置 TEST_DATABASE_URL 环境变量（需独立 PostgreSQL 测试库）",
 )
 class TestRealPostgresConnection:
     """
-    真实PostgreSQL连接测试
-    
-    需要设置环境变量: TEST_POSTGRES_URL=postgresql+asyncpg://user:pass@host:5432/db
+    真实 PostgreSQL 连接测试
+
+    使用与其它 DB 用例相同的独立测试库（TEST_DATABASE_URL，应指向独立克隆库而非共享库）
     """
-    
-    @pytest.fixture
+
+    @pytest_asyncio.fixture
     async def postgres_adapter(self):
-        """创建PostgreSQL适配器"""
+        """创建并连接 PostgreSQL 适配器"""
         from app.adapter.postgres_adapter import PostgresAdapter
-        
-        dsn = os.getenv("TEST_POSTGRES_URL")
+
+        dsn = os.getenv("TEST_DATABASE_URL")
         adapter = PostgresAdapter(dsn)
         await adapter.connect()
-        
+
         yield adapter
-        
+
         await adapter.disconnect()
-    
+
     @pytest.mark.asyncio
     async def test_real_connection(self, postgres_adapter):
-        """测试真实连接"""
-        # 简单的连接测试
-        assert postgres_adapter is not None
-    
+        """真实连接验证：连接池已建立且可执行查询"""
+        assert postgres_adapter.pool is not None
+        result = await postgres_adapter.count("users")
+        assert result.get("success") is True
+        assert isinstance(result.get("count"), int) and result["count"] >= 0
+
     @pytest.mark.asyncio
     async def test_create_and_find_user(self, postgres_adapter):
-        """测试创建和查询用户"""
+        """测试创建、查询并清理用户（字段按现行 users 表契约）"""
         import uuid
-        
-        # 创建测试用户
+
         test_id = str(uuid.uuid4())
         user_data = {
             "id": test_id,
             "username": f"test_user_{test_id[:8]}",
             "email": f"test_{test_id[:8]}@example.com",
-            "password_hash": "hashed_password",
+            "hashed_password": "hashed_password",
             "display_name": "Test User",
-            "identity_type": "user",
+            "user_type": "user",
             "is_active": True,
-            "is_superuser": False
+            "is_superuser": False,
         }
-        
-        # 插入用户
-        result = await postgres_adapter.insert("users", user_data)
-        assert result["success"] is True
-        
-        # 查询用户
-        found = await postgres_adapter.get("users", test_id)
-        assert found["success"] is True
-        assert found["data"]["username"] == user_data["username"]
-        
-        # 清理
-        await postgres_adapter.delete("users", test_id)
+        try:
+            result = await postgres_adapter.insert("users", user_data)
+            assert result["success"] is True
+
+            found = await postgres_adapter.get("users", test_id)
+            assert found["success"] is True
+            assert found["data"]["username"] == user_data["username"]
+            assert found["data"]["email"] == user_data["email"]
+            assert found["data"]["user_type"] == "user"
+        finally:
+            await postgres_adapter.delete("users", test_id)
+        assert (await postgres_adapter.get("users", test_id))["success"] is False
 
 
 class TestConfigDBIntegration:

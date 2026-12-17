@@ -386,65 +386,64 @@ class TestSiteConfigAuditLog:
 
 
 class TestConfigAdminAuth:
-    """测试超管认证"""
-    
+    """测试超管认证（auth 模块注入临时配置库管理器，不依赖/污染 workdir config.db）"""
+
+    def _make_auth(self, monkeypatch, config_db_manager):
+        from app.config_db import auth as auth_module
+        from app.config_db.auth import ConfigAdminAuth
+        from app.config_db.models import DEFAULT_ADMIN
+
+        monkeypatch.setattr(auth_module, "config_db_manager", config_db_manager)
+        return ConfigAdminAuth(), DEFAULT_ADMIN
+
     @pytest.mark.asyncio
-    async def test_authenticate_admin_success(self, config_db_manager):
+    async def test_authenticate_admin_success(self, config_db_manager, monkeypatch):
         """测试超管认证成功"""
-        from app.config_db.auth import ConfigAdminAuth
-        
-        auth = ConfigAdminAuth()
-        admin = auth.authenticate_admin("admin", "123456")
-        
+        auth, default_admin = self._make_auth(monkeypatch, config_db_manager)
+        admin = auth.authenticate_admin(default_admin["username"], default_admin["password"])
+
         assert admin is not None
-        assert admin.username == "admin"
-    
+        assert admin.username == default_admin["username"]
+
     @pytest.mark.asyncio
-    async def test_authenticate_admin_wrong_password(self, config_db_manager):
+    async def test_authenticate_admin_wrong_password(self, config_db_manager, monkeypatch):
         """测试超管认证失败 - 错误密码"""
-        from app.config_db.auth import ConfigAdminAuth
-        
-        auth = ConfigAdminAuth()
-        admin = auth.authenticate_admin("admin", "wrong_password")
-        
+        auth, default_admin = self._make_auth(monkeypatch, config_db_manager)
+        admin = auth.authenticate_admin(default_admin["username"], "wrong_password")
+
         assert admin is None
-    
+
     @pytest.mark.asyncio
-    async def test_authenticate_admin_nonexistent(self, config_db_manager):
+    async def test_authenticate_admin_nonexistent(self, config_db_manager, monkeypatch):
         """测试超管认证失败 - 用户不存在"""
-        from app.config_db.auth import ConfigAdminAuth
-        
-        auth = ConfigAdminAuth()
+        auth, _ = self._make_auth(monkeypatch, config_db_manager)
         admin = auth.authenticate_admin("nonexistent", "123456")
-        
+
         assert admin is None
-    
+
     @pytest.mark.asyncio
-    async def test_create_and_verify_token(self, config_db_manager):
-        """测试创建和验证令牌"""
-        from app.config_db.auth import ConfigAdminAuth
-        
-        auth = ConfigAdminAuth()
-        
+    async def test_create_and_verify_token(self, config_db_manager, monkeypatch):
+        """测试创建和验证令牌（使用临时配置库的 jwt_secret_key 与默认超管 id）"""
+        auth, default_admin = self._make_auth(monkeypatch, config_db_manager)
+        admin = config_db_manager.get_admin_by_username(default_admin["username"])
+        assert admin is not None
+
         # 创建令牌
-        token = auth.create_access_token(admin_id=1, username="admin")
+        token = auth.create_access_token(admin_id=admin.id, username=admin.username)
         assert token is not None
         assert isinstance(token, str)
-        
+
         # 验证令牌
         payload = auth.decode_token(token)
         assert payload is not None
-        assert payload["sub"] == "1"
-        assert payload["username"] == "admin"
+        assert payload["sub"] == str(admin.id)
+        assert payload["username"] == admin.username
         assert payload["type"] == "config_admin"
-    
+
     @pytest.mark.asyncio
-    async def test_decode_invalid_token(self, config_db_manager):
+    async def test_decode_invalid_token(self, config_db_manager, monkeypatch):
         """测试验证无效令牌"""
-        from app.config_db.auth import ConfigAdminAuth
-        
-        auth = ConfigAdminAuth()
-        
-        # 验证无效令牌
+        auth, _ = self._make_auth(monkeypatch, config_db_manager)
+
         payload = auth.decode_token("invalid_token")
         assert payload is None
