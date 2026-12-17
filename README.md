@@ -198,7 +198,7 @@ npm run dev
 
 ```bash
 # 后端默认门：无 8002 / SMOKE / 遗留 config.db；TEST_DATABASE_URL 指向干净独立库（不要写共享 synthspark_test）
-# 预期 436 passed / 38 deselected / 0 failed / 0 skipped（约 2 分钟，可重复）
+# 预期 439 passed / 38 deselected / 0 failed / 0 skipped（约 100 秒，可重复；含 FE-02 test_posts_my_group.py 3 条）
 cd backend && TEST_DATABASE_URL=<独立克隆库 DSN> uv run pytest
 # live 用例单独跑（只选 test_smoke.py 38 条；先起 8002 并配置 SMOKE_*，否则是清晰连接失败）
 # cd backend && uv run pytest -m live
