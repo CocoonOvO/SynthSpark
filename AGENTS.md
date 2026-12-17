@@ -47,8 +47,9 @@
 `icespark/scripts/ensure-font.mjs` 顶部：上游只发 zip、且不在 npm，**没法热链**；而性能预算那条线
 （738.23 / 800 kB）与像素渲染都是针对这一个文件量的，现取上游会引入网络依赖与版本漂移。
 文件万一缺失，`vite.config.ts` 的插件仍会调 `scripts/ensure-font.mjs` 按序补齐：
-目标文件已存在 → `ICESPARK_FONT_SRC`（本地文件）→ 仓库样机目录里的副本 → `ICESPARK_FONT_URL`（下载地址），
-都没有会明确报错并列出补救办法（不会静默退回系统字体）。
+目标文件已存在 → `ICESPARK_FONT_SRC`（本地文件）→ 本机样机目录里恰好存在的副本 → `ICESPARK_FONT_URL`（下载地址）；
+样机副本路径 `design/icespark-prototype/public/fonts/` 已被 `.gitignore` 忽略，**干净 clone 不会有**（仅本机曾装过样机/保留字体时可用）。
+都没有会明确报错并给出可行补救（`git checkout -- icespark/public/fonts/` 从仓库恢复、`ICESPARK_FONT_SRC`、`ICESPARK_FONT_URL`），不会静默退回系统字体。
 
 Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 pyproject 后 `uv sync`；`requirements*.txt` 是 `uv export` 生成物，勿手改。
 
@@ -96,13 +97,13 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 ## 6. 测试
 
 - **后端**：`cd backend && uv run pytest`。测试库连接串**不硬编码**，由 `TEST_DATABASE_URL` 提供（如 `postgresql+asyncpg://用户:密码@localhost:5432/synthspark_test`）；未设置则回退读 `backend/.env`，都没有时依赖 DB 的用例自动跳过。单文件：`uv run pytest tests/test_posts.py`。
-- **冒烟测试**：`tests/test_smoke.py` 需要 8002 活服务，超管账号由 `SMOKE_SUPERUSER_USERNAME` / `SMOKE_SUPERUSER_PASSWORD` 提供，未设置则跳过。
+- **冒烟测试**：`tests/test_smoke.py` 需要 8002 活服务，超管账号由 `SMOKE_SUPERUSER_USERNAME` / `SMOKE_SUPERUSER_PASSWORD` 提供；未设置时只有部分用例会 `pytest.skip`，另有多条无 skip 守卫、直接请求 8002 的用例（服务不在即失败）。
 - **计数口径**：`tests/test_group_tag_counts.py` 三条（标签实时篇数 / 删文章递减与「缓存列写 0 也拦得住删除」/ 分组同一口径）。它们**不复用** `auth_headers` —— 那个 fixture 靠 `POST /api/auth/register` 造号，而注册已改为需超管，它会直接 skip；这批用例自带 `user_headers`（直接写库建号）。
 - **前端（旧，`frontend/`）**：`cd frontend && npm run test:unit`（vitest）。
 - **E2E（旧）**：Playwright（`frontend/playwright.config.ts`，`testDir: ./e2e`）。命令是 `cd frontend && npx playwright test`——`frontend/package.json` 里**没有** `test:e2e` 脚本，`frontend/README.md` 也已改用这条命令。dev server 由配置自动拉起（5173），使用 Playwright 内置 chromium（无需系统 Chrome）；版本锁定 `@playwright/test@1.61.1`，升级后需 `npx playwright install chromium`。
 - **新前端（icespark）的门**：`cd icespark && npm run check` —— 八段全绿才算过：独立性门 → `tokens:check`（配色无漂移）→ vitest 单测 → oxlint → eslint → `api:check`（契约漂移）→ `vue-tsc` → `check:budget`（性能预算，读构建产物）。单跑某一段直接 `npm run <那一段>`。
 - **新前端的 E2E**：`cd icespark && npx playwright test`。两个 project：`chromium` 跑 dev（5174）上除 `production.spec.ts` 外的用例，**`preview` 只跑 `production.spec.ts`**（`vite preview` + 刚构建的产物；命令里自带构建）。只想跑 dev 那套：`--project=chromium`。需要真账号的链路（`real-login.spec.ts`）在既无 `ICESPARK_E2E_USER` / `ICESPARK_E2E_PW` 又无本地 `e2e/.credentials.local.json` 时跳过；本机已有该文件，会直接走真实登录（见 §6.1）。
-- **已知既有失败（勿误判为回归；配好测试库的完整基线为 56 failed / 246 passed / 35 skipped，环境不同会有出入）**：`test_register_api`、`test_integration`、`test_auth::test_register_user_no_data`（注册已改为需超管，用例仍按公开注册断言；`test_integration` 的旧断言还含「匿名读草稿详情应 200」，与新的草稿可见性口径冲突，仍属既有失败而非回归）；`test_likes`（部分响应结构与状态码变更后的陈旧断言，且 SQLite 适配器未建 likes 表）；`test_seo`（SEOMiddleware 与新版 starlette 不兼容）；`test_smoke`（需活服务）。
+- **已知既有失败（勿误判为回归；本机集成树基线约 56 failed / 303 passed / 35 skipped；`SMOKE_*` 置空时约 55 failed / 303 passed / 36 skipped，环境/库状态不同会有出入）**：`test_register_api`、`test_integration`、`test_auth::test_register_user_no_data`（注册已改为需超管，用例仍按公开注册断言；`test_integration` 的旧断言还含「匿名读草稿详情应 200」，与新的草稿可见性口径冲突，仍属既有失败而非回归）；`test_likes`（部分响应结构与状态码变更后的陈旧断言，且 SQLite 适配器未建 likes 表）；`test_seo`（14 例：测试仍传已移除的 `seo_adapter` 构造参数、factory 已无 `PostgresAdapter` / `SQLiteBizAdapter` 属性等，非 `SEOInterceptor` 与新版 starlette 不兼容）；`test_smoke`（需 8002 活服务，且并非全部会跳过）。
 - **SQLite 业务库适配器缺口**：`SQLiteBizAdapter` 未实现全部抽象方法（实例化即 TypeError），只定义了 `users` / `posts` / `tags` / `groups` / `post_tags` / `external_links` 六张表，`comments` / `likes` 未建、搜索也不含评论；DB 全量用例请把 `TEST_DATABASE_URL` 指向 PostgreSQL。
 - **本地持久化建议**：psql 免密写 `~/.pgpass`（`localhost:5432:库名:用户名:密码`，权限 600）；测试配置写 `backend/.env`（gitignored）。
 
