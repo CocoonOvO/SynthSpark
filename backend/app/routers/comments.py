@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from ..db_manager import db_manager
+from ..errors import DatabaseUnavailableError
 from ..models.comment import (
     Comment, CommentCreate, CommentUpdate,
     CommentUserInfo, CommentListResponse
@@ -55,20 +56,17 @@ async def get_comment_author_info(user_id: Optional[str], author_name: Optional[
     except RuntimeError:
         return None
     
-    try:
-        result = await db_manager.db.get("users", user_id)
-        if not result.get("success") or not result.get("data"):
-            return None
-        
-        user_data = result["data"]
-        return CommentUserInfo(
-            id=user_data["id"],
-            username=user_data["username"],
-            display_name=user_data.get("display_name"),
-            avatar_url=user_data.get("avatar_url")
-        )
-    except Exception:
+    result = await db_manager.db.get("users", user_id)
+    if not result.get("success") or not result.get("data"):
         return None
+
+    user_data = result["data"]
+    return CommentUserInfo(
+        id=user_data["id"],
+        username=user_data["username"],
+        display_name=user_data.get("display_name"),
+        avatar_url=user_data.get("avatar_url")
+    )
 
 
 def _author_for_comment(comment_data: dict, authors: dict) -> Optional[CommentUserInfo]:
@@ -282,11 +280,19 @@ async def create_comment(
         "updated_at": now
     }
     
-    result = await db_manager.db.insert("comments", comment_dict)
-    if not result.get("success"):
+    # 原子创建：匿名评论在同一事务内再次做限流检查+写入（并发不超发；DB 故障 503 不 fail-open）
+    atomic_result = await db_manager.db.create_comment_atomic(
+        comment_dict,
+        anonymous=current_user is None,
+        daily_limit=ANONYMOUS_COMMENT_DAILY_LIMIT,
+        min_interval=ANONYMOUS_COMMENT_MIN_INTERVAL,
+    )
+    if not atomic_result.get("success"):
+        raise DatabaseUnavailableError(error=atomic_result.get("error") or "创建评论失败")
+    if not atomic_result.get("created"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="创建评论失败"
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=atomic_result.get("message") or "评论太频繁，请稍后再试"
         )
     
     # 构建响应
@@ -316,17 +322,22 @@ async def check_anonymous_comment_rate_limit(ip_address: str) -> tuple[bool, str
     Returns:
         (是否允许, 错误信息)
     """
-    result = await db_manager.db.check_ip_comment_limit(
-        ip_address,
-        ANONYMOUS_COMMENT_DAILY_LIMIT,
-        ANONYMOUS_COMMENT_MIN_INTERVAL
-    )
-    
+    try:
+        result = await db_manager.db.check_ip_comment_limit(
+            ip_address,
+            ANONYMOUS_COMMENT_DAILY_LIMIT,
+            ANONYMOUS_COMMENT_MIN_INTERVAL
+        )
+    except DatabaseUnavailableError:
+        raise
+    except Exception as e:
+        # 限流查询失败不再放行（fail-closed）：按数据库故障返回 503
+        raise DatabaseUnavailableError(error=str(e)) from e
+
     if not result.get("success"):
-        # 数据库错误时允许操作（降级处理）
-        return True, ""
-    
-    return result.get("allowed", True), result.get("message", "")
+        raise DatabaseUnavailableError(error=result.get("error") or "匿名评论限流查询失败")
+
+    return bool(result.get("allowed", False)), result.get("message", "")
 
 
 @router.get("/", response_model=CommentListResponse, summary="获取文章评论列表")
@@ -379,36 +390,31 @@ async def _get_post_comments_impl(
         return CommentListResponse(total=0, comments=[])
 
     # 检查文章是否存在 + 可见性（与文章详情同口径）
-    try:
-        post_result = await db_manager.db.get("posts", post_id)
-        if not post_result.get("success") or not post_result.get("data"):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="文章不存在"
-            )
-        post = post_result["data"]
-        if post.get("status") != "published" and not _can_view_post_detail(post, current_user):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="文章不存在"
-            )
-    except HTTPException:
-        raise
-    except Exception:
-        return CommentListResponse(total=0, comments=[])
+    # 数据库故障向上抛出（503），不再吞成空评论列表；仅“数据库未初始化”保留空列表兜底
+    post_result = await db_manager.db.get("posts", post_id)
+    if not post_result.get("success") or not post_result.get("data"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文章不存在"
+        )
+    post = post_result["data"]
+    if post.get("status") != "published" and not _can_view_post_detail(post, current_user):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文章不存在"
+        )
 
     # 顶层评论 SQL 分页 + 当页顶层评论的后代（避免 find 默认 limit 截断与全量加载）
-    try:
-        page_result = await db_manager.db.list_comment_tree_page(
-            post_id, page_size, (page - 1) * page_size
-        )
-        all_comments = page_result.get("data", [])
-        total = page_result.get("total", 0)
-        authors = await _load_comment_authors(all_comments)
-        comment_tree = _build_comment_tree(all_comments, authors, parent_id=None)
-        return CommentListResponse(total=total, comments=comment_tree)
-    except Exception:
-        return CommentListResponse(total=0, comments=[])
+    page_result = await db_manager.db.list_comment_tree_page(
+        post_id, page_size, (page - 1) * page_size
+    )
+    if not page_result.get("success"):
+        raise DatabaseUnavailableError(error="获取评论列表失败")
+    all_comments = page_result.get("data", [])
+    total = page_result.get("total", 0)
+    authors = await _load_comment_authors(all_comments)
+    comment_tree = _build_comment_tree(all_comments, authors, parent_id=None)
+    return CommentListResponse(total=total, comments=comment_tree)
 
 
 @router.get("/post/{post_id}", response_model=CommentListResponse, summary="获取文章评论列表")
@@ -447,31 +453,17 @@ async def get_comment(
             detail="评论不存在"
         )
 
-    # 获取评论
-    try:
-        result = await db_manager.db.get("comments", comment_id)
-        if not result.get("success") or not result.get("data"):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="评论不存在"
-            )
-        comment_data = result["data"]
-    except HTTPException:
-        raise
-    except Exception:
+    # 获取评论（DB 故障向上抛 503，不伪装成评论不存在）
+    result = await db_manager.db.get("comments", comment_id)
+    if not result.get("success") or not result.get("data"):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="评论不存在"
         )
+    comment_data = result["data"]
 
     # 文章可见性校验（未发布文章仅作者本人/超管可读）
-    try:
-        post_result = await db_manager.db.get("posts", comment_data["post_id"])
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="评论不存在"
-        )
+    post_result = await db_manager.db.get("posts", comment_data["post_id"])
     if post_result.get("success") and post_result.get("data"):
         post = post_result["data"]
         if post.get("status") != "published" and not _can_view_post_detail(post, current_user):
@@ -480,15 +472,11 @@ async def get_comment(
                 detail="评论不存在"
             )
 
-    # 获取所有后代回复（递归查询，不再拉全文章评论）
-    try:
-        descendants_result = await db_manager.db.get_comment_descendants(comment_id)
-        all_replies = descendants_result.get("data", []) if descendants_result.get("success") else []
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="评论不存在"
-        )
+    # 获取所有后代回复（递归查询，不再拉全文章评论；DB 故障向上抛 503）
+    descendants_result = await db_manager.db.get_comment_descendants(comment_id)
+    if not descendants_result.get("success"):
+        raise DatabaseUnavailableError(error="获取评论回复失败")
+    all_replies = descendants_result.get("data", [])
 
     # 如果评论已删除且没有回复，返回404
     if comment_data.get("is_deleted", False) and not all_replies:
@@ -497,11 +485,8 @@ async def get_comment(
             detail="评论不存在"
         )
 
-    # 批量加载作者信息
-    try:
-        authors = await _load_comment_authors([comment_data, *all_replies])
-    except Exception:
-        authors = {}
+    # 批量加载作者信息（DB 故障向上抛 503，不再静默用空作者表）
+    authors = await _load_comment_authors([comment_data, *all_replies])
 
     # 获取作者信息（匿名评论以 author_name 兜底）
     author = _author_for_comment(comment_data, authors)
@@ -580,8 +565,8 @@ async def update_comment(
     result = await db_manager.db.update("comments", comment_id, update_dict)
     if not result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="更新评论失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="评论不存在"
         )
     
     # 获取更新后的评论
@@ -634,8 +619,8 @@ async def delete_comment(
     result = await db_manager.db.update("comments", comment_id, update_dict)
     if not result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="删除评论失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="评论不存在"
         )
     
     return {"success": True, "message": "评论已删除"}
@@ -658,32 +643,31 @@ async def get_user_comments(
     except RuntimeError:
         return []
 
+    # 被查询用户不存在（或非法 UUID）→ 404，不把无效资源伪装成空列表
+    user_result = await db_manager.db.get("users", user_id)
+    if not user_result.get("success") or not user_result.get("data"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="用户不存在"
+        )
+
     include_unpublished = bool(
         current_user and (current_user.is_superuser or current_user.id == user_id)
     )
-    try:
-        result = await db_manager.db.list_user_comments(
-            user_id, page_size, (page - 1) * page_size, include_unpublished
-        )
-        if not result.get("success"):
-            return []
-        comments_data = result.get("data", [])
-    except Exception:
-        return []
+    result = await db_manager.db.list_user_comments(
+        user_id, page_size, (page - 1) * page_size, include_unpublished
+    )
+    if not result.get("success"):
+        raise DatabaseUnavailableError(error="获取用户评论失败")
+    comments_data = result.get("data", [])
 
-    try:
-        authors = await _load_comment_authors(comments_data)
-    except Exception:
-        return []
+    authors = await _load_comment_authors(comments_data)
 
     reply_counts: dict = {}
     if comments_data:
-        try:
-            reply_counts = await db_manager.db.count_replies_by_parent_ids(
-                [str(comment_data["id"]) for comment_data in comments_data]
-            )
-        except Exception:
-            reply_counts = {}
+        reply_counts = await db_manager.db.count_replies_by_parent_ids(
+            [str(comment_data["id"]) for comment_data in comments_data]
+        )
 
     comments: List[Comment] = []
     for comment_data in comments_data:
@@ -695,21 +679,18 @@ async def get_user_comments(
         parent_id = comment_data.get("parent_id")
         if parent_id is not None:
             parent_id = str(parent_id)
-        try:
-            comments.append(Comment(
-                id=comment_id,
-                post_id=str(comment_data["post_id"]),
-                author=author,
-                content=comment_data["content"],
-                parent_id=parent_id,
-                is_deleted=comment_data.get("is_deleted", False),
-                created_at=comment_data["created_at"],
-                updated_at=comment_data["updated_at"],
-                replies=[],
-                reply_count=reply_count,
-                total_reply_count=reply_count
-            ))
-        except Exception:
-            continue
+        comments.append(Comment(
+            id=comment_id,
+            post_id=str(comment_data["post_id"]),
+            author=author,
+            content=comment_data["content"],
+            parent_id=parent_id,
+            is_deleted=comment_data.get("is_deleted", False),
+            created_at=comment_data["created_at"],
+            updated_at=comment_data["updated_at"],
+            replies=[],
+            reply_count=reply_count,
+            total_reply_count=reply_count
+        ))
 
     return comments

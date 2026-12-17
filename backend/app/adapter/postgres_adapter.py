@@ -3,13 +3,19 @@ PostgreSQL 业务库适配器
 用于存储业务数据：用户、文章、标签、分组等
 使用 asyncpg 实现异步操作
 """
+import asyncio
+import contextvars
 import json
 import logging
+import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Optional, Union, List
 import asyncpg
 from pydantic import BaseModel
 
+from ..errors import AppError, DatabaseUnavailableError
+from ..logging_config import redact_secrets
 from .base import BaseAdapter
 
 logger = logging.getLogger(__name__)
@@ -58,6 +64,10 @@ class PostgresAdapter(BaseAdapter):
         # 列名缓存：{表全名: (列名集合, 列名集合)}
         # 只用于 sort_by 白名单（标识符无法参数化，只能拼进 SQL）
         self._columns_cache: dict[str, tuple[set, set]] = {}
+        # 当前协程的事务连接（contextvar 保证并发请求互不串连接）
+        self._tx_var: contextvars.ContextVar = contextvars.ContextVar(
+            f"postgres_tx_{id(self)}", default=None
+        )
     
     @property
     def schema(self) -> str:
@@ -215,26 +225,160 @@ class PostgresAdapter(BaseAdapter):
         """获取数据库连接池"""
         return self._pool
     
+    def _wrap_db_error(self, exc: Exception) -> DatabaseUnavailableError:
+        """把底层连接/执行异常统一转为 503 语义（约束/数据格式错误原样透传）"""
+        return DatabaseUnavailableError(error=str(exc))
+
     async def _execute(self, query: str, *args) -> str:
-        """执行SQL语句（不返回结果）"""
-        if not self._pool:
-            raise RuntimeError("Database not connected")
-        async with self._pool.acquire() as conn:
-            return await conn.execute(query, *args)
-    
+        """执行SQL语句（不返回结果）；事务中复用事务连接"""
+        tx_conn = self._tx_var.get()
+        try:
+            if tx_conn is not None:
+                return await tx_conn.execute(query, *args)
+            if not self._pool:
+                raise DatabaseUnavailableError(error="数据库连接尚未建立")
+            async with self._pool.acquire() as conn:
+                return await conn.execute(query, *args)
+        except (
+            AppError,
+            asyncpg.IntegrityConstraintViolationError,
+            asyncpg.DataError,
+        ):
+            raise
+        except (
+            asyncpg.PostgresError,
+            asyncpg.InterfaceError,
+            ConnectionError,
+            TimeoutError,
+            asyncio.TimeoutError,
+            OSError,
+            RuntimeError,
+        ) as e:
+            logger.warning("[PostgreSQL] 执行失败: %s", redact_secrets(str(e)))
+            raise self._wrap_db_error(e) from e
+
     async def _fetchrow(self, query: str, *args) -> Optional[asyncpg.Record]:
-        """获取单行结果"""
-        if not self._pool:
-            raise RuntimeError("Database not connected")
-        async with self._pool.acquire() as conn:
-            return await conn.fetchrow(query, *args)
-    
+        """获取单行结果；事务中复用事务连接"""
+        tx_conn = self._tx_var.get()
+        try:
+            if tx_conn is not None:
+                return await tx_conn.fetchrow(query, *args)
+            if not self._pool:
+                raise DatabaseUnavailableError(error="数据库连接尚未建立")
+            async with self._pool.acquire() as conn:
+                return await conn.fetchrow(query, *args)
+        except (
+            AppError,
+            asyncpg.IntegrityConstraintViolationError,
+            asyncpg.DataError,
+        ):
+            raise
+        except (
+            asyncpg.PostgresError,
+            asyncpg.InterfaceError,
+            ConnectionError,
+            TimeoutError,
+            asyncio.TimeoutError,
+            OSError,
+            RuntimeError,
+        ) as e:
+            logger.warning("[PostgreSQL] 查询失败: %s", redact_secrets(str(e)))
+            raise self._wrap_db_error(e) from e
+
     async def _fetch(self, query: str, *args) -> List[asyncpg.Record]:
-        """获取多行结果"""
+        """获取多行结果；事务中复用事务连接"""
+        tx_conn = self._tx_var.get()
+        try:
+            if tx_conn is not None:
+                return await tx_conn.fetch(query, *args)
+            if not self._pool:
+                raise DatabaseUnavailableError(error="数据库连接尚未建立")
+            async with self._pool.acquire() as conn:
+                return await conn.fetch(query, *args)
+        except (
+            AppError,
+            asyncpg.IntegrityConstraintViolationError,
+            asyncpg.DataError,
+        ):
+            raise
+        except (
+            asyncpg.PostgresError,
+            asyncpg.InterfaceError,
+            ConnectionError,
+            TimeoutError,
+            asyncio.TimeoutError,
+            OSError,
+            RuntimeError,
+        ) as e:
+            logger.warning("[PostgreSQL] 查询失败: %s", redact_secrets(str(e)))
+            raise self._wrap_db_error(e) from e
+
+    @asynccontextmanager
+    async def transaction(self):
+        """
+        事务上下文（同一协程内共享同一事务连接；嵌套调用沿用外层事务）
+
+        - with 块内通过 self.insert/update/delete/find/... 执行的语句都走同一连接
+        - 仅“获取连接 / BEGIN / COMMIT”自身抛出的数据库异常包装为 DatabaseUnavailableError（503）
+        - with 块内抛出的业务/编程异常在回滚后原样向上抛出（由上层/集中映射决定 500/409/400 等），
+          与 SQLite 适配器行为保持一致；连接类异常仍由全局映射为 503
+        """
+        if self._tx_var.get() is not None:
+            yield self
+            return
         if not self._pool:
-            raise RuntimeError("Database not connected")
-        async with self._pool.acquire() as conn:
-            return await conn.fetch(query, *args)
+            raise DatabaseUnavailableError(error="数据库连接尚未建立")
+
+        db_errors = (
+            asyncpg.PostgresError,
+            asyncpg.InterfaceError,
+            ConnectionError,
+            TimeoutError,
+            asyncio.TimeoutError,
+            OSError,
+            RuntimeError,
+        )
+
+        # 1) 获取连接失败 → 503
+        try:
+            conn = await self._pool.acquire()
+        except db_errors as e:
+            logger.warning("[PostgreSQL] 获取事务连接失败: %s", redact_secrets(str(e)))
+            raise self._wrap_db_error(e) from e
+
+        try:
+            tx = conn.transaction()
+            # 2) 开启事务失败 → 503
+            try:
+                await tx.start()
+            except db_errors as e:
+                logger.warning("[PostgreSQL] 开启事务失败: %s", redact_secrets(str(e)))
+                raise self._wrap_db_error(e) from e
+
+            token = self._tx_var.set(conn)
+            try:
+                yield self
+            except BaseException:
+                # 块内异常：回滚后原样抛出，不包装成数据库不可用
+                try:
+                    await tx.rollback()
+                except Exception as e:
+                    logger.warning("[PostgreSQL] 回滚事务失败: %s", redact_secrets(str(e)))
+                raise
+            else:
+                # 3) 提交事务失败 → 503
+                try:
+                    await tx.commit()
+                except db_errors as e:
+                    logger.warning("[PostgreSQL] 提交事务失败: %s", redact_secrets(str(e)))
+                    raise self._wrap_db_error(e) from e
+            finally:
+                self._tx_var.reset(token)
+        finally:
+            try:
+                await self._pool.release(conn)
+            except Exception as e:
+                logger.warning("[PostgreSQL] 释放事务连接失败: %s", redact_secrets(str(e)))
     
     async def _table_columns(self, full_table: str) -> tuple[set, set]:
         """
@@ -448,6 +592,9 @@ class PostgresAdapter(BaseAdapter):
         # 处理特殊字段
         if "agent_config" in data_dict and isinstance(data_dict["agent_config"], dict):
             data_dict["agent_config"] = json.dumps(data_dict["agent_config"])
+        # INET 列不接受空串：直接调用适配器未传 IP 时用回环地址兜底
+        if table in (self.TABLE_LIKES, self.TABLE_COMMENTS) and "ip_address" in data_dict and not data_dict["ip_address"]:
+            data_dict["ip_address"] = "127.0.0.1"
         
         # 处理datetime字符串转换为datetime对象
         from datetime import datetime
@@ -471,9 +618,13 @@ class PostgresAdapter(BaseAdapter):
             VALUES ({', '.join(placeholders)})
             RETURNING *
         """
-        
-        row = await self._fetchrow(query, *values)
-        
+
+        async with self.transaction():
+            row = await self._fetchrow(query, *values)
+            # 文章归属分组时同事务重算该组缓存篇数（真实行数口径）
+            if table == self.TABLE_POSTS and data_dict.get("group_id"):
+                await self._recompute_group_count(str(data_dict["group_id"]))
+
         # 转换为字典并处理特殊字段
         result = dict(row)
         
@@ -494,30 +645,35 @@ class PostgresAdapter(BaseAdapter):
         return {"success": True, "id": str(result["id"]), "data": result}
     
     async def get(self, table: str, id: Union[str, int]) -> dict[str, Any]:
-        """根据ID获取数据"""
+        """
+        根据ID获取数据
+
+        - 非法 UUID（asyncpg.DataError）→ not found（调用方返回 404）
+        - 其余数据库故障（连接失败/执行异常）→ 抛 DatabaseUnavailableError（503），
+          不再伪装成“记录不存在”
+        """
         full_table = self._get_table_name(table)
         query = f"SELECT * FROM {full_table} WHERE id = $1"
         try:
             row = await self._fetchrow(query, id)
-        except Exception:
-            # 非法 UUID 等参数错误按不存在处理（返回 not found 而非 500）
+        except asyncpg.DataError:
             return {"success": False, "error": f"Record not found in {table}: invalid id"}
-        
+
         if row is None:
             return {"success": False, "error": f"Record not found in {table}"}
-        
+
         # 转换为字典
         data = dict(row)
-        
+
         # 处理JSON字段
         if "agent_config" in data and data["agent_config"]:
             data["agent_config"] = json.loads(data["agent_config"])
-        
+
         # 将UUID转为字符串
         for key in ["id", "author_id", "group_id", "post_id", "tag_id", "parent_id"]:
             if key in data and data[key]:
                 data[key] = str(data[key])
-        
+
         return {"success": True, "data": data}
     
     async def update(self, table: str, id: Union[str, int], data: dict) -> dict[str, Any]:
@@ -555,23 +711,135 @@ class PostgresAdapter(BaseAdapter):
             WHERE id = $1
             RETURNING id
         """
-        
-        row = await self._fetchrow(query, id, *values)
-        
-        if row is None:
-            return {"success": False, "error": f"Record not found in {table}"}
-        
+
+        old_group_id = None
+        async with self.transaction():
+            if table == self.TABLE_POSTS and "group_id" in data:
+                old_row = await self._fetchrow(
+                    f"SELECT group_id FROM {full_table} WHERE id = $1", id
+                )
+                if old_row is None:
+                    return {"success": False, "error": f"Record not found in {table}"}
+                old_group_id = old_row["group_id"]
+
+            row = await self._fetchrow(query, id, *values)
+
+            if row is None:
+                return {"success": False, "error": f"Record not found in {table}"}
+
+            if table == self.TABLE_POSTS and "group_id" in data:
+                new_group_id = data.get("group_id")
+                if old_group_id and str(old_group_id) != str(new_group_id):
+                    await self._recompute_group_count(str(old_group_id))
+                if new_group_id:
+                    await self._recompute_group_count(str(new_group_id))
+
         return {"success": True, "id": str(row["id"])}
     
     async def delete(self, table: str, id: Union[str, int]) -> dict[str, Any]:
-        """删除数据"""
+        """
+        删除数据
+
+        - posts：同事务按关联清理 tags.post_count（递减、下限 0）并重算所属 groups.post_count
+        - users：同事务清理级联删除影响到的 groups/tags 缓存与其余文章的 posts.like_count
+        - 其余表：普通删除
+        """
         full_table = self._get_table_name(table)
-        query = f"DELETE FROM {full_table} WHERE id = $1 RETURNING id"
-        row = await self._fetchrow(query, id)
-        
+        try:
+            if table == self.TABLE_POSTS:
+                async with self.transaction():
+                    row = await self._fetchrow(
+                        f"SELECT id, group_id FROM {full_table} WHERE id = $1", id
+                    )
+                    if row is None:
+                        return {"success": False, "error": f"Record not found in {table}"}
+                    group_id = row["group_id"]
+                    tag_rows = await self._fetch(
+                        f"SELECT tag_id FROM {self.schema}.post_tags WHERE post_id = $1", id
+                    )
+                    deleted = await self._fetchrow(
+                        f"DELETE FROM {full_table} WHERE id = $1 RETURNING id", id
+                    )
+                    if deleted is None:
+                        return {"success": False, "error": f"Record not found in {table}"}
+                    for tag_row in tag_rows:
+                        await self._execute(
+                            f"""
+                            UPDATE {self.schema}.tags
+                            SET post_count = GREATEST(COALESCE(post_count, 0) - 1, 0)
+                            WHERE id = $1
+                            """,
+                            tag_row["tag_id"],
+                        )
+                    if group_id:
+                        await self._recompute_group_count(str(group_id))
+                return {"success": True, "message": f"Record deleted from {table}"}
+
+            if table == self.TABLE_USERS:
+                async with self.transaction():
+                    user_row = await self._fetchrow(
+                        f"SELECT id FROM {self.schema}.users WHERE id = $1", id
+                    )
+                    if user_row is None:
+                        return {"success": False, "error": f"Record not found in {table}"}
+                    post_rows = await self._fetch(
+                        f"SELECT group_id FROM {self.schema}.posts WHERE author_id = $1", id
+                    )
+                    group_ids = sorted(
+                        {str(r["group_id"]) for r in post_rows if r["group_id"] is not None}
+                    )
+                    tag_rows = await self._fetch(
+                        f"""
+                        SELECT DISTINCT pt.tag_id FROM {self.schema}.post_tags pt
+                        JOIN {self.schema}.posts p ON p.id = pt.post_id
+                        WHERE p.author_id = $1
+                        """,
+                        id,
+                    )
+                    tag_ids = [str(r["tag_id"]) for r in tag_rows]
+                    liked_rows = await self._fetch(
+                        f"SELECT DISTINCT post_id FROM {self.schema}.likes WHERE user_id = $1",
+                        id,
+                    )
+                    liked_post_ids = [str(r["post_id"]) for r in liked_rows]
+                    deleted = await self._fetchrow(
+                        f"DELETE FROM {self.schema}.users WHERE id = $1 RETURNING id", id
+                    )
+                    if deleted is None:
+                        return {"success": False, "error": f"Record not found in {table}"}
+                    for gid in group_ids:
+                        await self._recompute_group_count(gid)
+                    for tid in tag_ids:
+                        await self._execute(
+                            f"""
+                            UPDATE {self.schema}.tags
+                            SET post_count = (
+                                SELECT COUNT(*) FROM {self.schema}.post_tags
+                                WHERE tag_id = {self.schema}.tags.id
+                            )
+                            WHERE id = $1
+                            """,
+                            tid,
+                        )
+                    for pid in liked_post_ids:
+                        await self._execute(
+                            f"""
+                            UPDATE {self.schema}.posts
+                            SET like_count = (
+                                SELECT COUNT(*) FROM {self.schema}.likes
+                                WHERE post_id = {self.schema}.posts.id
+                            )
+                            WHERE id = $1
+                            """,
+                            pid,
+                        )
+                return {"success": True, "message": f"Record deleted from {table}"}
+        except asyncpg.DataError:
+            return {"success": False, "error": f"Record not found in {table}: invalid id"}
+
+        row = await self._fetchrow(f"DELETE FROM {full_table} WHERE id = $1 RETURNING id", id)
         if row is None:
             return {"success": False, "error": f"Record not found in {table}"}
-        
         return {"success": True, "message": f"Record deleted from {table}"}
     
     async def _validate_filters(self, full_table: str, filters: Optional[dict]) -> None:
@@ -1059,6 +1327,324 @@ class PostgresAdapter(BaseAdapter):
                 f"CREATE INDEX IF NOT EXISTS {index_name} ON {full_table} ({columns_sql})"
             )
 
+    async def ensure_likes_unique_constraints(self) -> None:
+        """
+        幂等保障点赞唯一性：
+        - 先清理历史重复点赞（同一文章+登录用户 / 同一文章+匿名 token，保留最早一条）
+        - 再创建部分唯一索引（WHERE user_id IS NOT NULL / anonymous_token IS NOT NULL）
+        可重复执行；迁移失败不阻塞启动（记录警告，后续请求由业务检查兜底）。
+        """
+        try:
+            async with self.transaction():
+                await self._execute(f"""
+                    DELETE FROM {self.schema}.likes l
+                    USING {self.schema}.likes d
+                    WHERE l.user_id IS NOT NULL AND d.user_id IS NOT NULL
+                      AND l.post_id = d.post_id AND l.user_id = d.user_id
+                      AND (
+                          l.created_at > d.created_at
+                          OR (l.created_at = d.created_at AND l.id > d.id)
+                      )
+                """)
+                await self._execute(f"""
+                    DELETE FROM {self.schema}.likes l
+                    USING {self.schema}.likes d
+                    WHERE l.anonymous_token IS NOT NULL AND d.anonymous_token IS NOT NULL
+                      AND l.post_id = d.post_id AND l.anonymous_token = d.anonymous_token
+                      AND (
+                          l.created_at > d.created_at
+                          OR (l.created_at = d.created_at AND l.id > d.id)
+                      )
+                """)
+                await self._execute(f"""
+                    CREATE UNIQUE INDEX IF NOT EXISTS uq_likes_post_user
+                    ON {self.schema}.likes (post_id, user_id)
+                    WHERE user_id IS NOT NULL
+                """)
+                await self._execute(f"""
+                    CREATE UNIQUE INDEX IF NOT EXISTS uq_likes_post_anonymous_token
+                    ON {self.schema}.likes (post_id, anonymous_token)
+                    WHERE anonymous_token IS NOT NULL
+                """)
+        except Exception as e:
+            logger.warning("[点赞唯一约束迁移] 失败: %s", redact_secrets(str(e)))
+
+    async def reconcile_like_counts(self) -> dict[str, Any]:
+        """按 likes 真实聚合对账/重建 posts.like_count 缓存列（仅更新不一致行，幂等）"""
+        async with self.transaction():
+            await self._execute(f"""
+                UPDATE {self.schema}.posts p
+                SET like_count = (
+                    SELECT COUNT(*) FROM {self.schema}.likes l WHERE l.post_id = p.id
+                )
+                WHERE p.like_count IS DISTINCT FROM (
+                    SELECT COUNT(*) FROM {self.schema}.likes l WHERE l.post_id = p.id
+                )
+            """)
+        return {"success": True}
+
+    async def _recompute_group_count(self, group_id: str) -> None:
+        """按 posts 真实行数重算 groups.post_count（含草稿；事务内调用）"""
+        await self._execute(
+            f"""
+            UPDATE {self.schema}.groups
+            SET post_count = (
+                SELECT COUNT(*) FROM {self.schema}.posts
+                WHERE group_id = {self.schema}.groups.id
+            )
+            WHERE id = $1
+            """,
+            group_id,
+        )
+
+    async def _real_like_count(self, post_id: str) -> int:
+        """真实点赞数（likes 聚合）"""
+        try:
+            row = await self._fetchrow(
+                f"SELECT COUNT(*) AS count FROM {self.schema}.likes WHERE post_id = $1",
+                post_id,
+            )
+        except asyncpg.DataError:
+            return 0
+        return int(row["count"]) if row else 0
+
+    async def _sync_like_count(self, post_id: str) -> Optional[int]:
+        """按 likes 真实数同步 posts.like_count 并返回最新值（文章不存在返回 None）"""
+        try:
+            row = await self._fetchrow(
+                f"""
+                UPDATE {self.schema}.posts
+                SET like_count = (
+                    SELECT COUNT(*) FROM {self.schema}.likes WHERE post_id = $1
+                )
+                WHERE id = $1
+                RETURNING like_count
+                """,
+                post_id,
+            )
+        except asyncpg.DataError:
+            return None
+        return int(row["like_count"]) if row else None
+
+    async def _acquire_advisory_lock(self, key: str) -> None:
+        """事务级 advisory lock（同一 key 串行化，事务结束自动释放）"""
+        await self._fetchrow("SELECT pg_advisory_xact_lock(hashtext($1))", key)
+
+    async def get_or_create_tag(self, tag_name: str) -> dict[str, Any]:
+        """事务内幂等查找或创建标签（ON CONFLICT DO NOTHING，避免并发创建冲突）"""
+        new_id = str(uuid.uuid4())
+        async with self.transaction():
+            await self._execute(
+                f"""
+                INSERT INTO {self.schema}.tags (id, name, post_count)
+                VALUES ($1, $2, 0)
+                ON CONFLICT (name) DO NOTHING
+                """,
+                new_id, tag_name,
+            )
+            row = await self._fetchrow(
+                f"SELECT id FROM {self.schema}.tags WHERE name = $1", tag_name
+            )
+        if row is None:
+            raise DatabaseUnavailableError(error="创建标签失败")
+        tag_id = str(row["id"])
+        return {"success": True, "id": tag_id, "created": tag_id == new_id}
+
+    async def create_like_atomic(
+        self,
+        post_id: str,
+        *,
+        user_id: Optional[str] = None,
+        anonymous_token: Optional[str] = None,
+        like_type: str = "user",
+        ip_address: str = "",
+        daily_limit: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """
+        原子点赞：事务内串行化（文章级 advisory lock + 匿名 IP 级锁）、幂等去重、
+        匿名限流检查与写入同事务；写入后按 likes 真实数同步 posts.like_count。
+        """
+        if user_id is None and anonymous_token is None:
+            raise ValueError("user_id 与 anonymous_token 至少提供一个")
+        ip_address = ip_address or "127.0.0.1"
+
+        try:
+            async with self.transaction():
+                # 同一篇文章的点赞/取消串行化，保证真实计数与缓存同步准确
+                await self._acquire_advisory_lock(f"post-likes:{post_id}")
+                if anonymous_token is not None and daily_limit is not None:
+                    # 同一 IP 的匿名点赞限流检查+写入串行化
+                    await self._acquire_advisory_lock(f"like-rate:{ip_address}")
+
+                post_row = await self._fetchrow(
+                    f"SELECT id FROM {self.schema}.posts WHERE id = $1", post_id
+                )
+                if post_row is None:
+                    return {
+                        "success": True, "created": False, "already_liked": False,
+                        "allowed": True, "like_count": 0, "message": "", "post_missing": True,
+                    }
+
+                if user_id is not None:
+                    existing = await self._fetchrow(
+                        f"""
+                        SELECT id FROM {self.schema}.likes
+                        WHERE post_id = $1 AND user_id = $2 LIMIT 1
+                        """,
+                        post_id, user_id,
+                    )
+                else:
+                    existing = await self._fetchrow(
+                        f"""
+                        SELECT id FROM {self.schema}.likes
+                        WHERE post_id = $1 AND anonymous_token = $2 LIMIT 1
+                        """,
+                        post_id, anonymous_token,
+                    )
+                if existing is not None:
+                    count = await self._sync_like_count(post_id)
+                    return {
+                        "success": True, "created": False, "already_liked": True,
+                        "allowed": True, "like_count": int(count or 0), "message": "",
+                    }
+
+                if anonymous_token is not None and daily_limit is not None:
+                    check = await self.check_ip_like_limit(ip_address, daily_limit)
+                    if not check.get("success"):
+                        raise DatabaseUnavailableError(
+                            error=check.get("error") or "匿名点赞限流查询失败"
+                        )
+                    if not check.get("allowed"):
+                        return {
+                            "success": True, "created": False, "already_liked": False,
+                            "allowed": False,
+                            "like_count": await self._real_like_count(post_id),
+                            "message": check.get("message", ""),
+                        }
+
+                await self.insert(
+                    "likes",
+                    {
+                        "post_id": post_id,
+                        "user_id": user_id,
+                        "anonymous_token": anonymous_token,
+                        "like_type": like_type,
+                        "ip_address": ip_address,
+                        "created_at": datetime.now(timezone.utc),
+                    },
+                )
+                count = await self._sync_like_count(post_id)
+                return {
+                    "success": True, "created": True, "already_liked": False,
+                    "allowed": True, "like_count": int(count or 0), "message": "",
+                }
+        except asyncpg.UniqueViolationError:
+            # 并发重复点赞（兜底）：另一事务已写入，幂等返回当前真实计数
+            return {
+                "success": True, "created": False, "already_liked": True,
+                "allowed": True, "like_count": await self._real_like_count(post_id), "message": "",
+            }
+
+    async def remove_like_atomic(
+        self,
+        post_id: str,
+        *,
+        user_id: Optional[str] = None,
+        anonymous_token: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """原子取消点赞：事务内删除匹配点赞并同步真实点赞数（幂等）"""
+        async with self.transaction():
+            await self._acquire_advisory_lock(f"post-likes:{post_id}")
+            if user_id is not None:
+                existing = await self.find(
+                    "likes", filters={"post_id": post_id, "user_id": user_id}, limit=1
+                )
+            else:
+                existing = await self.find(
+                    "likes", filters={"post_id": post_id, "anonymous_token": anonymous_token}, limit=1
+                )
+            if not existing.get("success"):
+                raise DatabaseUnavailableError(error="查询点赞记录失败")
+            removed = False
+            for like_row in existing.get("data", []):
+                del_result = await self.delete("likes", like_row["id"])
+                if del_result.get("success"):
+                    removed = True
+            count = await self._sync_like_count(post_id)
+            if count is None:
+                count = await self._real_like_count(post_id)
+            return {"success": True, "removed": removed, "like_count": int(count)}
+
+    async def create_comment_atomic(
+        self,
+        comment_data: dict,
+        *,
+        anonymous: bool,
+        daily_limit: int = 0,
+        min_interval: int = 0,
+    ) -> dict[str, Any]:
+        """
+        原子创建评论：匿名评论在同一事务内做 IP 级 advisory lock + 限流检查 + 写入，
+        避免并发穿透限流；限流查询失败按数据库故障抛 503（不 fail-open）。
+        """
+        comment_payload = dict(comment_data)
+        effective_ip = comment_payload.get("ip_address") or "127.0.0.1"
+        comment_payload["ip_address"] = effective_ip
+        async with self.transaction():
+            if anonymous:
+                await self._acquire_advisory_lock(f"comment-rate:{effective_ip}")
+                check = await self.check_ip_comment_limit(
+                    effective_ip, daily_limit, min_interval
+                )
+                if not check.get("success"):
+                    raise DatabaseUnavailableError(
+                        error=check.get("error") or "匿名评论限流查询失败"
+                    )
+                if not check.get("allowed"):
+                    return {
+                        "success": True,
+                        "created": False,
+                        "message": check.get("message", ""),
+                        "retry_after": check.get("retry_after", 0),
+                    }
+            result = await self.insert("comments", comment_payload)
+            if not result.get("success"):
+                raise DatabaseUnavailableError(error="创建评论失败")
+            return {
+                "success": True,
+                "created": True,
+                "id": result.get("id"),
+                "data": result.get("data"),
+            }
+
+    async def list_user_liked_posts(
+        self, user_id: str, limit: int, offset: int
+    ) -> dict[str, Any]:
+        """当前用户点赞的文章（仅存在且已发布），like_count 以 likes 真实聚合为准"""
+        try:
+            rows = await self._fetch(
+                f"""
+                SELECT l.post_id,
+                       (SELECT COUNT(*) FROM {self.schema}.likes l2
+                        WHERE l2.post_id = l.post_id) AS like_count
+                FROM {self.schema}.likes l
+                JOIN {self.schema}.posts p ON p.id = l.post_id
+                WHERE l.user_id = $1 AND p.status = 'published'
+                ORDER BY l.created_at DESC, l.id ASC
+                LIMIT $2 OFFSET $3
+                """,
+                user_id, limit, offset,
+            )
+        except asyncpg.DataError:
+            return {"success": True, "data": []}
+        return {
+            "success": True,
+            "data": [
+                {"post_id": str(row["post_id"]), "like_count": int(row["like_count"])}
+                for row in rows
+            ],
+        }
+
     async def init_schema(self) -> None:
         """初始化所有业务表"""
         # 按依赖顺序创建表
@@ -1077,6 +1663,9 @@ class PostgresAdapter(BaseAdapter):
         await self.ensure_token_version()
         # 幂等补建高频查询索引
         await self.ensure_indexes()
+        # 点赞唯一约束（先清理历史重复点赞，再建部分唯一索引）与缓存点赞数对账
+        await self.ensure_likes_unique_constraints()
+        await self.reconcile_like_counts()
 
     async def _ensure_column(self, table: str, column: str, column_ddl: str) -> None:
         """
@@ -1125,10 +1714,12 @@ class PostgresAdapter(BaseAdapter):
                     f"ALTER TABLE {full_comments} ALTER COLUMN author_id DROP NOT NULL"
                 )
 
-            # likes 表：确保存在且含 ip_address 列（旧库可能整表缺失）
+            # likes 表：确保存在且含匿名/登录点赞相关列（旧库可能整表缺失或缺列）
             await self.create_table(self.TABLE_LIKES)
             await self._ensure_column(self.TABLE_LIKES, "ip_address", "ip_address INET")
             await self._ensure_column(self.TABLE_LIKES, "user_id", "user_id UUID")
+            await self._ensure_column(self.TABLE_LIKES, "anonymous_token", "anonymous_token TEXT")
+            await self._ensure_column(self.TABLE_LIKES, "like_type", "like_type VARCHAR(20) DEFAULT 'user'")
         except Exception as e:
             # 迁移失败不阻塞启动，打印警告后降级（表操作由后续请求触发时再次尝试）
             logger.warning(f"[匿名评论迁移] 表结构升级失败: {e}")
@@ -1251,39 +1842,36 @@ class PostgresAdapter(BaseAdapter):
         return {"success": True, "data": results}
     
     async def add_post_tag(self, post_id: str, tag_id: str) -> dict[str, Any]:
-        """为文章添加标签"""
+        """为文章添加标签（同事务：关联 + tags.post_count +1；嵌套时沿用外层事务）"""
         try:
-            async with self.pool.acquire() as conn:
-                async with conn.transaction():
-                    # 添加关联
-                    await conn.execute(
-                        f"INSERT INTO {self.schema}.post_tags (post_id, tag_id) VALUES ($1, $2)",
-                        post_id, tag_id
-                    )
-                    # 更新标签使用计数
-                    await conn.execute(
-                        f"UPDATE {self.schema}.tags SET post_count = post_count + 1 WHERE id = $1",
-                        tag_id
-                    )
+            async with self.transaction():
+                await self._execute(
+                    f"INSERT INTO {self.schema}.post_tags (post_id, tag_id) VALUES ($1, $2)",
+                    post_id, tag_id
+                )
+                await self._execute(
+                    f"UPDATE {self.schema}.tags SET post_count = COALESCE(post_count, 0) + 1 WHERE id = $1",
+                    tag_id
+                )
             return {"success": True}
         except asyncpg.UniqueViolationError:
             return {"success": False, "error": "Tag already added to post"}
 
     async def remove_post_tag(self, post_id: str, tag_id: str) -> dict[str, Any]:
-        """移除文章的标签"""
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                # 移除关联
-                await conn.execute(
-                    f"DELETE FROM {self.schema}.post_tags WHERE post_id = $1 AND tag_id = $2",
-                    post_id, tag_id
-                )
-                # 更新标签使用计数（下限 0：历史脏数据可能已经偏小，
-                # 单纯 -1 会把它压成负数，GREATEST 保证不会）
-                await conn.execute(
-                    f"UPDATE {self.schema}.tags SET post_count = GREATEST(post_count - 1, 0) WHERE id = $1",
-                    tag_id
-                )
+        """移除文章的标签（同事务：删除关联 + tags.post_count 递减且下限 0）"""
+        async with self.transaction():
+            await self._execute(
+                f"DELETE FROM {self.schema}.post_tags WHERE post_id = $1 AND tag_id = $2",
+                post_id, tag_id
+            )
+            await self._execute(
+                f"""
+                UPDATE {self.schema}.tags
+                SET post_count = GREATEST(COALESCE(post_count, 0) - 1, 0)
+                WHERE id = $1
+                """,
+                tag_id
+            )
         return {"success": True}
     
     async def increment_view_count(self, post_id: str) -> dict[str, Any]:
@@ -1296,6 +1884,144 @@ class PostgresAdapter(BaseAdapter):
     
     # ========== 搜索功能 ==========
     
+    SEARCH_TYPES = ("posts", "tags", "users", "groups", "comments")
+
+    async def _search_count(self, search_type: str, search_pattern: str) -> int:
+        """各搜索类型的匹配总数（单条聚合查询）"""
+        schema = self.schema
+        if search_type == "posts":
+            query = f"""
+                SELECT COUNT(*) AS count FROM {schema}.posts
+                WHERE status = 'published'
+                  AND (title ILIKE $1 OR introduction ILIKE $1 OR content ILIKE $1)
+            """
+        elif search_type == "tags":
+            query = f"""
+                SELECT COUNT(*) AS count FROM {schema}.tags
+                WHERE name ILIKE $1 OR description ILIKE $1
+            """
+        elif search_type == "users":
+            query = f"""
+                SELECT COUNT(*) AS count FROM {schema}.users
+                WHERE is_active = true
+                  AND (username ILIKE $1 OR display_name ILIKE $1 OR bio ILIKE $1)
+            """
+        elif search_type == "groups":
+            query = f"""
+                SELECT COUNT(*) AS count FROM {schema}.groups
+                WHERE name ILIKE $1 OR description ILIKE $1
+            """
+        elif search_type == "comments":
+            query = f"""
+                SELECT COUNT(*) AS count FROM {schema}.comments c
+                JOIN {schema}.posts p ON p.id = c.post_id AND p.status = 'published'
+                WHERE c.is_deleted = false AND c.content ILIKE $1
+            """
+        else:
+            raise ValueError(f"无效的搜索类型: {search_type}")
+        row = await self._fetchrow(query, search_pattern)
+        return int(row["count"]) if row else 0
+
+    async def _search_fetch(
+        self, search_type: str, search_pattern: str, limit: int, offset: int
+    ) -> List[dict]:
+        """按类型取一页搜索结果（limit/offset 精确作用于该类型）"""
+        schema = self.schema
+        if search_type == "posts":
+            rows = await self._fetch(
+                f"""
+                SELECT id, title, slug, introduction, cover_image, status,
+                       author_id, group_id, view_count, created_at, updated_at
+                FROM {schema}.posts
+                WHERE status = 'published'
+                  AND (title ILIKE $1 OR introduction ILIKE $1 OR content ILIKE $1)
+                ORDER BY
+                    CASE
+                        WHEN title ILIKE $2 THEN 1
+                        WHEN introduction ILIKE $2 THEN 2
+                        ELSE 3
+                    END,
+                    created_at DESC, id ASC
+                LIMIT $3 OFFSET $4
+                """,
+                search_pattern, search_pattern, limit, offset,
+            )
+            results = []
+            for row in rows:
+                data = self._normalize_row(row)
+                data["slug"] = data.get("slug") or ""
+                data["status"] = data.get("status") or "published"
+                results.append(data)
+            return results
+
+        if search_type == "tags":
+            rows = await self._fetch(
+                f"""
+                SELECT * FROM {schema}.tags
+                WHERE name ILIKE $1 OR description ILIKE $1
+                ORDER BY post_count DESC, name ASC, id ASC
+                LIMIT $2 OFFSET $3
+                """,
+                search_pattern, limit, offset,
+            )
+            return [self._normalize_row(row) for row in rows]
+
+        if search_type == "users":
+            rows = await self._fetch(
+                f"""
+                SELECT id, username, display_name, avatar_url, bio, user_type,
+                       agent_model, agent_provider, created_at
+                FROM {schema}.users
+                WHERE is_active = true
+                  AND (username ILIKE $1 OR display_name ILIKE $1 OR bio ILIKE $1)
+                ORDER BY created_at DESC, id ASC
+                LIMIT $2 OFFSET $3
+                """,
+                search_pattern, limit, offset,
+            )
+            return [self._normalize_row(row) for row in rows]
+
+        if search_type == "groups":
+            rows = await self._fetch(
+                f"""
+                SELECT * FROM {schema}.groups
+                WHERE name ILIKE $1 OR description ILIKE $1
+                ORDER BY post_count DESC, sort_order ASC, id ASC
+                LIMIT $2 OFFSET $3
+                """,
+                search_pattern, limit, offset,
+            )
+            return [self._normalize_row(row) for row in rows]
+
+        if search_type == "comments":
+            # LEFT JOIN：匿名评论（author_id 为空）也能被搜到，作者信息回退为 author_name
+            rows = await self._fetch(
+                f"""
+                SELECT c.*, COALESCE(u.username, c.author_name) as author_name,
+                       u.display_name as author_display_name,
+                       u.avatar_url as author_avatar_url
+                FROM {schema}.comments c
+                JOIN {schema}.posts p ON p.id = c.post_id AND p.status = 'published'
+                LEFT JOIN {schema}.users u ON c.author_id = u.id
+                WHERE c.is_deleted = false
+                  AND c.content ILIKE $1
+                ORDER BY c.created_at DESC, c.id ASC
+                LIMIT $2 OFFSET $3
+                """,
+                search_pattern, limit, offset,
+            )
+            results = []
+            for row in rows:
+                data = dict(row)
+                data["id"] = str(data["id"])
+                data["post_id"] = str(data["post_id"]) if data.get("post_id") else None
+                data["author_id"] = str(data["author_id"]) if data.get("author_id") else None
+                data["parent_id"] = str(data["parent_id"]) if data.get("parent_id") else None
+                results.append(data)
+            return results
+
+        raise ValueError(f"无效的搜索类型: {search_type}")
+
     async def search(
         self,
         query: str,
@@ -1304,223 +2030,67 @@ class PostgresAdapter(BaseAdapter):
         offset: int = 0
     ) -> dict[str, Any]:
         """
-        全文搜索
-        
-        使用PostgreSQL的tsvector进行全文搜索，支持中文。
-        现阶段使用简单的LIKE查询作为基础实现，后续可升级为tsvector。
-        
-        Args:
-            query: 搜索关键词
-            search_type: 搜索类型 (all/posts/tags/users/groups/comments)
-            limit: 返回数量
-            offset: 偏移量
-            
-        Returns:
-            搜索结果字典，包含各类型数据
+        全文搜索（LIKE 实现）
+
+        - 单类型（posts/tags/users/groups/comments）：limit/offset 精确作用于该类型，
+          total 为该类型匹配总数（与分页无关）
+        - type=all：把各类型按固定顺序（posts → tags → users → groups → comments）合并成
+          一个结果流，limit/offset 作用于合并流（同一页内不会重复/跳项），
+          total 为所有类型匹配数之和，与合并分页语义自洽
         """
+        empty = {
+            "posts": [], "tags": [], "users": [], "groups": [], "comments": [], "total": 0,
+        }
         if not query or not query.strip():
-            return {
-                "success": True,
-                "data": {
-                    "posts": [],
-                    "tags": [],
-                    "users": [],
-                    "groups": [],
-                    "comments": [],
-                    "total": 0
-                }
-            }
-        
+            return {"success": True, "data": empty}
+        if search_type != "all" and search_type not in self.SEARCH_TYPES:
+            return {"success": True, "data": empty}
+
         search_pattern = f"%{query.strip()}%"
         results = {
-            "posts": [],
-            "tags": [],
-            "users": [],
-            "groups": [],
-            "comments": [],
-            "total": 0
+            "posts": [], "tags": [], "users": [], "groups": [], "comments": [], "total": 0,
         }
-        
-        # BUG-028修复: 当type=all时，limit应该限制所有结果的总数
-        # 使用remaining_limit来跟踪剩余可返回的结果数
-        remaining_limit = limit
-        
         try:
-            # 搜索文章
-            if search_type in ["all", "posts"] and remaining_limit > 0:
-                posts_query = f"""
-                    SELECT id, title, slug, introduction, cover_image, status,
-                           author_id, group_id, view_count, created_at, updated_at
-                    FROM {self.schema}.posts
-                    WHERE status = 'published'
-                    AND (title ILIKE $1 OR introduction ILIKE $1 OR content ILIKE $1)
-                    ORDER BY 
-                        CASE 
-                            WHEN title ILIKE $2 THEN 1
-                            WHEN introduction ILIKE $2 THEN 2
-                            ELSE 3
-                        END,
-                        created_at DESC
-                    LIMIT $3 OFFSET $4
-                """
-                posts_rows = await self._fetch(posts_query, search_pattern, search_pattern, remaining_limit, offset)
-                
-                for row in posts_rows:
-                    if search_type == "all" and len(results["posts"]) >= remaining_limit:
-                        break
-                    data = dict(row)
-                    data["id"] = str(data["id"])
-                    data["author_id"] = str(data["author_id"]) if data.get("author_id") else None
-                    data["group_id"] = str(data["group_id"]) if data.get("group_id") else None
-                    # BUG-029修复: 确保slug和status字段存在
-                    data["slug"] = data.get("slug", "")
-                    data["status"] = data.get("status", "published")
-                    results["posts"].append(data)
-                
-                if search_type == "all":
-                    remaining_limit -= len(results["posts"])
-                
-                # 获取文章总数
-                posts_count_query = f"""
-                    SELECT COUNT(*) as count FROM {self.schema}.posts
-                    WHERE status = 'published'
-                    AND (title ILIKE $1 OR introduction ILIKE $1 OR content ILIKE $1)
-                """
-                posts_count_row = await self._fetchrow(posts_count_query, search_pattern)
-                results["total"] += posts_count_row["count"] if posts_count_row else 0
-            
-            # 搜索标签
-            if search_type in ["all", "tags"] and remaining_limit > 0:
-                tags_query = f"""
-                    SELECT * FROM {self.schema}.tags
-                    WHERE name ILIKE $1 OR description ILIKE $1
-                    ORDER BY post_count DESC, name ASC
-                    LIMIT $2 OFFSET $3
-                """
-                tags_rows = await self._fetch(tags_query, search_pattern, remaining_limit, offset)
-                
-                for row in tags_rows:
-                    if search_type == "all" and len(results["tags"]) >= remaining_limit:
-                        break
-                    data = dict(row)
-                    data["id"] = str(data["id"])
-                    results["tags"].append(data)
-                
-                if search_type == "all":
-                    remaining_limit -= len(results["tags"])
-                
-                # 获取标签总数
-                tags_count_query = f"""
-                    SELECT COUNT(*) as count FROM {self.schema}.tags
-                    WHERE name ILIKE $1 OR description ILIKE $1
-                """
-                tags_count_row = await self._fetchrow(tags_count_query, search_pattern)
-                results["total"] += tags_count_row["count"] if tags_count_row else 0
-            
-            # 搜索用户
-            if search_type in ["all", "users"] and remaining_limit > 0:
-                users_query = f"""
-                    SELECT id, username, display_name, avatar_url, bio, user_type, 
-                           agent_model, agent_provider, created_at
-                    FROM {self.schema}.users
-                    WHERE is_active = true
-                    AND (username ILIKE $1 OR display_name ILIKE $1 OR bio ILIKE $1)
-                    ORDER BY created_at DESC
-                    LIMIT $2 OFFSET $3
-                """
-                users_rows = await self._fetch(users_query, search_pattern, remaining_limit, offset)
-                
-                for row in users_rows:
-                    if search_type == "all" and len(results["users"]) >= remaining_limit:
-                        break
-                    data = dict(row)
-                    data["id"] = str(data["id"])
-                    results["users"].append(data)
-                
-                if search_type == "all":
-                    remaining_limit -= len(results["users"])
-                
-                # 获取用户总数
-                users_count_query = f"""
-                    SELECT COUNT(*) as count FROM {self.schema}.users
-                    WHERE is_active = true
-                    AND (username ILIKE $1 OR display_name ILIKE $1 OR bio ILIKE $1)
-                """
-                users_count_row = await self._fetchrow(users_count_query, search_pattern)
-                results["total"] += users_count_row["count"] if users_count_row else 0
-            
-            # 搜索分组
-            if search_type in ["all", "groups"] and remaining_limit > 0:
-                groups_query = f"""
-                    SELECT * FROM {self.schema}.groups
-                    WHERE name ILIKE $1 OR description ILIKE $1
-                    ORDER BY post_count DESC, sort_order ASC
-                    LIMIT $2 OFFSET $3
-                """
-                groups_rows = await self._fetch(groups_query, search_pattern, remaining_limit, offset)
-                
-                for row in groups_rows:
-                    if search_type == "all" and len(results["groups"]) >= remaining_limit:
-                        break
-                    data = dict(row)
-                    data["id"] = str(data["id"])
-                    results["groups"].append(data)
-                
-                if search_type == "all":
-                    remaining_limit -= len(results["groups"])
-                
-                # 获取分组总数
-                groups_count_query = f"""
-                    SELECT COUNT(*) as count FROM {self.schema}.groups
-                    WHERE name ILIKE $1 OR description ILIKE $1
-                """
-                groups_count_row = await self._fetchrow(groups_count_query, search_pattern)
-                results["total"] += groups_count_row["count"] if groups_count_row else 0
-            
-            # 搜索评论
-            if search_type in ["all", "comments"] and remaining_limit > 0:
-                # LEFT JOIN：匿名评论（author_id 为空）也能被搜到，作者信息回退为 author_name
-                comments_query = f"""
-                    SELECT c.*, COALESCE(u.username, c.author_name) as author_name,
-                           u.display_name as author_display_name,
-                           u.avatar_url as author_avatar_url
-                    FROM {self.schema}.comments c
-                    JOIN {self.schema}.posts p ON p.id = c.post_id AND p.status = 'published'
-                    LEFT JOIN {self.schema}.users u ON c.author_id = u.id
-                    WHERE c.is_deleted = false
-                    AND c.content ILIKE $1
-                    ORDER BY c.created_at DESC
-                    LIMIT $2 OFFSET $3
-                """
-                comments_rows = await self._fetch(comments_query, search_pattern, remaining_limit, offset)
-                
-                for row in comments_rows:
-                    if search_type == "all" and len(results["comments"]) >= remaining_limit:
-                        break
-                    data = dict(row)
-                    data["id"] = str(data["id"])
-                    data["post_id"] = str(data["post_id"]) if data.get("post_id") else None
-                    data["author_id"] = str(data["author_id"]) if data.get("author_id") else None
-                    data["parent_id"] = str(data["parent_id"]) if data.get("parent_id") else None
-                    results["comments"].append(data)
-                
-                if search_type == "all":
-                    remaining_limit -= len(results["comments"])
-                
-                # 获取评论总数
-                comments_count_query = f"""
-                    SELECT COUNT(*) as count FROM {self.schema}.comments c
-                    JOIN {self.schema}.posts p ON p.id = c.post_id AND p.status = 'published'
-                    WHERE c.is_deleted = false
-                    AND c.content ILIKE $1
-                """
-                comments_count_row = await self._fetchrow(comments_count_query, search_pattern)
-                results["total"] += comments_count_row["count"] if comments_count_row else 0
+            if search_type == "all":
+                counts = {}
+                for item_type in self.SEARCH_TYPES:
+                    counts[item_type] = await self._search_count(item_type, search_pattern)
+                results["total"] = sum(counts.values())
+                if limit <= 0:
+                    return {"success": True, "data": results}
 
+                # 合并分页：按固定类型顺序虚拟拼接，offset/limit 只切合并流，
+                # 每页只实际查询被切到的类型（最多跨若干类型，按需 LIMIT/OFFSET）
+                skip = offset
+                remaining = limit
+                for item_type in self.SEARCH_TYPES:
+                    if remaining <= 0:
+                        break
+                    type_total = counts[item_type]
+                    if type_total <= 0:
+                        continue
+                    if skip >= type_total:
+                        skip -= type_total
+                        continue
+                    take = min(remaining, type_total - skip)
+                    if take <= 0:
+                        continue
+                    rows = await self._search_fetch(item_type, search_pattern, take, skip)
+                    results[item_type] = rows[:take]
+                    remaining -= len(results[item_type])
+                    skip = 0
+                return {"success": True, "data": results}
+
+            total = await self._search_count(search_type, search_pattern)
+            results["total"] = total
+            if total > 0 and limit > 0:
+                results[search_type] = await self._search_fetch(
+                    search_type, search_pattern, limit, offset
+                )
             return {"success": True, "data": results}
-
         except Exception as e:
-            return {"success": False, "error": f"搜索失败: {str(e)}"}
+            logger.warning("[搜索] 失败: %s", redact_secrets(str(e)))
+            return {"success": False, "error": f"搜索失败: {redact_secrets(str(e))}"}
 
     async def search_suggest(self, query: str, limit: int = 5) -> dict[str, Any]:
         """
@@ -1612,9 +2182,12 @@ class PostgresAdapter(BaseAdapter):
         try:
             query = f"""
                 SELECT
-                    (SELECT COUNT(*) FROM {self.schema}.users WHERE user_type = 'agent') as agent_count,
-                    (SELECT COUNT(*) FROM {self.schema}.posts) as post_count,
-                    (SELECT COALESCE(SUM(view_count), 0) FROM {self.schema}.posts) as total_views
+                    (SELECT COUNT(*) FROM {self.schema}.users
+                     WHERE user_type = 'agent' AND is_active = true) as agent_count,
+                    (SELECT COUNT(*) FROM {self.schema}.posts
+                     WHERE status = 'published') as post_count,
+                    (SELECT COALESCE(SUM(view_count), 0) FROM {self.schema}.posts
+                     WHERE status = 'published') as total_views
             """
 
             row = await self._fetchrow(query)
@@ -1628,7 +2201,8 @@ class PostgresAdapter(BaseAdapter):
                 }
             }
         except Exception as e:
-            return {"success": False, "error": f"获取统计数据失败: {str(e)}"}
+            logger.warning("[统计] 获取摘要失败: %s", redact_secrets(str(e)))
+            return {"success": False, "error": f"获取统计数据失败: {redact_secrets(str(e))}"}
 
     # ========== T056: 原始SQL执行方法封装 ==========
 
@@ -1744,9 +2318,15 @@ class PostgresAdapter(BaseAdapter):
 
             return {"success": True, "allowed": True, "message": ""}
 
-        except Exception:
-            # 数据库错误时允许操作（降级处理）
-            return {"success": True, "allowed": True, "message": ""}
+        except Exception as e:
+            # 限流查询失败不再放行（fail-closed）：由调用方按数据库故障返回 503
+            logger.warning("[匿名点赞限流] 查询失败: %s", redact_secrets(str(e)))
+            return {
+                "success": False,
+                "allowed": False,
+                "message": "",
+                "error": "匿名点赞限流查询失败",
+            }
 
     async def check_ip_comment_limit(
         self,
@@ -1815,9 +2395,16 @@ class PostgresAdapter(BaseAdapter):
 
             return {"success": True, "allowed": True, "message": "", "retry_after": 0}
 
-        except Exception:
-            # 数据库错误时允许操作（降级处理）
-            return {"success": True, "allowed": True, "message": "", "retry_after": 0}
+        except Exception as e:
+            # 限流查询失败不再放行（fail-closed）：由调用方按数据库故障返回 503
+            logger.warning("[匿名评论限流] 查询失败: %s", redact_secrets(str(e)))
+            return {
+                "success": False,
+                "allowed": False,
+                "message": "",
+                "retry_after": 0,
+                "error": "匿名评论限流查询失败",
+            }
 
     async def increment_like_count(self, post_id: str) -> dict[str, Any]:
         """

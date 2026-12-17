@@ -10,6 +10,8 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..db_manager import db_manager
+from ..errors import DatabaseUnavailableError, is_database_error
+from ..logging_config import redact_secrets
 from ..models.tag import Tag, TagCreate
 from ..models.user import User
 from .auth import get_current_active_user
@@ -31,7 +33,9 @@ async def _published_tag_counts() -> Optional[dict[str, int]]:
         if result.get("success"):
             return {str(k): int(v) for k, v in (result.get("counts") or {}).items()}
     except Exception as e:
-        logger.warning(f"[标签计数] 实时统计失败，回退缓存列: {e}")
+        if is_database_error(e):
+            raise
+        logger.warning("[标签计数] 实时统计失败，回退缓存列: %s", redact_secrets(str(e)))
     return None
 
 
@@ -52,37 +56,38 @@ async def list_tags(
         # 数据库未初始化，返回空列表
         return []
     
+    # 篇数与排序都由库里的关联表现算：缓存列脏了只会让顺序错、数字也不会错
     try:
-        # 篇数与排序都由库里的关联表现算：缓存列脏了只会让顺序错、数字也不会错
         result = await db_manager.db.list_tags_with_counts(
             limit=limit,
             offset=skip,
             status="published",
         )
-
         if not result.get("success"):
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="获取标签列表失败"
-            )
-
+            raise DatabaseUnavailableError(error="获取标签列表失败")
         tags_data = result.get("data", [])
         return [Tag(**tag_data) for tag_data in tags_data]
     except HTTPException:
         raise
+    except DatabaseUnavailableError:
+        # 数据库故障不降级、不空列表，按 503 向上抛
+        raise
     except Exception as e:
-        # 实时统计这条 SQL 出问题（例如旧库缺 post_tags）时退回缓存列，不让列表整页空掉
-        logger.warning(f"[标签列表] 实时统计失败，回退缓存列: {e}")
-        result = await db_manager.db.find(
-            "tags",
-            limit=limit,
-            offset=skip,
-            sort_by="post_count",
-            sort_desc=True
-        )
-        if not result.get("success"):
-            return []
-        return [Tag(**tag_data) for tag_data in result.get("data", [])]
+        if is_database_error(e):
+            raise
+        # 非数据库故障的统计 SQL 问题（例如旧库缺 post_tags）：退回缓存列，不让列表整页空掉
+        logger.warning("[标签列表] 实时统计失败，回退缓存列: %s", redact_secrets(str(e)))
+
+    result = await db_manager.db.find(
+        "tags",
+        limit=limit,
+        offset=skip,
+        sort_by="post_count",
+        sort_desc=True
+    )
+    if not result.get("success"):
+        raise DatabaseUnavailableError(error="获取标签列表失败")
+    return [Tag(**tag_data) for tag_data in result.get("data", [])]
 
 
 @router.post("/", response_model=Tag, summary="创建标签", status_code=status.HTTP_201_CREATED)
@@ -103,6 +108,8 @@ async def create_tag(
         limit=1
     )
     
+    if not existing_result.get("success"):
+        raise DatabaseUnavailableError(error="检查标签名失败")
     if existing_result.get("data") and len(existing_result["data"]) > 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -117,12 +124,9 @@ async def create_tag(
     
     # 创建标签
     result = await db_manager.db.insert("tags", tag_data)
-    
+
     if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="创建标签失败"
-        )
+        raise DatabaseUnavailableError(error="创建标签失败")
     
     return Tag(**tag_data)
 
@@ -176,6 +180,8 @@ async def update_tag(
             filters={"name": tag_update.name},
             limit=1
         )
+        if not name_check.get("success"):
+            raise DatabaseUnavailableError(error="检查标签名失败")
         if name_check.get("data") and len(name_check["data"]) > 0:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -187,15 +193,20 @@ async def update_tag(
     
     # 更新标签
     result = await db_manager.db.update("tags", tag_id, update_data)
-    
+
     if not result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="更新标签失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="标签不存在"
         )
-    
+
     # 获取更新后的标签
     updated_result = await db_manager.db.get("tags", tag_id)
+    if not updated_result.get("success"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="标签不存在"
+        )
     return Tag(**updated_result["data"])
 
 
@@ -223,7 +234,9 @@ async def delete_tag(
     # 检查标签是否被使用
     # 以 post_tags 的真实行数为准（含草稿）：缓存列偏大/偏小都会让守卫误判
     usage = await db_manager.db.count("post_tags", filters={"tag_id": tag_id})
-    used = usage.get("count", 0) if usage.get("success") else existing_tag.get("post_count", 0)
+    if not usage.get("success"):
+        raise DatabaseUnavailableError(error="检查标签引用失败")
+    used = usage.get("count", 0)
     if used > 0:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -235,8 +248,8 @@ async def delete_tag(
 
     if not result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="删除标签失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="标签不存在"
         )
 
     return {"success": True, "message": "标签已删除"}

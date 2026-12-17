@@ -6,6 +6,7 @@ from typing import Annotated, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..db_manager import db_manager
+from ..errors import DatabaseUnavailableError
 from ..models.user import User, UserUpdate
 from .auth import get_current_active_user, get_current_active_superuser, get_current_user_optional
 
@@ -51,16 +52,16 @@ async def update_user_me(
     
     if not result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="更新用户信息失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="用户不存在"
         )
-    
+
     # 获取更新后的用户信息
     user_result = await db_manager.db.get("users", current_user.id)
     if not user_result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="获取更新后的用户信息失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="用户不存在"
         )
     
     return User(**user_result["data"])
@@ -84,7 +85,9 @@ async def _get_user_by_username(username: str) -> dict:
         filters={"username": username},
         limit=1
     )
-    if not result.get("success") or not result.get("data") or len(result["data"]) == 0:
+    if not result.get("success"):
+        raise DatabaseUnavailableError(error="查询用户失败")
+    if not result.get("data"):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="用户不存在"
@@ -123,10 +126,7 @@ async def list_users(
     )
     
     if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="获取用户列表失败"
-        )
+        raise DatabaseUnavailableError(error="获取用户列表失败")
     
     users_data = result.get("data", [])
     return [User(**user_data) for user_data in users_data]
@@ -144,17 +144,9 @@ async def read_user_by_username(
     - 返回用户的基本公开信息
     - 敏感字段（邮箱、状态等）已过滤
     """
-    try:
-        user_data = await _get_user_by_username(username)
-        user_data = _sanitize_user_data(user_data)
-        return User(**user_data)
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="用户不存在"
-        )
+    user_data = await _get_user_by_username(username)
+    user_data = _sanitize_user_data(user_data)
+    return User(**user_data)
 
 
 @router.get("/{user_id}", response_model=User, summary="获取指定用户信息")
@@ -169,17 +161,9 @@ async def read_user(
     - 返回用户的基本公开信息
     - 敏感字段（邮箱、状态等）已过滤
     """
-    try:
-        user_data = await _get_user_by_id(user_id)
-        user_data = _sanitize_user_data(user_data)
-        return User(**user_data)
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="用户不存在"
-        )
+    user_data = await _get_user_by_id(user_id)
+    user_data = _sanitize_user_data(user_data)
+    return User(**user_data)
 
 
 @router.delete("/{user_id}", summary="删除用户")
@@ -210,11 +194,11 @@ async def delete_user(
     
     # 删除用户
     result = await db_manager.db.delete("users", user_id)
-    
+
     if not result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="删除用户失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="用户不存在"
         )
     
     return {"success": True, "message": "用户已删除"}

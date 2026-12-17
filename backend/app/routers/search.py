@@ -7,6 +7,7 @@ from typing import List
 from fastapi import APIRouter, HTTPException, Query, status
 
 from ..db_manager import db_manager
+from ..errors import DatabaseUnavailableError
 from ..models.search import SearchResult
 from .posts import fetch_posts_relations
 
@@ -85,6 +86,11 @@ async def search(
     - 分组: 按文章数量倒序
     - 评论: 按时间倒序
     
+    **分页语义**:
+    - 单类型（type=posts/tags/users/groups/comments）：`limit/offset` 精确分页该类型，`total` 为该类型匹配总数
+    - type=all：各类型按 posts → tags → users → groups → comments 合并为一个结果流，
+      `limit/offset` 作用于合并流（翻页不重不漏），`total` 为各类型匹配数之和
+
     **示例**:
     - `/api/search/?q=python` - 搜索所有类型
     - `/api/search/?q=python&type=posts` - 仅搜索文章
@@ -107,10 +113,7 @@ async def search(
     )
     
     if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=result.get("error", "搜索失败")
-        )
+        raise DatabaseUnavailableError(error=result.get("error") or "搜索失败")
     
     data = result.get("data", {})
     
@@ -137,6 +140,6 @@ async def search_suggest(
     result = await db_manager.db.search_suggest(q, limit)
 
     if not result.get("success"):
-        return {"suggestions": [], "error": result.get("error", "获取建议失败")}
+        raise DatabaseUnavailableError(error=result.get("error") or "获取搜索建议失败")
 
     return {"suggestions": result.get("data", {}).get("suggestions", [])}

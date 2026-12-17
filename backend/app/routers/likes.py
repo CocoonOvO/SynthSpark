@@ -2,12 +2,20 @@
 点赞路由
 处理文章点赞相关接口
 支持登录用户和匿名用户点赞
+
+数据一致性口径：
+- 唯一性：登录用户 (post_id, user_id)、匿名 (post_id, anonymous_token) 由部分唯一索引保障，
+  重复点赞幂等返回（不双计）
+- 点赞数：以 likes 表真实聚合为准（列表/详情/搜索/点赞状态/我的点赞一致），
+  posts.like_count 作为缓存列由适配器在点赞/取消/对账时同步
+- 匿名限流：检查+写入在同一事务内串行执行；数据库故障按 503 返回（fail-closed）
 """
 from typing import List, Optional
+
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Header, Request
-from datetime import datetime, timezone
 import secrets
 
+from app.errors import DatabaseUnavailableError
 from app.models import LikeStatus, PostWithLikeStatus
 from app.routers.auth import get_current_user, get_current_user_optional
 from app.db_manager import db_manager
@@ -26,38 +34,30 @@ def generate_anonymous_token() -> str:
 
 async def check_anonymous_rate_limit(ip_address: str) -> tuple[bool, str]:
     """
-    检查匿名用户点赞频率限制
-    
+    检查匿名用户点赞频率限制（失败策略：数据库故障不再放行，向上抛 503）
+
     Returns:
         (是否允许, 错误信息)
     """
-    result = await db_manager.db.check_ip_like_limit(ip_address, IP_DAILY_LIMIT)
-    
+    try:
+        result = await db_manager.db.check_ip_like_limit(ip_address, IP_DAILY_LIMIT)
+    except DatabaseUnavailableError:
+        raise
+    except Exception as e:
+        raise DatabaseUnavailableError(error=str(e)) from e
+
     if not result.get("success"):
-        # 数据库错误时允许操作（降级处理）
-        return True, ""
-    
-    return result.get("allowed", True), result.get("message", "")
+        raise DatabaseUnavailableError(error=result.get("error") or "匿名点赞限流查询失败")
 
-
-async def increment_post_like_count(post_id: str) -> bool:
-    """原子增加文章点赞数"""
-    result = await db_manager.db.increment_like_count(post_id)
-    return result.get("success", False)
-
-
-async def decrement_post_like_count(post_id: str) -> bool:
-    """原子减少文章点赞数"""
-    result = await db_manager.db.decrement_like_count(post_id)
-    return result.get("success", False)
+    return bool(result.get("allowed", False)), result.get("message", "")
 
 
 async def get_post_like_count(post_id: str) -> int:
-    """从缓存字段获取点赞数"""
-    result = await db_manager.db.get("posts", post_id)
-    if result.get("success") and result.get("data"):
-        return result["data"].get("like_count", 0)
-    return 0
+    """获取文章真实点赞数（likes 表聚合，缓存列仅由适配器维护）"""
+    result = await db_manager.db.count("likes", filters={"post_id": post_id})
+    if not result.get("success"):
+        raise DatabaseUnavailableError(error="获取文章点赞数失败")
+    return int(result.get("count", 0) or 0)
 
 
 @router.post("/{post_id}", response_model=LikeStatus, status_code=status.HTTP_201_CREATED)
@@ -69,131 +69,86 @@ async def like_post(
 ):
     """
     点赞文章
-    
+
     - **post_id**: 文章ID
     - 支持登录用户和匿名用户
     - 匿名用户需要传递 anonymous_token（首次可不传，会返回新的token）
-    - 重复点赞会返回已点赞状态
+    - 重复点赞幂等返回已点赞状态（不重复计数）
     """
     ip_address = get_client_ip(request)
-    
-    # 检查文章是否存在
+
+    # 检查文章是否存在（DB 故障向上抛 503，不伪装成文章不存在）
     post_result = await db_manager.db.get("posts", post_id)
     if not post_result.get("success") or not post_result.get("data"):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="文章不存在"
         )
-    
+
     if current_user:
         # ========== 登录用户点赞 ==========
         user_id = str(current_user.id)
-        
-        # 检查是否已点赞
-        existing_like = await db_manager.db.find(
-            "likes",
-            filters={"post_id": post_id, "user_id": user_id},
-            limit=1
+        result = await db_manager.db.create_like_atomic(
+            post_id,
+            user_id=user_id,
+            like_type="user",
+            ip_address=ip_address,
         )
-        
-        if existing_like.get("success") and len(existing_like.get("data", [])) > 0:
-            # 已点赞，返回当前状态
-            like_count = await get_post_like_count(post_id)
-            return LikeStatus(
-                post_id=post_id,
-                like_count=like_count,
-                is_liked=True
-            )
-        
-        # 创建点赞记录（登录用户同样落 IP，供后续统计分析）
-        like_data = {
-            "post_id": post_id,
-            "user_id": user_id,
-            "like_type": "user",
-            "ip_address": ip_address,
-            "created_at": datetime.now(timezone.utc)
-        }
-        
-        result = await db_manager.db.insert("likes", like_data)
-        
-        if not result.get("success"):
+        if result.get("post_missing"):
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="点赞失败"
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="文章不存在"
             )
-        
-        # 原子增加点赞数
-        await increment_post_like_count(post_id)
-        like_count = await get_post_like_count(post_id)
-        
+        if not result.get("success"):
+            raise DatabaseUnavailableError(error=result.get("error") or "点赞失败")
         return LikeStatus(
             post_id=post_id,
-            like_count=like_count,
+            like_count=int(result.get("like_count", 0) or 0),
             is_liked=True
         )
-    
+
+    # ========== 匿名用户点赞 ==========
+    # 限流预检（fail-closed：数据库故障 → 503）；真正检查+写入由原子方法在事务内再次执行
+    allowed, error_msg = await check_anonymous_rate_limit(ip_address)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=error_msg or "该IP今日点赞次数已达上限"
+        )
+
+    token = x_anonymous_token
+    if not token:
+        token = generate_anonymous_token()
+        is_new_token = True
     else:
-        # ========== 匿名用户点赞 ==========
-        # 检查频率限制
-        allowed, error_msg = await check_anonymous_rate_limit(ip_address)
-        if not allowed:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail=error_msg
-            )
-        
-        # 生成或验证token
-        token = x_anonymous_token
-        if not token:
-            token = generate_anonymous_token()
-            is_new_token = True
-        else:
-            is_new_token = False
-        
-        # 检查是否已点赞
-        existing_like = await db_manager.db.find(
-            "likes",
-            filters={"post_id": post_id, "anonymous_token": token},
-            limit=1
+        is_new_token = False
+
+    result = await db_manager.db.create_like_atomic(
+        post_id,
+        anonymous_token=token,
+        like_type="anonymous",
+        ip_address=ip_address,
+        daily_limit=IP_DAILY_LIMIT,
+    )
+    if result.get("post_missing"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文章不存在"
         )
-        
-        if existing_like.get("success") and len(existing_like.get("data", [])) > 0:
-            # 已点赞，返回当前状态
-            like_count = await get_post_like_count(post_id)
-            return LikeStatus(
-                post_id=post_id,
-                like_count=like_count,
-                is_liked=True,
-                anonymous_token=token if is_new_token else None
-            )
-        
-        # 创建点赞记录
-        like_data = {
-            "post_id": post_id,
-            "anonymous_token": token,
-            "like_type": "anonymous",
-            "ip_address": ip_address,
-            "created_at": datetime.now(timezone.utc)
-        }
-        
-        result = await db_manager.db.insert("likes", like_data)
-        
-        if not result.get("success"):
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="点赞失败"
-            )
-        
-        # 原子增加点赞数
-        await increment_post_like_count(post_id)
-        like_count = await get_post_like_count(post_id)
-        
-        return LikeStatus(
-            post_id=post_id,
-            like_count=like_count,
-            is_liked=True,
-            anonymous_token=token if is_new_token else None
+    if not result.get("success"):
+        raise DatabaseUnavailableError(error=result.get("error") or "点赞失败")
+    if not result.get("allowed", True):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=result.get("message") or "该IP今日点赞次数已达上限"
         )
+
+    return LikeStatus(
+        post_id=post_id,
+        like_count=int(result.get("like_count", 0) or 0),
+        is_liked=True,
+        anonymous_token=token if is_new_token else None
+    )
 
 
 @router.delete("/{post_id}", response_model=LikeStatus)
@@ -204,57 +159,43 @@ async def unlike_post(
 ):
     """
     取消点赞
-    
+
     - **post_id**: 文章ID
     - 登录用户无需传递 anonymous_token
     - 匿名用户必须传递 anonymous_token
+    - 幂等：未点赞时返回当前真实点赞数
     """
+    # 匿名用户缺少 token 是请求错误（先于资源检查返回 400）
+    if not current_user and not x_anonymous_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="匿名用户需要提供 X-Anonymous-Token"
+        )
+
+    # 检查文章是否存在（不存在 404；DB 故障 503）
+    post_result = await db_manager.db.get("posts", post_id)
+    if not post_result.get("success") or not post_result.get("data"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文章不存在"
+        )
+
     if current_user:
         # ========== 登录用户取消点赞 ==========
         user_id = str(current_user.id)
-        
-        # 先找到点赞记录的ID
-        existing_like = await db_manager.db.find(
-            "likes",
-            filters={"post_id": post_id, "user_id": user_id},
-            limit=1
-        )
-        
-        # 如果存在点赞记录，则删除
-        if existing_like.get("success") and len(existing_like.get("data", [])) > 0:
-            like_id = existing_like["data"][0]["id"]
-            await db_manager.db.delete("likes", like_id)
-            # 原子减少点赞数
-            await decrement_post_like_count(post_id)
-    
+        result = await db_manager.db.remove_like_atomic(post_id, user_id=user_id)
     else:
         # ========== 匿名用户取消点赞 ==========
-        if not x_anonymous_token:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="匿名用户需要提供 X-Anonymous-Token"
-            )
-        
-        # 找到点赞记录
-        existing_like = await db_manager.db.find(
-            "likes",
-            filters={"post_id": post_id, "anonymous_token": x_anonymous_token},
-            limit=1
+        result = await db_manager.db.remove_like_atomic(
+            post_id, anonymous_token=x_anonymous_token
         )
-        
-        # 如果存在点赞记录，则删除
-        if existing_like.get("success") and len(existing_like.get("data", [])) > 0:
-            like_id = existing_like["data"][0]["id"]
-            await db_manager.db.delete("likes", like_id)
-            # 原子减少点赞数
-            await decrement_post_like_count(post_id)
-    
-    # 获取最新点赞数
-    like_count = await get_post_like_count(post_id)
-    
+
+    if not result.get("success"):
+        raise DatabaseUnavailableError(error=result.get("error") or "取消点赞失败")
+
     return LikeStatus(
         post_id=post_id,
-        like_count=like_count,
+        like_count=int(result.get("like_count", 0) or 0),
         is_liked=False
     )
 
@@ -267,43 +208,42 @@ async def get_like_status(
 ):
     """
     获取文章点赞状态
-    
-    - **post_id**: 文章ID
+
     - 登录用户无需传递 anonymous_token
     - 匿名用户传递 anonymous_token 可查询自己是否点赞
     - 文章不存在时返回 like_count=0, is_liked=false（而非404）
+    - 点赞数读取 likes 真实聚合（与列表/详情/搜索一致）
     """
-    # 获取点赞数（使用缓存字段）
+    # 文章不存在时保持既有契约：返回 0/false（不查 likes，避免非法 id 触发 SQL 类型错误）
+    post_result = await db_manager.db.get("posts", post_id)
+    if not post_result.get("success") or not post_result.get("data"):
+        return LikeStatus(post_id=post_id, like_count=0, is_liked=False)
+
     like_count = await get_post_like_count(post_id)
-    
-    # 检查当前用户是否已点赞
+
+    # 检查当前用户是否已点赞（DB 故障向上抛 503，不静默伪装成未点赞）
     is_liked = False
-    
     if current_user:
-        # 登录用户检查
         user_id = str(current_user.id)
-        try:
-            existing_like = await db_manager.db.find(
-                "likes",
-                filters={"post_id": post_id, "user_id": user_id},
-                limit=1
-            )
-            is_liked = existing_like.get("success") and len(existing_like.get("data", [])) > 0
-        except Exception:
-            is_liked = False
-    
+        existing_like = await db_manager.db.find(
+            "likes",
+            filters={"post_id": post_id, "user_id": user_id},
+            limit=1
+        )
+        if not existing_like.get("success"):
+            raise DatabaseUnavailableError(error="查询点赞状态失败")
+        is_liked = len(existing_like.get("data", [])) > 0
+
     elif x_anonymous_token:
-        # 匿名用户检查
-        try:
-            existing_like = await db_manager.db.find(
-                "likes",
-                filters={"post_id": post_id, "anonymous_token": x_anonymous_token},
-                limit=1
-            )
-            is_liked = existing_like.get("success") and len(existing_like.get("data", [])) > 0
-        except Exception:
-            is_liked = False
-    
+        existing_like = await db_manager.db.find(
+            "likes",
+            filters={"post_id": post_id, "anonymous_token": x_anonymous_token},
+            limit=1
+        )
+        if not existing_like.get("success"):
+            raise DatabaseUnavailableError(error="查询点赞状态失败")
+        is_liked = len(existing_like.get("data", [])) > 0
+
     return LikeStatus(
         post_id=post_id,
         like_count=like_count,
@@ -319,49 +259,26 @@ async def get_my_liked_posts(
 ):
     """
     获取当前用户点赞的文章列表
-    
+
     - 需要登录
-    - 返回文章ID和点赞状态列表
+    - 仅返回仍存在且已发布的文章（已删/未发布/归档不返回）
+    - like_count 以 likes 真实聚合为准（与列表/详情/搜索一致）
     """
     user_id = str(current_user.id)
-    
-    # 获取用户点赞记录
-    result = await db_manager.db.find(
-        "likes",
-        filters={"user_id": user_id},
-        sort_by="created_at",
-        sort_desc=True,
-        limit=page_size,
-        offset=(page - 1) * page_size
+    result = await db_manager.db.list_user_liked_posts(
+        user_id, page_size, (page - 1) * page_size
     )
-    
     if not result.get("success"):
-        return []
-    
-    likes_data = result.get("data", [])
-    post_ids = list(dict.fromkeys(str(like_data["post_id"]) for like_data in likes_data if like_data.get("post_id")))
-    posts_map = {}
-    if post_ids:
-        try:
-            posts_map = await db_manager.db.get_many_by_ids(
-                "posts", post_ids, columns=["id", "like_count"]
-            )
-        except Exception:
-            posts_map = {}
-    
-    # 构建响应列表（批量取文章缓存点赞数，避免逐条查询）
-    liked_posts = []
-    for like_data in likes_data:
-        post_id = like_data["post_id"]
-        post_data = posts_map.get(str(post_id))
-        like_count = post_data.get("like_count", 0) if post_data else 0
-        liked_posts.append(PostWithLikeStatus(
-            post_id=post_id,
-            like_count=like_count,
-            is_liked=True
-        ))
-    
-    return liked_posts
+        raise DatabaseUnavailableError(error=result.get("error") or "获取点赞列表失败")
+
+    return [
+        PostWithLikeStatus(
+            post_id=item["post_id"],
+            like_count=int(item.get("like_count", 0) or 0),
+            is_liked=True,
+        )
+        for item in result.get("data", [])
+    ]
 
 
 @router.get("/post/{post_id}/users", response_model=List[dict])
@@ -372,25 +289,19 @@ async def get_post_likers(
 ):
     """
     获取点赞用户列表
-    
+
     - **post_id**: 文章ID
     - 无需登录
     - 只返回登录用户的基本信息（匿名用户不显示）
     """
-    # 检查文章是否存在
-    try:
-        post_result = await db_manager.db.get("posts", post_id)
-        if not post_result.get("success") or not post_result.get("data"):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="文章不存在"
-            )
-    except Exception:
+    # 检查文章是否存在（DB 故障向上抛 503，不伪装成文章不存在）
+    post_result = await db_manager.db.get("posts", post_id)
+    if not post_result.get("success") or not post_result.get("data"):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="文章不存在"
         )
-    
+
     # 获取点赞记录（只取登录用户）
     result = await db_manager.db.find(
         "likes",
@@ -400,22 +311,19 @@ async def get_post_likers(
         limit=page_size,
         offset=(page - 1) * page_size
     )
-    
+
     if not result.get("success"):
-        return []
-    
+        raise DatabaseUnavailableError(error="获取点赞记录失败")
+
     likes_data = result.get("data", [])
-    
+
     # 批量获取用户信息（避免逐条查询 users）
     user_ids = list(dict.fromkeys(str(like_data["user_id"]) for like_data in likes_data if like_data.get("user_id")))
     users_map = {}
     if user_ids:
-        try:
-            users_map = await db_manager.db.get_many_by_ids(
-                "users", user_ids, columns=["id", "username", "display_name", "avatar_url"]
-            )
-        except Exception:
-            users_map = {}
+        users_map = await db_manager.db.get_many_by_ids(
+            "users", user_ids, columns=["id", "username", "display_name", "avatar_url"]
+        )
 
     likers = []
     for like_data in likes_data:
@@ -431,5 +339,5 @@ async def get_post_likers(
                 "avatar_url": user_data.get("avatar_url"),
                 "liked_at": like_data["created_at"]
             })
-    
+
     return likers

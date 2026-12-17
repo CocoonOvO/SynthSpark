@@ -10,8 +10,11 @@ from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
+from fastapi.responses import JSONResponse
+
 from .config import get_settings
 from .db_manager import db_manager
+from .errors import build_error_payload, log_exception
 from .logging_config import configure_logging, redact_secrets
 from .utils.ip import get_client_ip
 
@@ -147,33 +150,28 @@ def create_app() -> FastAPI:
             
             return response
             
-        except Exception as e:
-            # 记录异常（异常文本先脱敏，避免连接串口令进入日志）
-            process_time = time.time() - start_time
-            logger.error(
-                f"[{client_ip}] {request.method} {request.url.path} - "
-                f"异常: {redact_secrets(str(e))} - 耗时: {process_time:.3f}s"
-            )
+        except Exception:
+            # 统一由外层 error_handler 记录（脱敏 + 按错误语义映射状态码）
             raise
-    
-    # 错误处理中间件
+
+    # 错误处理中间件（集中异常映射：DB 故障 503 / 冲突 409/400 / 其余 500，DEBUG 才带详情）
     @app.middleware("http")
     async def error_handler(request: Request, call_next):
         """
         全局错误处理中间件
-        
-        - 捕获未处理的异常
-        - 返回统一的错误响应格式
+
+        - 集中映射数据库不可用 → 503、唯一/FK 冲突 → 409、数据格式 → 400、未预期异常 → 500
+        - 生产模式返回通用错误；DEBUG 模式返回脱敏后的详细错误
+        - 日志经 redact_secrets 脱敏，不泄露口令/连接串/密钥
         """
         try:
             return await call_next(request)
         except Exception as e:
-            logger.exception("未处理的异常: %s", redact_secrets(str(e)))
-            from fastapi.responses import JSONResponse
-            return JSONResponse(
-                status_code=500,
-                content={"detail": "服务器内部错误"}
-            )
+            settings = get_settings()
+            status_code, payload = build_error_payload(e, settings.DEBUG_MODE)
+            prefix = f"[{get_client_ip(request)}] {request.method} {request.url.path} -"
+            log_exception(e, status_code, prefix=prefix)
+            return JSONResponse(status_code=status_code, content=payload)
     
     return app
 

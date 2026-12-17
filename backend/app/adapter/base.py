@@ -3,6 +3,7 @@
 定义统一的数据库操作接口
 """
 from abc import ABC, abstractmethod
+from contextlib import asynccontextmanager
 from typing import Any, Optional, Union
 from pydantic import BaseModel
 
@@ -327,3 +328,16 @@ class BaseAdapter(ABC):
             操作结果字典
         """
         pass
+
+    @asynccontextmanager
+    async def transaction(self):
+        """
+        事务上下文（PG / SQLite 适配器各自实现）
+
+        在 with 块内的多步读写共享同一事务连接：
+        - 任一语句失败整体回滚（避免半成品）
+        - 支持嵌套调用（内层沿用外层事务）
+        默认实现抛 NotImplementedError，具体适配器必须覆盖。
+        """
+        raise NotImplementedError("transaction() 未由当前适配器实现")
+        yield  # pragma: no cover

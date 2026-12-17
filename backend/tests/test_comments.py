@@ -44,8 +44,8 @@ async def test_get_comment_detail_public(client: AsyncClient):
 async def test_get_user_comments_public(client: AsyncClient):
     """测试公开获取用户评论列表"""
     response = await client.get("/api/comments/user/some-user-id")
-    # 公开接口，无需认证
-    assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
+    # 公开接口，无需认证；非法/不存在的用户返回 404（不再是 200 空列表）
+    assert response.status_code in [status.HTTP_200_OK, status.HTTP_404_NOT_FOUND]
 
 
 # ========== 需要认证的接口测试 ==========
@@ -169,7 +169,7 @@ async def test_get_user_comments_pagination(client: AsyncClient):
     """测试用户评论列表分页参数"""
     # 测试正常分页
     response = await client.get("/api/comments/user/some-user-id?page=1&page_size=10")
-    assert response.status_code in [status.HTTP_200_OK, status.HTTP_500_INTERNAL_SERVER_ERROR]
+    assert response.status_code in [status.HTTP_200_OK, status.HTTP_404_NOT_FOUND]
     
     # 测试无效页码
     response = await client.get("/api/comments/user/some-user-id?page=0")

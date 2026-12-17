@@ -12,6 +12,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from ..db_manager import db_manager
+from ..errors import DatabaseUnavailableError
 from ..models.link import ExternalLink, ExternalLinkCreate
 from ..models.user import User
 from .auth import get_current_active_superuser
@@ -36,25 +37,16 @@ async def list_links(
     except RuntimeError:
         return []
 
-    try:
-        result = await db_manager.db.find(
-            "external_links",
-            limit=limit,
-            offset=skip,
-            sort_by="sort_order",
-            sort_desc=False
-        )
-        if not result.get("success"):
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="获取外链列表失败"
-            )
-        return [ExternalLink(**item) for item in result.get("data", [])]
-    except HTTPException:
-        raise
-    except Exception:
-        # 数据库异常时返回空列表，保证页面可用
-        return []
+    result = await db_manager.db.find(
+        "external_links",
+        limit=limit,
+        offset=skip,
+        sort_by="sort_order",
+        sort_desc=False
+    )
+    if not result.get("success"):
+        raise DatabaseUnavailableError(error="获取外链列表失败")
+    return [ExternalLink(**item) for item in result.get("data", [])]
 
 
 @router.post("/", response_model=ExternalLink, summary="创建外链", status_code=status.HTTP_201_CREATED)
@@ -72,20 +64,10 @@ async def create_link(
     link_data["created_at"] = datetime.now(timezone.utc)
     link_data["updated_at"] = datetime.now(timezone.utc)
 
-    try:
-        result = await db_manager.db.insert("external_links", link_data)
-    except Exception:
-        # 异常统一由全局错误处理器兜底（debug 返回详情、生产只返回通用错误）
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="创建外链失败"
-        )
+    result = await db_manager.db.insert("external_links", link_data)
 
     if not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="创建外链失败"
-        )
+        raise DatabaseUnavailableError(error="创建外链失败")
     return ExternalLink(**link_data)
 
 
@@ -113,11 +95,16 @@ async def update_link(
     result = await db_manager.db.update("external_links", link_id, update_data)
     if not result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="更新外链失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="外链不存在"
         )
 
     updated_result = await db_manager.db.get("external_links", link_id)
+    if not updated_result.get("success"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="外链不存在"
+        )
     return ExternalLink(**updated_result["data"])
 
 
@@ -140,8 +127,8 @@ async def delete_link(
     result = await db_manager.db.delete("external_links", link_id)
     if not result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="删除外链失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="外链不存在"
         )
 
     return {"success": True, "message": "外链已删除"}
