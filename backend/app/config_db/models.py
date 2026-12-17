@@ -147,110 +147,13 @@ class ConfigAuditLog(BaseModel):
 # 预定义的系统配置项
 DEFAULT_SYSTEM_CONFIGS = [
     {
-        "key": "site_name",
-        "value": "SynthSpark",
-        "value_type": "string",
-        "description": "站点名称",
-        "category": "site"
-    },
-    {
-        "key": "site_description",
-        "value": "AI辅助博客站点",
-        "value_type": "string",
-        "description": "站点描述",
-        "category": "site"
-    },
-    {
-        "key": "site_logo",
-        "value": "",
-        "value_type": "string",
-        "description": "站点Logo URL",
-        "category": "site"
-    },
-    {
-        "key": "site_favicon",
-        "value": "",
-        "value_type": "string",
-        "description": "站点Favicon URL",
-        "category": "site"
-    },
-    {
-        "key": "maintenance_mode",
-        "value": False,
-        "value_type": "bool",
-        "description": "维护模式",
-        "category": "system"
-    },
-    {
-        "key": "debug_mode",
-        "value": False,
-        "value_type": "bool",
-        "description": "调试模式",
-        "category": "system"
-    },
-    {
-        "key": "allow_registration",
-        "value": True,
-        "value_type": "bool",
-        "description": "允许用户注册",
-        "category": "user"
-    },
-    {
-        "key": "default_user_role",
-        "value": "user",
-        "value_type": "string",
-        "description": "默认用户角色",
-        "category": "user"
-    },
-    {
         "key": "jwt_secret_key",
         "value": "",
         "value_type": "string",
-        "description": "JWT密钥(请修改)",
+        "description": "配置库超管 JWT 密钥（首次初始化自动生成）",
         "category": "security",
+        "is_editable": True,
         "is_secret": True
-    },
-    {
-        "key": "jwt_algorithm",
-        "value": "HS256",
-        "value_type": "string",
-        "description": "JWT算法",
-        "category": "security"
-    },
-    {
-        "key": "jwt_expire_minutes",
-        "value": 30,
-        "value_type": "int",
-        "description": "JWT过期时间(分钟)",
-        "category": "security"
-    },
-    {
-        "key": "cors_origins",
-        "value": ["http://localhost:5173"],
-        "value_type": "json",
-        "description": "CORS允许的来源",
-        "category": "security"
-    },
-    {
-        "key": "max_upload_size",
-        "value": 10485760,
-        "value_type": "int",
-        "description": "最大上传文件大小(字节)",
-        "category": "upload"
-    },
-    {
-        "key": "allowed_upload_types",
-        "value": ["image/jpeg", "image/png", "image/gif", "image/webp"],
-        "value_type": "json",
-        "description": "允许上传的文件类型",
-        "category": "upload"
-    },
-    {
-        "key": "upload_dir",
-        "value": "./uploads",
-        "value_type": "string",
-        "description": "上传文件存储目录",
-        "category": "upload"
     },
 ]
 

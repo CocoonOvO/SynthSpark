@@ -322,7 +322,7 @@ class SwitchDatabaseResponse(BaseModel):
     "/login",
     response_model=AdminLoginResponse,
     summary="超管登录",
-    description="使用配置库超管账号登录，获取访问令牌。默认账号: admin，默认密码: 123456",
+    description="使用配置库超管账号登录，获取访问令牌",
     responses={
         200: {"description": "登录成功", "model": AdminLoginResponse},
         401: {"description": "用户名或密码错误"},

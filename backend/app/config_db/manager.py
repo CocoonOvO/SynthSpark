@@ -203,9 +203,11 @@ class ConfigDBManager:
                     """,
                     (DEFAULT_ADMIN["username"], password_hash)
                 )
-                # 记录安全警告日志
-                logger.warning("[SECURITY WARNING] 已创建默认超管账号 admin / 123456")
-                logger.warning("[SECURITY WARNING] 请立即登录并修改默认密码！")
+                # 记录安全警告日志（不在日志中输出默认口令）
+                logger.warning(
+                    "[SECURITY WARNING] 已创建默认超管账号 %s，请首次登录后立即修改密码！",
+                    DEFAULT_ADMIN["username"],
+                )
             
             # 检查是否已有系统配置
             cursor = conn.execute("SELECT COUNT(*) as count FROM system_configs")

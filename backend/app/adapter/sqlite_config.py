@@ -212,53 +212,8 @@ class SQLiteConfigAdapter(BaseAdapter):
             return {"success": True, "count": row["count"]}
     
     async def init_schema(self) -> None:
-        """初始化配置库结构并设置默认值"""
+        """初始化配置库结构（不再写入未生效的默认配置项；真实配置由 Settings / ConfigDBManager 管理）"""
         await self.create_table("config")
-        
-        # 默认配置
-        default_configs = [
-            {
-                "key": "database_url",
-                "value": "postgresql+asyncpg://user:password@localhost:5432/synthspark",
-                "description": "PostgreSQL数据库连接URL"
-            },
-            {
-                "key": "debug_mode",
-                "value": False,
-                "description": "调试模式开关"
-            },
-            {
-                "key": "site_name",
-                "value": "SynthSpark",
-                "description": "站点名称"
-            },
-            {
-                "key": "site_description",
-                "value": "AI辅助博客站点",
-                "description": "站点描述"
-            },
-            {
-                "key": "secret_key",
-                "value": "",
-                "description": "JWT密钥（请修改）"
-            },
-            {
-                "key": "maintenance_mode",
-                "value": False,
-                "description": "维护模式"
-            },
-        ]
-        
-        for config in default_configs:
-            # 使用INSERT OR IGNORE避免覆盖已有配置
-            with self._get_conn() as conn:
-                conn.execute(
-                    """
-                    INSERT OR IGNORE INTO config (key, value, description, updated_at)
-                    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-                    """,
-                    (config["key"], json.dumps(config["value"]), config["description"])
-                )
     
     # ========== 配置库特有方法 ==========
     

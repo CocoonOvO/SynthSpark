@@ -31,16 +31,18 @@ class TestConfigDBInitialization:
     
     @pytest.mark.asyncio
     async def test_default_system_configs_created(self, config_db_manager):
-        """测试默认系统配置已创建"""
-        # 检查一些关键配置项
-        site_name = config_db_manager.get_system_config("site_name")
-        assert site_name is not None
-        assert site_name.value == "SynthSpark"
-        
+        """测试默认系统配置已创建（只保留实际被读取的 jwt_secret_key）"""
         jwt_secret = config_db_manager.get_system_config("jwt_secret_key")
         assert jwt_secret is not None
         assert jwt_secret.value != ""  # 应该已生成随机密钥
         assert len(jwt_secret.value) > 0
+
+        keys = {cfg.key for cfg in config_db_manager.list_system_configs(include_secret=True)}
+        assert keys == {"jwt_secret_key"}
+        # 历史遗留但无代码读取的配置项不再默认种入
+        for stale_key in ("site_name", "site_description", "debug_mode", "max_upload_size",
+                          "cors_origins", "upload_dir", "maintenance_mode"):
+            assert config_db_manager.get_system_config(stale_key) is None
     
     @pytest.mark.asyncio
     async def test_has_database_config_initially_false(self, config_db_manager):
@@ -235,59 +237,64 @@ class TestSystemConfig:
     @pytest.mark.asyncio
     async def test_get_system_config(self, config_db_manager):
         """测试获取系统配置"""
-        config = config_db_manager.get_system_config("site_name")
-        
+        config = config_db_manager.get_system_config("jwt_secret_key")
+
         assert config is not None
-        assert config.key == "site_name"
-        assert config.value == "SynthSpark"
+        assert config.key == "jwt_secret_key"
+        assert config.value
         assert config.value_type == "string"
-    
+        assert config.is_secret is True
+
     @pytest.mark.asyncio
     async def test_get_system_config_value(self, config_db_manager):
         """测试获取系统配置值"""
-        value = config_db_manager.get_system_config_value("site_name")
-        assert value == "SynthSpark"
-        
+        value = config_db_manager.get_system_config_value("jwt_secret_key")
+        assert value
+
         # 测试默认值
         value = config_db_manager.get_system_config_value(
             "nonexistent_key", "default_value"
         )
         assert value == "default_value"
-    
+
     @pytest.mark.asyncio
     async def test_set_system_config(self, config_db_manager):
         """测试设置系统配置"""
         from app.config_db import SystemConfig
-        
+
         # 更新现有配置
         config = SystemConfig(
-            key="site_name",
-            value="New Site Name",
+            key="jwt_secret_key",
+            value="New Secret Value",
             value_type="string",
-            description="Updated site name",
-            category="site"
+            description="Updated jwt secret",
+            category="security",
+            is_secret=True,
         )
-        
+
         config_db_manager.set_system_config(config)
-        
+
         # 验证更新
-        saved = config_db_manager.get_system_config("site_name")
-        assert saved.value == "New Site Name"
-        assert saved.description == "Updated site name"
-    
+        saved = config_db_manager.get_system_config("jwt_secret_key")
+        assert saved.value == "New Secret Value"
+        assert saved.description == "Updated jwt secret"
+
     @pytest.mark.asyncio
     async def test_list_system_configs(self, config_db_manager):
         """测试列出系统配置"""
-        configs = config_db_manager.list_system_configs()
-        
-        # 应该有默认配置
+        # 默认配置仅 jwt_secret_key（is_secret=True，默认列表不含敏感项）
+        assert config_db_manager.list_system_configs() == []
+        configs = config_db_manager.list_system_configs(include_secret=True)
         assert len(configs) > 0
-        
+        assert {cfg.key for cfg in configs} == {"jwt_secret_key"}
+
         # 按分类筛选
-        site_configs = config_db_manager.list_system_configs(category="site")
-        assert len(site_configs) > 0
-        for config in site_configs:
-            assert config.category == "site"
+        security_configs = config_db_manager.list_system_configs(
+            category="security", include_secret=True
+        )
+        assert len(security_configs) > 0
+        for config in security_configs:
+            assert config.category == "security"
 
 
 class TestAuditLog:
