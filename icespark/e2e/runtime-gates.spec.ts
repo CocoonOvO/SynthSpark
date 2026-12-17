@@ -102,10 +102,14 @@ const FIXTURE_GROUP = {
 const FIXTURE_USER = {
   id: 'e2e-user-id',
   username: 'e2e_user',
+  email: 'e2e@example.com',
   display_name: '夹具用户',
   avatar_url: null,
+  bio: null,
   user_type: 'user',
+  is_active: true,
   is_superuser: false,
+  created_at: '2026-01-01T00:00:00Z',
 }
 
 /** 统一的 JSON 响应 */
@@ -120,18 +124,28 @@ function json(route: Route, status: number, body: unknown): Promise<void> {
 /**
  * 装好这一组用例要用的全部接口桩：**单条正则 route 内部分派**。
  *
- * `POST /api/auth/token` 与 `GET /api/auth/me` 都给成功夹具 ——
- * B 用例走真实的登录弹窗路径，假令牌打真后端只会拿 401。
+ * `POST /api/auth/token` 返回带 `user` 的 LoginResponse（登录后不再补打 `/auth/me`），
+ * `GET /api/auth/me` 给刷新后的校验夹具 —— 假令牌打真后端只会拿 401。
  */
-async function stubApi(page: Page): Promise<void> {
+async function stubApi(page: Page): Promise<{ meHits: () => number }> {
+  let meHits = 0
   await page.route(/\/api\//, (route) => {
     const { pathname } = new URL(route.request().url())
 
     // ── 账号 ──
     if (pathname === '/api/auth/token') {
-      return json(route, 200, { access_token: 'e2e-token', token_type: 'bearer' })
+      return json(route, 200, {
+        access_token: 'e2e-token',
+        refresh_token: 'e2e-refresh',
+        token_type: 'bearer',
+        expires_in: 3600,
+        user: FIXTURE_USER,
+      })
     }
-    if (pathname === '/api/auth/me') return json(route, 200, FIXTURE_USER)
+    if (pathname === '/api/auth/me') {
+      meHits += 1
+      return json(route, 200, FIXTURE_USER)
+    }
 
     // ── 站点配置与统计（外壳与首页要读） ──
     if (pathname === '/api/site-config') return json(route, 200, {})
@@ -157,6 +171,7 @@ async function stubApi(page: Page): Promise<void> {
     // 没预料到的接口：放它走真后端（同源），只记数不当失败
     return route.continue()
   })
+  return { meHits: () => meHits }
 }
 
 test.beforeEach(async ({ page }) => {
@@ -226,7 +241,7 @@ test('A · 运行期资源请求全部落在本站：整段旅程零外站域、
 })
 
 test('B · 存储键运行时枚举门：每一个键都以 synthspark 开头（含反向自证）', async ({ page }) => {
-  await stubApi(page)
+  const api = await stubApi(page)
   await page.goto('/')
   await booted(page)
 
@@ -269,6 +284,17 @@ test('B · 存储键运行时枚举门：每一个键都以 synthspark 开头（
   await page.fill('[data-testid="login-password"]', 'e2e-pass')
   await page.click('[data-testid="login-submit"]')
   await expect(page.locator('[data-testid="login-dialog"]')).toHaveCount(0)
+
+  // 登录响应自带 user：用户缓存直接来自响应，不再补打 /api/auth/me
+  expect(api.meHits(), '登录后不应再请求 /api/auth/me').toBe(0)
+  const cachedUser = await page.evaluate(() =>
+    JSON.parse(localStorage.getItem('synthspark-icespark-user') || 'null'),
+  )
+  expect(cachedUser).toMatchObject({
+    username: FIXTURE_USER.username,
+    display_name: FIXTURE_USER.display_name,
+    is_superuser: FIXTURE_USER.is_superuser,
+  })
 
   // 判定逻辑写在页面里跑一遍：枚举两个 storage，取回违规键名清单。
   // 反向自证（很重要）：先塞一个**故意违规**的键 `probe_x`，判定函数必须认出它（长度 1），

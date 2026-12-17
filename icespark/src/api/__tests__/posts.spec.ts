@@ -10,6 +10,9 @@ function fakeResponse(status: number, body?: unknown) {
     status,
     ok: status >= 200 && status < 300,
     text: async () => (body === undefined ? '' : JSON.stringify(body)),
+    headers: {
+      get: (name: string) => (name.toLowerCase() === 'content-type' ? 'application/json' : null),
+    },
   }
 }
 
@@ -89,9 +92,11 @@ describe('fetchPost', () => {
     expect(calls).toEqual(['/api/posts/slug/hello'])
   })
 
-  it('网络异常直接抛，不回退', async () => {
+  it('网络异常归一化为 ApiError(network)，不回退', async () => {
     const calls = stubFetch(new TypeError('fetch failed'))
-    await expect(fetchPost('hello')).rejects.toBeInstanceOf(TypeError)
+    const error = await fetchPost('hello').catch((err: unknown) => err)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ status: 0, code: 'network' })
     expect(calls).toEqual(['/api/posts/slug/hello'])
   })
 

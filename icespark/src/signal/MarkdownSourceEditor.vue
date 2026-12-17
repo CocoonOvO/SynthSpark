@@ -40,6 +40,8 @@
  */
 import { ref } from 'vue'
 
+import { EDITOR_LANGUAGES } from '@/signal/editor-languages'
+
 const props = withDefaults(
   defineProps<{
     /** markdown 正文 */
@@ -68,42 +70,7 @@ const toolbar = ref<HTMLElement | null>(null)
  * 围栏语言清单 —— 与旧版 `PostEditView.vue` 的下拉**逐项一致**（用户裁决 D5：原样保留）。
  * 顺序也照旧版，不改。
  */
-const LANGS = [
-  ['', '纯文本'],
-  ['javascript', 'JavaScript'],
-  ['typescript', 'TypeScript'],
-  ['python', 'Python'],
-  ['java', 'Java'],
-  ['go', 'Go'],
-  ['rust', 'Rust'],
-  ['cpp', 'C++'],
-  ['c', 'C'],
-  ['csharp', 'C#'],
-  ['php', 'PHP'],
-  ['ruby', 'Ruby'],
-  ['swift', 'Swift'],
-  ['kotlin', 'Kotlin'],
-  ['sql', 'SQL'],
-  ['html', 'HTML'],
-  ['css', 'CSS'],
-  ['json', 'JSON'],
-  ['yaml', 'YAML'],
-  ['xml', 'XML'],
-  ['markdown', 'Markdown'],
-  ['bash', 'Bash'],
-  ['powershell', 'PowerShell'],
-  ['dockerfile', 'Dockerfile'],
-  ['lua', 'Lua'],
-  ['perl', 'Perl'],
-  ['r', 'R'],
-  ['scala', 'Scala'],
-  ['dart', 'Dart'],
-  ['elixir', 'Elixir'],
-  ['haskell', 'Haskell'],
-  ['clojure', 'Clojure'],
-  ['julia', 'Julia'],
-  ['vim', 'Vim'],
-] as const
+const LANGS = EDITOR_LANGUAGES
 
 /** 当前选中的围栏语言（只作用于「代码块」按钮插入的那一段） */
 const lang = ref('')

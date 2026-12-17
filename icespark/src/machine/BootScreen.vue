@@ -100,7 +100,9 @@ onUnmounted(off)
       <div class="boot-cta">
         <span class="blink">▶</span>
         正在进入主页
-        <span class="src-tag">{{ content.dataSource === 'live' ? 'LIVE DATA' : 'DEMO DATA' }}</span>
+        <span class="src-tag">{{
+          content.statsSource === 'live' ? 'LIVE DATA' : 'DEMO DATA'
+        }}</span>
       </div>
     </div>
   </div>

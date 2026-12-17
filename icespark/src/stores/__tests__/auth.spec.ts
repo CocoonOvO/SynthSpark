@@ -69,6 +69,7 @@ describe('auth store', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(fetchMock).toHaveBeenCalledWith('/api/auth/me', {
       headers: { Authorization: 'Bearer t-1' },
+      signal: expect.any(AbortSignal),
     })
 
     resolve(reply(200, USER))
@@ -191,25 +192,31 @@ describe('auth store', () => {
     })
   })
 
-  it('登录仍走 /auth/token 再校验 /auth/me；换令牌后旧的在飞 401 不覆盖新登录态', async () => {
+  it('登录直接使用 /auth/token 返回的 user（不再补打 /auth/me）；换令牌后旧的在飞 401 不覆盖新登录态', async () => {
     storage.setItem(TOKEN_KEY, 't-old')
     let resolveOld!: (value: unknown) => void
     const oldPending = new Promise((r) => {
       resolveOld = r
     })
+    const loginUser = { ...USER, username: 'new_user', display_name: '新用户' }
     const fetchMock = vi.fn(
       (
         url: string,
         init?: { method?: string; headers?: Record<string, string>; body?: string },
       ) => {
         if (url === '/api/auth/token') {
-          return Promise.resolve(reply(200, { access_token: 't-new', token_type: 'bearer' }))
+          return Promise.resolve(
+            reply(200, {
+              access_token: 't-new',
+              refresh_token: 'r-new',
+              token_type: 'bearer',
+              expires_in: 3600,
+              user: loginUser,
+            }),
+          )
         }
         const bearer = init?.headers?.Authorization
         if (bearer === 'Bearer t-old') return oldPending
-        if (bearer === 'Bearer t-new') {
-          return Promise.resolve(reply(200, { ...USER, username: 'new_user' }))
-        }
         return Promise.reject(new Error(`unexpected request: ${url}`))
       },
     )
@@ -223,6 +230,13 @@ describe('auth store', () => {
     expect(result).toEqual({ ok: true })
     expect(auth.token).toBe('t-new')
     expect(auth.user?.username).toBe('new_user')
+    expect(auth.displayName).toBe('新用户')
+    expect(auth.isSuperuser).toBe(true)
+    expect(JSON.parse(storage.getItem(USER_KEY) ?? 'null')).toMatchObject({
+      username: 'new_user',
+      display_name: '新用户',
+      is_superuser: true,
+    })
 
     const tokenCall = fetchMock.mock.calls.find(([url]) => url === '/api/auth/token')
     expect(tokenCall?.[1]).toMatchObject({
@@ -230,9 +244,8 @@ describe('auth store', () => {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: 'username=alice&password=pw',
     })
-    expect(fetchMock).toHaveBeenCalledWith('/api/auth/me', {
-      headers: { Authorization: 'Bearer t-new' },
-    })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls.filter(([url]) => url === '/api/auth/me')).toHaveLength(1)
 
     resolveOld(reply(401, { detail: '无效的认证凭证' }))
     await old
@@ -240,5 +253,35 @@ describe('auth store', () => {
     expect(auth.token).toBe('t-new')
     expect(auth.user?.username).toBe('new_user')
     expect(storage.getItem(TOKEN_KEY)).toBe('t-new')
+  })
+
+  it('登录响应缺 user 时按失败处理：不写令牌、不动旧缓存', async () => {
+    storage.setItem(TOKEN_KEY, 't-old')
+    storage.setItem(USER_KEY, JSON.stringify({ username: 'cached', is_superuser: false }))
+    const fetchMock = vi.fn(async () =>
+      reply(200, { access_token: 't-new', token_type: 'bearer', expires_in: 3600 }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const auth = useAuthStore()
+    const result = await auth.login('alice', 'pw')
+
+    expect(result).toEqual({ ok: false, message: '后端没有返回用户信息' })
+    expect(auth.token).toBe('t-old')
+    expect(auth.user?.username).toBe('cached')
+    expect(storage.getItem(TOKEN_KEY)).toBe('t-old')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('登录 401 保留后端 detail 原文，不写令牌', async () => {
+    const fetchMock = vi.fn(async () => reply(401, { detail: '用户名或密码错误' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const auth = useAuthStore()
+    const result = await auth.login('alice', 'wrong')
+
+    expect(result).toEqual({ ok: false, message: '用户名或密码错误' })
+    expect(auth.token).toBeNull()
+    expect(storage.getItem(TOKEN_KEY)).toBeNull()
   })
 })

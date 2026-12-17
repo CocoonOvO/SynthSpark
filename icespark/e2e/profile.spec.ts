@@ -58,6 +58,10 @@ interface Stub {
   pwPosts: { query: URLSearchParams; body: string | null }[]
   /** 下一次 PUT 的响应；null = 正常成功 */
   putReply: { status: number; body: unknown } | null
+  /** `GET/PUT /api/users/me` 的调用次数（冷启动读当前用户 / 保存） */
+  meHits: number
+  /** `/api/auth/me` 的调用次数（外壳 bootstrapAuth；/profile 冷启动应跳过） */
+  authMeHits: number
 }
 
 function json(route: Route, status: number, body: unknown): Promise<void> {
@@ -68,12 +72,11 @@ function json(route: Route, status: number, body: unknown): Promise<void> {
  * 登录态 + 打桩（§23.4 手法二）。
  *
  * 两把键都要写：`synthspark-token` 让路由守卫放行，`synthspark-icespark-user` 让外壳立刻有昵称。
- * 另外 `/api/auth/me` **必须**打桩 —— 外壳挂载时会 `bootstrapAuth()` 静默校验一次，
- * 假令牌打真接口拿 401，`stores/auth` 的 `loadMe()` 会登出并清缓存，
- * 表现是「守卫放行了、页面却在未登录态」（实测撞到过）。
+ * `/api/auth/me` 继续打桩（非 profile 场景外壳的 `bootstrapAuth()` 会校验）；`/profile` 冷启动
+ * 由外壳跳过它、页面自己 `GET /api/users/me` 读后端当前值 —— 两条路都不该重复打请求。
  */
 async function loggedIn(page: Page, me: Me = { ...ME }): Promise<Stub> {
-  const stub: Stub = { me, puts: [], pwPosts: [], putReply: null }
+  const stub: Stub = { me, puts: [], pwPosts: [], putReply: null, meHits: 0, authMeHits: 0 }
 
   await page.addInitScript((u) => {
     localStorage.setItem('synthspark-icespark-sound-prompt', '1')
@@ -84,10 +87,14 @@ async function loggedIn(page: Page, me: Me = { ...ME }): Promise<Stub> {
     )
   }, me)
 
-  await page.route(/\/api\/auth\/me$/, (route) => json(route, 200, fullUser(stub.me)))
+  await page.route(/\/api\/auth\/me$/, (route) => {
+    stub.authMeHits += 1
+    return json(route, 200, fullUser(stub.me))
+  })
 
   await page.route(/\/api\/users\/me/, async (route) => {
     const request = route.request()
+    stub.meHits += 1
     if (request.method() !== 'PUT') {
       await json(route, 200, fullUser(stub.me))
       return
@@ -139,7 +146,7 @@ test('登录态深链接 /profile：表单里就是接口给的值，标题 / �
   page,
 }) => {
   const errors = collectErrors(page)
-  await loggedIn(page)
+  const stub = await loggedIn(page)
   await page.goto('/profile')
   await booted(page)
 
@@ -159,6 +166,10 @@ test('登录态深链接 /profile：表单里就是接口给的值，标题 / �
   // 底栏键位提示一行（与首页 / 关于页同一套措辞的「P / ESC 菜单」）
   await expect(page.locator('.foot')).toContainText('P / ESC 菜单')
 
+  // 冷启动当前用户只读一次：外壳跳过 profile 的 /auth/me，页面自己 GET /users/me 拿后端当前值
+  expect(stub.authMeHits).toBe(0)
+  expect(stub.meHits).toBe(1)
+
   expect(errors).toEqual([])
 })
 
@@ -175,6 +186,9 @@ test('改一个字段保存：PUT 只带改动过的那个字段，给成功反�
   // 请求体只带改动字段：契约 UserUpdate 是补丁语义，不该顺手把 email / bio 一起回传
   expect(stub.puts).toHaveLength(1)
   expect(stub.puts[0]).toEqual({ display_name: '新昵称' })
+  // 保存后用 PUT 的返回值同步 store；不再补打 /auth/me 或重读 /users/me
+  expect(stub.meHits).toBe(2)
+  expect(stub.authMeHits).toBe(0)
 
   // 外壳登录态也同步了：菜单里账号那一行读的是 auth.displayName（否则还是旧昵称）
   await page.keyboard.press('p')
@@ -215,20 +229,36 @@ test('保存失败：后端 detail 原文（422 校验数组 / 500 字符串两�
   expect(errors).toEqual([])
 })
 
-test('fetchMe 401（令牌失效）：给一条人话，不白屏也不当后端故障', async ({ page }) => {
+test('fetchMe 401（令牌失效）：统一清登录态并回到主页', async ({ page }) => {
   const stub = await loggedIn(page)
-  // 后注册的路由先匹配：把读自己资料改成 401（外壳那条 /api/auth/me 仍是 200，守卫照常放行）
+  // 后注册的路由先匹配：把读自己资料改成 401（令牌缓存让守卫放行，页面读 /users/me 才回 401）
   await page.route(/\/api\/users\/me/, (route) => json(route, 401, { detail: '无效的认证凭证' }))
+  await page.route(/\/api\/(posts|groups|tags)\//, (route) => {
+    const pathname = new URL(route.request().url()).pathname
+    return json(route, 200, pathname === '/api/posts/' ? { items: [], total: 0 } : [])
+  })
+  await page.route('**/api/stats/summary', (route) =>
+    json(route, 200, { agent_count: 0, post_count: 0, total_views: 0 }),
+  )
+  await page.route(/\/api\/services\/avatar\//, (route) =>
+    json(route, 404, { detail: 'Not Found' }),
+  )
   await page.goto('/profile')
   await booted(page)
 
-  await expect(page.locator('[data-testid="profile-guest"]')).toBeVisible()
-  await expect(page.locator('[data-testid="profile-guest"]')).toContainText('登录状态')
-  // 空态，不是错误态、也不留半张表单
-  await expect(page.locator('[data-testid="profile-error"]')).toHaveCount(0)
-  await expect(page.locator('[data-testid="profile-form"]')).toHaveCount(0)
-  // 可见 h1 仍然在（这一页自带标题）
-  await expect(page.locator('h1')).toHaveText('个人信息编辑')
+  // 统一 401 处理：清理令牌与用户缓存 → App 的 requiresAuth 收口把人送回主页
+  await expect(page).toHaveURL(/\/$/)
+  await expect(page.locator('.app')).toHaveAttribute('data-scene', 'home')
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('synthspark-token')))
+    .toBeNull()
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('synthspark-icespark-user')))
+    .toBeNull()
+  await page.keyboard.press('p')
+  const account = page.locator('[data-testid="pause-account"]')
+  await expect(account).toContainText('登录')
+  await expect(account).not.toContainText('退出登录')
   expect(stub.puts).toHaveLength(0)
 })
 
@@ -504,4 +534,72 @@ test('长文本编辑只给文档型文本框：图标在框里，昵称 / 邮�
   }
   // 页脚那一行键位提示里说明了这个功能（发现路径不能只靠图标）
   await expect(page.locator('.foot')).toContainText('F2 编辑全文')
+})
+
+test('图片头像：上限 10MB、上传成功立即生效并同步外壳缓存（保存不重复带 avatar_url）', async ({
+  page,
+}) => {
+  const stub = await loggedIn(page)
+  const uploadedUrl = '/api/download/e2e-id/avatars/new-avatar.png'
+  const uploads: number[] = []
+  await page.route('**/api/upload/avatar', async (route) => {
+    uploads.push(route.request().postDataBuffer()?.length ?? 0)
+    // 后端上传头像时会立即写 users.avatar_url，夹具同步模拟这一点
+    stub.me.avatar_url = uploadedUrl
+    await json(route, 200, {
+      success: true,
+      filename: 'new-avatar.png',
+      url: uploadedUrl,
+      size: 6 * 1024 * 1024,
+      content_type: 'image/png',
+    })
+  })
+  await page.route('**/api/download/**', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'image/png',
+      body: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC',
+        'base64',
+      ),
+    }),
+  )
+  await page.goto('/profile')
+  await booted(page)
+  await expect(page.locator('[data-testid="profile-form"]')).toBeVisible()
+  await expect(page.locator('[data-testid="profile-avatar-field"]')).toContainText('10MB')
+
+  await page.locator('[data-testid="profile-avatar-file"]').setInputFiles({
+    name: 'new-avatar.png',
+    mimeType: 'image/png',
+    buffer: Buffer.alloc(6 * 1024 * 1024, 1),
+  })
+  await expect(page.locator('[data-testid="profile-avatar-ok"]')).toContainText('立即生效')
+  await expect(page.locator('[data-testid="profile-avatar-ok"]')).not.toContainText('保存资料')
+  await expect(page.locator('[data-testid="profile-avatar-remove"]')).toBeVisible()
+  await expect(page.locator('[data-testid="profile-avatar-preview"]')).toHaveAttribute(
+    'data-avatar-mode',
+    'photo',
+  )
+  await expect(page.locator('[data-testid="profile-avatar-preview"]')).toHaveAttribute(
+    'src',
+    uploadedUrl,
+  )
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (JSON.parse(localStorage.getItem('synthspark-icespark-user') || 'null') as {
+            avatar_url?: string
+          } | null)?.avatar_url,
+      ),
+    )
+    .toBe(uploadedUrl)
+
+  await page.locator('[data-testid="profile-display-name"]').fill('新昵称')
+  await page.locator('[data-testid="profile-save"]').click()
+  await expect(page.locator('[data-testid="profile-saved"]')).toContainText('已保存')
+  expect(stub.puts).toHaveLength(1)
+  expect(stub.puts[0]).toEqual({ display_name: '新昵称' })
+  expect(uploads).toHaveLength(1)
 })

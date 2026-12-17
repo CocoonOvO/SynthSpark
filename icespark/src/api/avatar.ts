@@ -1,4 +1,4 @@
-import { ApiError, readToken } from './client'
+import { ApiError, DEFAULT_TIMEOUT_MS, readToken, reportUnauthorized } from './client'
 
 import type { AvatarRows } from '@/signal/pixel-grid'
 
@@ -86,9 +86,10 @@ function detailOf(body: BodyRead): string {
  *  · 2xx 但不是 JSON → 同样抛，理由写明"这个部署没有点阵头像服务"，
  *    这样 `stores/avatars.ts` 会把它记成 `unavailable`（粘性），而不是 `ready` 空表。
  */
-async function ensureJson(res: Response, url: string): Promise<unknown> {
+async function ensureJson(res: Response, url: string, token: string | null = null): Promise<unknown> {
   const body = await readBody(res)
   if (!res.ok) {
+    if (res.status === 401) reportUnauthorized(token)
     // 404 在这条服务上只有一个含义：**这个部署没启用它**（默认关闭）。
     // FastAPI 的裸文本 "Not Found" 会原样显示到个人页上，对用户没有信息量，所以在这里换掉。
     const detail =
@@ -103,22 +104,42 @@ async function ensureJson(res: Response, url: string): Promise<unknown> {
       url,
       body.raw.slice(0, 200),
       '响应不是 JSON —— 这个部署没有点阵头像服务（/api/services/avatar）',
+      'invalid-response',
     )
   }
   return body.value
 }
 
+async function requestAvatar(
+  url: string,
+  init: RequestInit,
+  token: string | null = null,
+): Promise<unknown> {
+  let res: Response
+  try {
+    res = await fetch(url, { ...init, signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS) })
+  } catch (err) {
+    if (err instanceof Error && err.name === 'TimeoutError') {
+      throw new ApiError(0, url, null, '取不到头像服务（请求超时）', 'timeout')
+    }
+    // 网络层直接抛（后端没起来 / 断网）：当成「没有点阵头像」，不是页面错误
+    throw new ApiError(
+      0,
+      url,
+      null,
+      err instanceof Error ? err.message : '取不到头像服务',
+      'network',
+    )
+  }
+  return ensureJson(res, url, token)
+}
+
 /** 拉整份映射（公开接口，无需登录）。前端一次拉完，session 内自己缓存。 */
 export async function fetchAvatarMap(): Promise<AvatarMap> {
   const url = AVATAR_ENDPOINT
-  let res: Response
-  try {
-    res = await fetch(url, { headers: { Accept: 'application/json' } })
-  } catch (err) {
-    // 网络层直接抛（后端没起来 / 断网）：当成「没有点阵头像」，不是页面错误
-    throw new ApiError(0, url, null, err instanceof Error ? err.message : '取不到头像服务')
-  }
-  const body = (await ensureJson(res, url)) as { avatars?: AvatarMap } | null
+  const body = (await requestAvatar(url, {
+    headers: { Accept: 'application/json' },
+  })) as { avatars?: AvatarMap } | null
   return body?.avatars && typeof body.avatars === 'object' ? body.avatars : {}
 }
 
@@ -126,20 +147,23 @@ export async function fetchAvatarMap(): Promise<AvatarMap> {
 export async function saveMyAvatar(rows: AvatarRows): Promise<AvatarSaved> {
   const url = AVATAR_ENDPOINT
   const token = readToken()
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  const body = (await requestAvatar(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ rows }),
     },
-    body: JSON.stringify({ rows }),
-  })
-  const body = (await ensureJson(res, url)) as AvatarSaved
+    token,
+  )) as AvatarSaved
   if (typeof body?.username !== 'string' || !body.username) {
     // 服务端保证了这一点（用户名从令牌解出）；真出现说明响应被人替换过，
     // 绝不能把 undefined 当用户名写进缓存
-    throw new ApiError(res.status, url, body, '保存成功但没有返回用户名')
+    throw new ApiError(200, url, body, '保存成功但没有返回用户名')
   }
   return body
 }
@@ -148,9 +172,15 @@ export async function saveMyAvatar(rows: AvatarRows): Promise<AvatarSaved> {
 export async function clearMyAvatar(): Promise<{ username: string; removed: boolean }> {
   const url = AVATAR_ENDPOINT
   const token = readToken()
-  const res = await fetch(url, {
-    method: 'DELETE',
-    headers: { Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-  })
-  return (await ensureJson(res, url)) as { username: string; removed: boolean }
+  return (await requestAvatar(
+    url,
+    {
+      method: 'DELETE',
+      headers: {
+        Accept: 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    },
+    token,
+  )) as { username: string; removed: boolean }
 }

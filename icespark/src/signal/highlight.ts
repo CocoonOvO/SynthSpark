@@ -29,7 +29,7 @@ import type { HLJSApi } from 'highlight.js'
  */
 type LanguageModule = { default: unknown }
 
-const LOADERS: Record<string, () => Promise<LanguageModule>> = {
+export const HIGHLIGHT_LOADERS: Record<string, () => Promise<LanguageModule>> = {
   javascript: () => import('highlight.js/lib/languages/javascript'),
   typescript: () => import('highlight.js/lib/languages/typescript'),
   python: () => import('highlight.js/lib/languages/python'),
@@ -52,6 +52,18 @@ const LOADERS: Record<string, () => Promise<LanguageModule>> = {
   markdown: () => import('highlight.js/lib/languages/markdown'),
   bash: () => import('highlight.js/lib/languages/bash'),
   shell: () => import('highlight.js/lib/languages/shell'),
+  powershell: () => import('highlight.js/lib/languages/powershell'),
+  dockerfile: () => import('highlight.js/lib/languages/dockerfile'),
+  lua: () => import('highlight.js/lib/languages/lua'),
+  perl: () => import('highlight.js/lib/languages/perl'),
+  r: () => import('highlight.js/lib/languages/r'),
+  scala: () => import('highlight.js/lib/languages/scala'),
+  dart: () => import('highlight.js/lib/languages/dart'),
+  elixir: () => import('highlight.js/lib/languages/elixir'),
+  haskell: () => import('highlight.js/lib/languages/haskell'),
+  clojure: () => import('highlight.js/lib/languages/clojure'),
+  julia: () => import('highlight.js/lib/languages/julia'),
+  vim: () => import('highlight.js/lib/languages/vim'),
 }
 
 /** 语言别名：围栏里写 `js` / `ts` / `sh` 这些短写也要认 */
@@ -96,7 +108,7 @@ async function instance(
 
   await Promise.all(
     needed.map(async (lang) => {
-      const loader = LOADERS[lang]
+      const loader = HIGHLIGHT_LOADERS[lang]
       if (!loader || ready.registered.has(lang)) return
       try {
         const mod = await loader()
@@ -111,7 +123,7 @@ async function instance(
 }
 
 /** 围栏上写的语言名归一化（小写 + 别名） */
-function normalizeLang(raw: string): string {
+export function normalizeHighlightLanguage(raw: string): string {
   const lower = raw.trim().toLowerCase()
   return ALIASES[lower] ?? lower
 }
@@ -135,8 +147,8 @@ export async function highlightCodeBlocks(root: HTMLElement): Promise<void> {
       code.closest('.md-fence')?.getAttribute('data-lang') ??
       /(?:^|\s)language-([\w+#.-]+)/.exec(code.className)?.[1] ??
       ''
-    const lang = normalizeLang(raw)
-    if (lang && LOADERS[lang]) langs.set(code, lang)
+    const lang = normalizeHighlightLanguage(raw)
+    if (lang && HIGHLIGHT_LOADERS[lang]) langs.set(code, lang)
   }
   if (langs.size === 0) return // 全是清单外的语言：不加载库、照旧显示纯文本
 

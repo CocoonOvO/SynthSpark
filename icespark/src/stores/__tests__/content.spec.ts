@@ -2,17 +2,26 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '@/api/client'
-import type { Comment, Post, PostListItem } from '@/api/types'
+import { groupsResource, linksResource, statsResource, tagsResource } from '@/api/resources'
+import type { Comment, Group, Link, Post, PostListItem, Tag } from '@/api/types'
 import { useContentStore } from '@/stores/content'
 
 const mocks = vi.hoisted(() => ({
   fetchPost: vi.fn(),
   fetchPosts: vi.fn(),
   fetchComments: vi.fn(),
+  fetchGroups: vi.fn(),
+  fetchTags: vi.fn(),
+  fetchLinks: vi.fn(),
+  fetchStats: vi.fn(),
 }))
 
 vi.mock('@/api/posts', () => ({ fetchPost: mocks.fetchPost, fetchPosts: mocks.fetchPosts }))
 vi.mock('@/api/comments', () => ({ fetchComments: mocks.fetchComments }))
+vi.mock('@/api/groups', () => ({ fetchGroups: mocks.fetchGroups }))
+vi.mock('@/api/tags', () => ({ fetchTags: mocks.fetchTags }))
+vi.mock('@/api/links', () => ({ fetchLinks: mocks.fetchLinks }))
+vi.mock('@/api/stats', () => ({ fetchStats: mocks.fetchStats }))
 
 function post(over: Partial<Post> = {}): Post {
   return {
@@ -70,6 +79,45 @@ function item(over: Partial<PostListItem> = {}): PostListItem {
   }
 }
 
+function group(over: Partial<Group> = {}): Group {
+  return {
+    id: 'g-1',
+    name: '技术',
+    description: null,
+    icon: null,
+    sort_order: 1,
+    post_count: 3,
+    created_at: '2026-01-01T00:00:00',
+    updated_at: '2026-01-01T00:00:00',
+    ...over,
+  }
+}
+
+function tag(over: Partial<Tag> = {}): Tag {
+  return {
+    id: 't-1',
+    name: '像素',
+    description: null,
+    color: null,
+    post_count: 2,
+    created_at: '2026-01-01T00:00:00',
+    ...over,
+  }
+}
+
+function link(over: Partial<Link> = {}): Link {
+  return {
+    id: 'l-1',
+    name: '外链',
+    url: 'https://example.com/',
+    cover_image: null,
+    sort_order: 0,
+    created_at: '2026-01-01T00:00:00',
+    updated_at: '2026-01-01T00:00:00',
+    ...over,
+  }
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void
   let reject!: (reason?: unknown) => void
@@ -83,10 +131,13 @@ function deferred<T>() {
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
+  for (const resource of [groupsResource, tagsResource, linksResource, statsResource]) {
+    resource.invalidate()
+  }
 })
 
 describe('content store loadPost', () => {
-  it('正文与评论都成功：写入 post / comments，dataSource=live', async () => {
+  it('正文与评论都成功：写入 post / comments，post 域为 live，不影响文章列表域', async () => {
     mocks.fetchPost.mockResolvedValue(post())
     mocks.fetchComments.mockResolvedValue({ total: 1, comments: [comment('c-1')] })
     const store = useContentStore()
@@ -98,11 +149,12 @@ describe('content store loadPost', () => {
     expect(store.post?.id).toBe('p-1')
     expect(store.comments.map((c) => c.id)).toEqual(['c-1'])
     expect(store.postError).toBeNull()
-    expect(store.dataSource).toBe('live')
+    expect(store.postSource).toBe('live')
+    expect(store.dataSource).toBe('loading')
     expect(store.loading).toBe(false)
   })
 
-  it('正文 404：post 清空、postError=missing、dataSource=demo', async () => {
+  it('正文 404：post 清空、postError=missing、post 域为 demo', async () => {
     mocks.fetchPost.mockRejectedValue(new ApiError(404, '/api/posts/slug/none', null, '文章不存在'))
     const store = useContentStore()
 
@@ -111,7 +163,8 @@ describe('content store loadPost', () => {
     expect(store.post).toBeNull()
     expect(store.comments).toEqual([])
     expect(store.postError).toBe('missing')
-    expect(store.dataSource).toBe('demo')
+    expect(store.postSource).toBe('demo')
+    expect(store.dataSource).toBe('loading')
     expect(mocks.fetchComments).not.toHaveBeenCalled()
   })
 
@@ -125,10 +178,10 @@ describe('content store loadPost', () => {
 
     expect(store.post).toBeNull()
     expect(store.postError).toBe('error')
-    expect(store.dataSource).toBe('demo')
+    expect(store.postSource).toBe('demo')
   })
 
-  it('评论失败只让评论区空着：保留正文、postError 仍为 null、dataSource=live', async () => {
+  it('评论失败只让评论区空着：保留正文、postError 仍为 null、post 域仍 live', async () => {
     mocks.fetchPost.mockResolvedValue(post())
     mocks.fetchComments.mockRejectedValue(
       new ApiError(500, '/api/comments/post/p-1', null, '评论挂了'),
@@ -140,7 +193,8 @@ describe('content store loadPost', () => {
     expect(store.post?.id).toBe('p-1')
     expect(store.comments).toEqual([])
     expect(store.postError).toBeNull()
-    expect(store.dataSource).toBe('live')
+    expect(store.postSource).toBe('live')
+    expect(store.dataSource).toBe('loading')
     expect(store.loading).toBe(false)
   })
 
@@ -177,13 +231,13 @@ describe('content store loadPost', () => {
     expect(store.post?.id).toBe('p-second')
     expect(store.comments.map((c) => c.id)).toEqual(['c-p-second'])
     expect(store.postError).toBeNull()
-    expect(store.dataSource).toBe('live')
+    expect(store.postSource).toBe('live')
     expect(store.loading).toBe(false)
   })
 })
 
 describe('content store loadPosts', () => {
-  it('成功写入列表与 total', async () => {
+  it('成功写入列表与 total，文章列表域 live', async () => {
     mocks.fetchPosts.mockResolvedValue({ items: [item({ id: 'p-1' })], total: 1 })
     const store = useContentStore()
 
@@ -193,6 +247,7 @@ describe('content store loadPosts', () => {
     expect(store.posts.map((p) => p.id)).toEqual(['p-1'])
     expect(store.total).toBe(1)
     expect(store.dataSource).toBe('live')
+    expect(store.postSource).toBe('loading')
   })
 
   it('失败落空列表并标 demo', async () => {
@@ -225,5 +280,172 @@ describe('content store loadPosts', () => {
     expect(store.total).toBe(2)
     expect(store.dataSource).toBe('live')
     expect(store.loading).toBe(false)
+  })
+})
+
+describe('content store 分域数据源（FE-19）', () => {
+  it('统计接口失败不会把文章列表域标成 demo', async () => {
+    mocks.fetchStats.mockRejectedValue(new ApiError(500, '/api/stats/summary', null, '统计挂了'))
+    mocks.fetchPosts.mockResolvedValue({ items: [item()], total: 1 })
+    const store = useContentStore()
+
+    await store.loadStats()
+    expect(store.statsSource).toBe('demo')
+    expect(store.dataSource).toBe('loading')
+
+    await store.loadPosts(3)
+    expect(store.dataSource).toBe('live')
+    expect(store.statsSource).toBe('demo')
+  })
+
+  it('文章列表失败时统计成功也不会把它改回 live', async () => {
+    mocks.fetchPosts.mockRejectedValue(new ApiError(500, '/api/posts/', null, '文章挂了'))
+    mocks.fetchStats.mockResolvedValue({ agent_count: 1, post_count: 2, total_views: 3 })
+    const store = useContentStore()
+
+    await store.loadPosts(3)
+    await store.loadStats()
+    expect(store.dataSource).toBe('demo')
+    expect(store.statsSource).toBe('live')
+    expect(store.stats).toEqual({ agent_count: 1, post_count: 2, total_views: 3 })
+  })
+
+  it('单篇正文失败不会改动文章列表域；评论失败也不改任何数据源', async () => {
+    mocks.fetchPosts.mockResolvedValue({ items: [item()], total: 1 })
+    mocks.fetchPost.mockRejectedValue(new ApiError(500, '/api/posts/slug/x', null, '挂了'))
+    const store = useContentStore()
+    await store.loadPosts(3)
+
+    await store.loadPost('x')
+    expect(store.dataSource).toBe('live')
+    expect(store.postSource).toBe('demo')
+
+    mocks.fetchPost.mockResolvedValue(post())
+    mocks.fetchComments.mockRejectedValue(new ApiError(500, '/api/comments/post/p-1', null, '挂了'))
+    await store.loadPost('slug-one')
+    expect(store.dataSource).toBe('live')
+    expect(store.postSource).toBe('live')
+    expect(store.postError).toBeNull()
+  })
+
+  it('外链域单独记录：失败为 demo，不影响文章列表域', async () => {
+    mocks.fetchLinks.mockRejectedValue(new ApiError(500, '/api/links/', null, '外链挂了'))
+    const store = useContentStore()
+
+    await store.loadLinks()
+    expect(store.linksSource).toBe('demo')
+    expect(store.links).toEqual([])
+    expect(store.dataSource).toBe('loading')
+  })
+})
+
+describe('content store 缓存与去重（FE-08）', () => {
+  it('groups：并发与重复调用只拉一次，force 才重新拉取', async () => {
+    mocks.fetchGroups.mockResolvedValue([group({ id: 'g-1' })])
+    const store = useContentStore()
+
+    await Promise.all([store.loadGroups(), store.loadGroups()])
+    await store.loadGroups()
+    expect(mocks.fetchGroups).toHaveBeenCalledTimes(1)
+    expect(store.groups.map((g) => g.id)).toEqual(['g-1'])
+    expect(store.sources.groups).toBe('live')
+
+    mocks.fetchGroups.mockResolvedValue([group({ id: 'g-1' }), group({ id: 'g-2' })])
+    await store.loadGroups(true)
+    expect(mocks.fetchGroups).toHaveBeenCalledTimes(2)
+    expect(store.groups.map((g) => g.id)).toEqual(['g-1', 'g-2'])
+  })
+
+  it('groups 失败不缓存，下次调用会重试并恢复 live', async () => {
+    mocks.fetchGroups
+      .mockRejectedValueOnce(new ApiError(500, '/api/groups/', null, '分组挂了'))
+      .mockResolvedValueOnce([group({ id: 'g-1' })])
+    const store = useContentStore()
+
+    await store.loadGroups()
+    expect(store.groups).toEqual([])
+    expect(store.sources.groups).toBe('demo')
+
+    await store.loadGroups()
+    expect(mocks.fetchGroups).toHaveBeenCalledTimes(2)
+    expect(store.groups.map((g) => g.id)).toEqual(['g-1'])
+    expect(store.sources.groups).toBe('live')
+  })
+
+  it('tags：按 post_count 倒序，跨调用共享缓存', async () => {
+    mocks.fetchTags.mockResolvedValue([
+      tag({ id: 't-1', name: '少', post_count: 1 }),
+      tag({ id: 't-2', name: '多', post_count: 9 }),
+    ])
+    const store = useContentStore()
+
+    await store.loadTags()
+    await store.loadTags()
+    expect(mocks.fetchTags).toHaveBeenCalledTimes(1)
+    expect(store.tags.map((t) => t.name)).toEqual(['多', '少'])
+    expect(store.sources.tags).toBe('live')
+  })
+
+  it('links：重复调用只拉一次；force 刷新失败清空并标 demo，重试成功后恢复', async () => {
+    mocks.fetchLinks
+      .mockResolvedValueOnce([link({ id: 'l-1' })])
+      .mockRejectedValueOnce(new ApiError(500, '/api/links/', null, '外链挂了'))
+      .mockResolvedValueOnce([link({ id: 'l-1' }), link({ id: 'l-2' })])
+    const store = useContentStore()
+
+    await store.loadLinks()
+    await store.loadLinks()
+    expect(mocks.fetchLinks).toHaveBeenCalledTimes(1)
+    expect(store.links.map((l) => l.id)).toEqual(['l-1'])
+    expect(store.linksSource).toBe('live')
+
+    await store.loadLinks(true)
+    expect(mocks.fetchLinks).toHaveBeenCalledTimes(2)
+    expect(store.links).toEqual([])
+    expect(store.linksSource).toBe('demo')
+
+    await store.loadLinks(true)
+    expect(mocks.fetchLinks).toHaveBeenCalledTimes(3)
+    expect(store.links.map((l) => l.id)).toEqual(['l-1', 'l-2'])
+    expect(store.linksSource).toBe('live')
+  })
+
+  it('stats：并发/重复调用只拉一次；force 刷新失败保留旧统计且仍为 live', async () => {
+    mocks.fetchStats
+      .mockResolvedValueOnce({ agent_count: 1, post_count: 2, total_views: 3 })
+      .mockRejectedValueOnce(new ApiError(500, '/api/stats/summary', null, '统计挂了'))
+      .mockResolvedValueOnce({ agent_count: 4, post_count: 5, total_views: 6 })
+    const store = useContentStore()
+
+    await Promise.all([store.loadStats(), store.loadStats()])
+    await store.loadStats()
+    expect(mocks.fetchStats).toHaveBeenCalledTimes(1)
+    expect(store.statsSource).toBe('live')
+    expect(store.stats).toEqual({ agent_count: 1, post_count: 2, total_views: 3 })
+
+    await store.loadStats(true)
+    expect(mocks.fetchStats).toHaveBeenCalledTimes(2)
+    expect(store.statsSource).toBe('live')
+    expect(store.stats).toEqual({ agent_count: 1, post_count: 2, total_views: 3 })
+
+    await store.loadStats(true)
+    expect(mocks.fetchStats).toHaveBeenCalledTimes(3)
+    expect(store.stats).toEqual({ agent_count: 4, post_count: 5, total_views: 6 })
+  })
+
+  it('stats 首次失败标 demo，重试成功恢复 live', async () => {
+    mocks.fetchStats
+      .mockRejectedValueOnce(new ApiError(500, '/api/stats/summary', null, '统计挂了'))
+      .mockResolvedValueOnce({ agent_count: 1, post_count: 2, total_views: 3 })
+    const store = useContentStore()
+
+    await store.loadStats()
+    expect(store.statsSource).toBe('demo')
+    expect(store.stats).toEqual({ agent_count: 0, post_count: 0, total_views: 0 })
+
+    await store.loadStats()
+    expect(mocks.fetchStats).toHaveBeenCalledTimes(2)
+    expect(store.statsSource).toBe('live')
+    expect(store.stats).toEqual({ agent_count: 1, post_count: 2, total_views: 3 })
   })
 })

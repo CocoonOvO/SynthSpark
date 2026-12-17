@@ -1,5 +1,5 @@
-import { API_BASE, getJson, readToken, request } from './client'
-import type { UploadResponse } from './upload'
+import { getJson, request, requestRaw } from './client'
+import { UploadError, type UploadResponse } from './upload'
 
 /**
  * 超管接口（P5）。
@@ -74,30 +74,28 @@ export async function fetchSiteConfigAuditLogs(params: {
 /**
  * 上传头像（`POST /api/upload/avatar`，multipart/form-data）。
  *
- * 为什么不走 `client.ts` 的 `request()`：那里会给请求体做 `JSON.stringify`
- * 并写死 `Content-Type: application/json` —— 文件上传必须让浏览器自己带
- * `multipart/form-data; boundary=…`，手写 Content-Type 反而会因为缺 boundary 被后端拒掉。
- * 其余规矩照旧：只打 `/api`、令牌从 `readToken()` 来（与带鉴权的 GET 读同一个键）。
+ * 走 `requestRaw()`（不经过 JSON 序列化，也不手写 Content-Type）：文件上传必须让浏览器
+ * 自己带 `multipart/form-data; boundary=…`；超时 / 网络异常 / 非 JSON 200 / HTTP 错误
+ * 由请求层统一归一化成 `ApiError`，响应缺 `url` 时抛 `UploadError`。
  */
 export async function uploadAvatar(file: File): Promise<UploadResponse> {
   const form = new FormData()
   form.append('file', file)
 
-  const token = readToken()
-  const headers: Record<string, string> = { Accept: 'application/json' }
-  if (token) headers.Authorization = `Bearer ${token}`
-
-  const response = await fetch(`${API_BASE}/upload/avatar`, { method: 'POST', headers, body: form })
-  const text = await response.text()
-  let parsed: unknown
-  try {
-    parsed = text === '' ? undefined : (JSON.parse(text) as unknown)
-  } catch {
-    parsed = text
+  const data =
+    (await requestRaw<Partial<UploadResponse> | undefined>('/upload/avatar', {
+      method: 'POST',
+      body: form,
+      auth: true,
+    })) ?? {}
+  if (typeof data.url !== 'string' || !data.url) {
+    throw new UploadError('上传头像接口没有返回 url')
   }
-  if (!response.ok) {
-    const detail = (parsed as { detail?: unknown } | undefined)?.detail
-    throw new Error(typeof detail === 'string' ? detail : `上传失败（HTTP ${response.status}）`)
+  return {
+    success: data.success === true,
+    filename: typeof data.filename === 'string' ? data.filename : file.name,
+    url: data.url,
+    size: typeof data.size === 'number' ? data.size : file.size,
+    content_type: typeof data.content_type === 'string' ? data.content_type : file.type,
   }
-  return parsed as UploadResponse
 }

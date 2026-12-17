@@ -328,6 +328,17 @@ test.describe('① markdown 正文渲染（MarkdownBody.vue + DOMPurify 白名�
     await expect(unknown.locator('span')).toHaveCount(0)
   })
 
+  test('代码高亮：编辑器里补齐的语言（lua）也会懒加载并染色', async ({ page }) => {
+    const source = ['```lua', 'local function add(a, b)', '  return a + b', 'end', '```'].join('\n')
+    await stubIcesparkApi(page, { content: source })
+    await page.goto(`/post/${FIXTURE_SLUG}`)
+    await booted(page)
+
+    const code = page.locator('.md-fence pre > code').first()
+    await expect(code.locator('.hljs-keyword').first()).toBeVisible({ timeout: 15_000 })
+    await expect(code).toHaveAttribute('data-highlighted', 'yes')
+  })
+
   test('站内链接：正文里的 /post/ 链接渲染成 a[href^="/post/"]，并接上全站焦点视觉', async ({ page }) => {
     await openArticle(page)
 

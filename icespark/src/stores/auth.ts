@@ -1,7 +1,14 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 
-import { API_BASE, readToken, writeToken } from '@/api/client'
+import {
+  API_BASE,
+  DEFAULT_TIMEOUT_MS,
+  readToken,
+  setUnauthorizedHandler,
+  writeToken,
+} from '@/api/client'
+import type { LoginResponse } from '@/api/auth'
 import type { User } from '@/api/users'
 
 /**
@@ -94,8 +101,12 @@ export const useAuthStore = defineStore('auth', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: body.toString(),
+        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
       })
-    } catch {
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError') {
+        return { ok: false, message: '登录请求超时，请稍后重试' }
+      }
       return { ok: false, message: '连不上后端：/api/auth/token 不可达' }
     }
 
@@ -113,15 +124,18 @@ export const useAuthStore = defineStore('auth', () => {
       return { ok: false, message: detail }
     }
 
-    const data = (await res.json().catch(() => null)) as { access_token?: string } | null
-    const t = data?.access_token
+    const data = (await res.json().catch(() => null)) as Partial<LoginResponse> | null
+    const t = typeof data?.access_token === 'string' ? data.access_token : ''
     if (!t) return { ok: false, message: '后端没有返回 access_token' }
+    const loginUser = data?.user
+    if (!loginUser || typeof loginUser.username !== 'string') {
+      return { ok: false, message: '后端没有返回用户信息' }
+    }
 
     token.value = t
     writeToken(t)
-    // 拿到令牌后顺手拉一次用户信息（菜单要昵称与超管标记）。
-    // 这一步失败也不算登录失败：loadMe 自己会保住 token（见下）。
-    await loadMe()
+    // 登录响应自带 user（契约 LoginResponse）：直接写 store / 缓存，不再紧接一次 /api/auth/me。
+    setUser(loginUser)
     return { ok: true }
   }
 
@@ -135,7 +149,10 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function requestMe(t: string): Promise<void> {
     try {
-      const r = await fetch(`${API_BASE}/auth/me`, { headers: { Authorization: `Bearer ${t}` } })
+      const r = await fetch(`${API_BASE}/auth/me`, {
+        headers: { Authorization: `Bearer ${t}` },
+        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+      })
       if (r.status === 401) {
         if (token.value === t) logout()
         return
@@ -185,6 +202,10 @@ export const useAuthStore = defineStore('auth', () => {
     if (scene === 'profile') return
     if (token.value) void loadMe()
   }
+
+  setUnauthorizedHandler((rejectedToken) => {
+    if (rejectedToken && token.value === rejectedToken) logout()
+  })
 
   return {
     token,

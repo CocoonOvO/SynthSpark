@@ -923,7 +923,7 @@ async function save(): Promise<void> {
   try {
     const payload = buildPayload()
     await saveAdminSiteConfig(payload)
-    // 写回去了：原文换成这一份，差异归零；但配置是启动时读一次，页面上的旧值要刷新才换
+    await site.load(true)
     hydrate(payload, true, payload)
     state.value = 'ready'
     savedFlash.value = true
