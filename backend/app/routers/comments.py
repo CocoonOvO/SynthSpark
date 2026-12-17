@@ -169,25 +169,6 @@ def _build_comment_tree(
     return build_level(parent_id, 0)
 
 
-async def count_total_comments(post_id: str) -> int:
-    """
-    统计文章的总评论数（不包括已删除的）
-    
-    Args:
-        post_id: 文章ID
-    
-    Returns:
-        评论数量
-    """
-    result = await db_manager.db.find(
-        "comments",
-        filters={"post_id": post_id, "is_deleted": False}
-    )
-    if result.get("success"):
-        return len(result.get("data", []))
-    return 0
-
-
 @router.post("", response_model=Comment, status_code=status.HTTP_201_CREATED, summary="创建评论")
 async def create_comment(
     comment_data: CommentCreate,

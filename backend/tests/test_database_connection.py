@@ -101,7 +101,7 @@ class TestDatabaseDependencies:
 
 @pytest.mark.skipif(
     not os.getenv("TEST_POSTGRES_URL"),
-    reason="需要设置TEST_POSTGRESGS_URL环境变量"
+    reason="需要设置TEST_POSTGRES_URL环境变量"
 )
 class TestRealPostgresConnection:
     """
@@ -179,7 +179,7 @@ class TestConfigDBIntegration:
             port=5432,
             database="synthspark",
             username="postgres",
-            password="heat1234",
+            password="test_pass",
             is_active=True
         )
         
@@ -192,12 +192,12 @@ class TestConfigDBIntegration:
         active_config = config_db_manager.get_active_database_config()
         assert active_config is not None
         assert active_config.database == "synthspark"
-        assert active_config.password == "heat1234"
+        assert active_config.password == "test_pass"
         
         # 4. 生成连接字符串
         conn_str = active_config.get_connection_string()
         assert "postgresql+asyncpg://" in conn_str
-        assert "postgres:heat1234@localhost:5432/synthspark" in conn_str
+        assert "postgres:test_pass@localhost:5432/synthspark" in conn_str
 
 
 def test_raw_connection_string_prefers_url_and_normalizes_asyncpg():

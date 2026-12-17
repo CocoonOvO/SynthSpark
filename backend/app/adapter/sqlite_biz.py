@@ -1,11 +1,9 @@
 """
-SQLite 业务库适配器（用于测试环境）
-用于在测试环境中替代PostgreSQL
+SQLite 业务库适配器（测试用，接口尚未补齐）
 使用 aiosqlite 实现异步操作
 """
 import json
 import aiosqlite
-from datetime import datetime
 from typing import Any, Optional, Union, List
 from pydantic import BaseModel
 
@@ -16,7 +14,7 @@ class SQLiteBizAdapter(BaseAdapter):
     """
     SQLite 业务数据库适配器（测试用）
     
-    接口与PostgresAdapter保持一致，用于：
+    当前仅实现部分 BaseAdapter 接口，用于：
     - 单元测试
     - 开发环境
     - CI/CD环境

@@ -4,16 +4,14 @@ SEO中间件
 统一拦截请求，处理爬虫检测、重定向、SSR渲染
 """
 
-from typing import Optional, Callable, Any
-from datetime import datetime
+from typing import Optional
 
 from starlette.types import ASGIApp, Scope, Receive, Send
 from starlette.requests import Request
-from starlette.responses import RedirectResponse, HTMLResponse
 
 from .models import SEOMetadata, SEORedirect
 from .config import get_seo_settings, SEOSettings
-from .factory import SEO_TABLE_METADATA, SEO_TABLE_REDIRECTS, get_seo_adapter
+from .factory import SEO_TABLE_METADATA, SEO_TABLE_REDIRECTS
 from ..db_manager import db_manager
 
 

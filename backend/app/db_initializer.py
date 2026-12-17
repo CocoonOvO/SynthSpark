@@ -9,7 +9,7 @@ Attributes:
     DEFAULT_DATABASE: 默认数据库名称
     REQUIRED_TABLES: 必需的表列表
 """
-from typing import Optional, Dict, Any, List
+from typing import Dict, Any
 from urllib.parse import urlsplit, urlunsplit
 import asyncpg
 
@@ -581,34 +581,3 @@ class DatabaseInitializer:
             result["message"] = f"Database initialization failed: {e}"
         
         return result
-
-
-# 便捷函数
-async def init_database(config: DatabaseConfig) -> Dict[str, Any]:
-    """
-    便捷函数：初始化数据库
-    
-    Args:
-        config: 数据库配置
-        
-    Returns:
-        初始化结果
-    """
-    initializer = DatabaseInitializer(config)
-    return await initializer.full_init()
-
-
-async def check_database_ready(config: DatabaseConfig) -> bool:
-    """
-    便捷函数：检查数据库是否就绪
-    
-    Args:
-        config: 数据库配置
-        
-    Returns:
-        True - 数据库已就绪
-        False - 数据库未就绪
-    """
-    initializer = DatabaseInitializer(config)
-    status = await initializer.get_init_status()
-    return status.get("ready", False)

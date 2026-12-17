@@ -3,10 +3,13 @@ Pytest配置文件
 """
 import pytest
 import pytest_asyncio
-import asyncio
 import os
+import logging
 from pathlib import Path
 from httpx import AsyncClient, ASGITransport
+
+
+logger = logging.getLogger(__name__)
 
 
 # 设置异步模式
@@ -65,7 +68,6 @@ async def config_db_manager(temp_db_path):
     yield manager
     
     # 清理
-    import os
     if Path(temp_db_path).exists():
         os.remove(temp_db_path)
 
@@ -86,17 +88,11 @@ async def client():
     
     # 2. 初始化业务数据库（根据DATABASE_URL自动选择PostgreSQL或SQLite）
     database_url = os.environ.get("DATABASE_URL", "")
-    print(f"\n[测试] DATABASE_URL: {database_url}")
     try:
         # 使用db_manager初始化业务数据库
         await db_manager.init_biz_db(database_url)
-        print(f"[测试] 业务数据库连接成功!")
-        print(f"[测试] db_manager.is_biz_db_ready: {db_manager.is_biz_db_ready}")
     except Exception as e:
-        import traceback
-        print(f"\n[测试] 业务数据库连接失败!")
-        print(f"[测试] 错误: {e}")
-        print(f"[测试] 堆栈:\n{traceback.format_exc()}")
+        logger.warning(f"[测试] 业务数据库连接失败: {e}")
     
     # 3. 创建HTTP客户端
     transport = ASGITransport(app=app)

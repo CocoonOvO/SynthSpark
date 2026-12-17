@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from ..config import get_settings
 from ..config_db import config_db_manager
 from ..models.user import User
-from .admin import get_client_ip
+from ..utils.ip import get_client_ip
 from .auth import get_current_active_superuser
 
 router = APIRouter()

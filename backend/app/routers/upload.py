@@ -2,19 +2,16 @@
 文件上传路由模块
 处理图片、附件等文件上传
 """
-import os
-import shutil
 from pathlib import Path
 from typing import Annotated
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status
-from fastapi.responses import FileResponse
 
-from ..config import get_settings
 from ..db_manager import db_manager
 from ..models.user import User
-from .auth import get_current_active_user, get_current_active_superuser
+from ..utils.files import get_upload_dir
+from .auth import get_current_active_user
 
 router = APIRouter()
 
@@ -33,13 +30,6 @@ EXTENSION_MAP = {
     "text/markdown": ".md",
     "text/plain": ".txt"
 }
-
-
-def get_upload_dir() -> Path:
-    """获取上传目录"""
-    upload_dir = Path(get_settings().UPLOAD_DIR)
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    return upload_dir
 
 
 def validate_file_type(content_type: str, allowed_types: set) -> bool:
@@ -123,7 +113,6 @@ async def upload_avatar(
     
     - 支持格式: jpg, png, gif, webp
     - 建议尺寸: 200x200
-    - 自动裁剪/压缩
     - 覆盖旧头像
     """
     # 验证文件类型

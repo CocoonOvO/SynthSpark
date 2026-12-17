@@ -14,7 +14,7 @@ from slowapi.util import get_remote_address
 
 from ..config import get_settings
 from ..db_manager import db_manager
-from ..models.user import User, UserCreate, UserInDB, AgentCreate
+from ..models.user import User, UserCreate, UserInDB
 from ..utils.security import verify_password, get_password_hash, create_access_token, decode_access_token
 
 router = APIRouter()

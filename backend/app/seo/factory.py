@@ -8,7 +8,7 @@ SEO适配器工厂
 """
 from typing import Optional
 from ..db_manager import db_manager
-from .config import get_seo_settings, SEOSettings
+from .config import SEOSettings
 
 
 # SEO表名常量

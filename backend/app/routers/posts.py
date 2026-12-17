@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from ..db_manager import db_manager
 from ..models.post import Post, PostCreate, PostUpdate, PostListItem, PostListResponse
 from ..models.user import User
-from .auth import get_current_active_user, get_current_active_superuser, get_current_user_optional
+from .auth import get_current_active_user, get_current_user_optional
 from ..utils.slug import generate_slug, is_valid_slug
 
 router = APIRouter()

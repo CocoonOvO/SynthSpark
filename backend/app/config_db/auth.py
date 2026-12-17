@@ -14,12 +14,6 @@ from .models import ConfigAdmin, SystemConfig
 from ..utils.security import verify_password
 
 
-class ConfigAdminLogin(BaseModel):
-    """超管登录请求模型"""
-    username: str
-    password: str
-
-
 class ConfigAdminToken(BaseModel):
     """超管登录响应模型"""
     access_token: str
@@ -218,42 +212,6 @@ class ConfigAdminAuth:
         
         return admin
     
-    async def get_current_admin_optional(
-        self,
-        request: Request,
-        credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer(auto_error=False))
-    ) -> Optional[ConfigAdmin]:
-        """
-        可选的当前超管获取（FastAPI依赖）
-        
-        与get_current_admin不同，此依赖不会抛出异常，而是返回None
-        
-        Usage:
-            @router.get("/some-endpoint")
-            async def endpoint(admin: Optional[ConfigAdmin] = Depends(config_admin_auth.get_current_admin_optional)):
-                if admin:
-                    return {"message": f"Hello admin {admin.username}"}
-                return {"message": "Hello guest"}
-        """
-        if not credentials:
-            return None
-        
-        token = credentials.credentials
-        payload = self.decode_token(token)
-        
-        if payload is None:
-            return None
-        
-        admin_id = payload.get("sub")
-        if admin_id is None:
-            return None
-        
-        admin = config_db_manager.get_admin_by_id(int(admin_id))
-        if admin is None or not admin.is_active:
-            return None
-        
-        return admin
-    
     def login(
         self,
         username: str,
@@ -354,14 +312,5 @@ def require_config_admin(
         async def setup_database(admin: ConfigAdmin = Depends(require_config_admin)):
             # 只有超管可以访问
             pass
-    """
-    return admin
-
-
-def optional_config_admin(
-    admin: Optional[ConfigAdmin] = Depends(config_admin_auth.get_current_admin_optional)
-) -> Optional[ConfigAdmin]:
-    """
-    可选配置库超管权限的快捷依赖
     """
     return admin

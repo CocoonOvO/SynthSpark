@@ -29,9 +29,6 @@ async def get_skill_md():
         return PlainTextResponse(content)
     return PlainTextResponse("SKILL.md not found", status_code=404)
 
-# TODO: 注册其他路由或中间件
-# - 静态文件服务
-# - 前端路由回退
 
 if __name__ == "__main__":
     import uvicorn

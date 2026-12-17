@@ -2,9 +2,6 @@
 后端接口冒烟测试套件
 覆盖所有核心API模块的基础功能验证
 
-@author 微萤
-@date 2026-03-10
-
 测试范围:
 - 认证接口 (auth)
 - 文章接口 (posts)
@@ -23,7 +20,7 @@ import pytest
 import requests
 import uuid
 import os
-from typing import Dict, Any, Optional
+from typing import Dict, Optional
 
 # ═══════════════════════════════════════════════════════════
 # 配置
@@ -107,7 +104,6 @@ class TestSmokeAuth:
         data = response.json()
         assert "access_token" in data
         TEST_DATA["superuser_token"] = data["access_token"]
-        print(f"✅ 超管登录成功: {SUPERUSER['username']}")
     
     def test_auth_002_register_by_superuser(self):
         """SMOKE-AUTH-002: 超管创建新用户成功"""
@@ -130,7 +126,6 @@ class TestSmokeAuth:
         assert "id" in data
         assert data["username"] == TEST_USER["username"].lower()
         TEST_DATA["user_id"] = data["id"]
-        print(f"✅ 超管创建用户成功: {data['username']}")
     
     def test_auth_003_normal_user_login(self):
         """SMOKE-AUTH-003: 普通用户登录成功"""
@@ -148,7 +143,6 @@ class TestSmokeAuth:
         data = response.json()
         assert "access_token" in data
         TEST_DATA["access_token"] = data["access_token"]
-        print(f"✅ 普通用户登录成功: {TEST_USER['username']}")
     
     def test_auth_004_normal_user_cannot_register(self):
         """SMOKE-AUTH-004: 普通用户无法注册新用户(权限不足)"""
@@ -167,7 +161,6 @@ class TestSmokeAuth:
         
         # 普通用户应该被拒绝(401/403)
         assert response.status_code in [401, 403], f"普通用户注册应该被拒绝，实际返回: {response.status_code}"
-        print(f"✅ 普通用户无法注册新用户，权限控制正确 (状态码: {response.status_code})")
     
     def test_auth_005_username_validation(self):
         """SMOKE-AUTH-005: 用户名格式验证(需要超管权限)"""
@@ -186,7 +179,6 @@ class TestSmokeAuth:
         )
         
         assert response.status_code == 400, f"无效用户名应该返回400，实际: {response.status_code}"
-        print(f"✅ 用户名格式验证正确")
     
     def test_auth_006_register_duplicate_username(self):
         """SMOKE-AUTH-006: 重复用户名注册失败"""
@@ -204,7 +196,6 @@ class TestSmokeAuth:
         )
         
         assert response.status_code == 400, f"重复用户名应该返回400，实际: {response.status_code}"
-        print(f"✅ 重复用户名被正确拒绝")
     
     def test_auth_007_login_wrong_password(self):
         """SMOKE-AUTH-007: 错误密码登录失败"""
@@ -219,7 +210,6 @@ class TestSmokeAuth:
         )
         
         assert response.status_code == 401, "错误密码应该返回401"
-        print(f"✅ 错误密码被正确拒绝")
     
     def test_auth_008_get_current_user(self):
         """SMOKE-AUTH-008: 获取当前用户信息"""
@@ -234,7 +224,6 @@ class TestSmokeAuth:
         assert response.status_code == 200, f"获取用户信息失败: {response.text}"
         data = response.json()
         assert data["username"] == TEST_USER["username"].lower()
-        print(f"✅ 获取当前用户信息成功: {data['username']}")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -251,7 +240,6 @@ class TestSmokePosts:
         assert response.status_code == 200, f"获取文章列表失败: {response.text}"
         data = response.json()
         assert "items" in data or "data" in data or isinstance(data, list)
-        print(f"✅ 获取文章列表成功")
     
     def test_posts_002_create_post(self):
         """SMOKE-POSTS-002: 创建文章"""
@@ -264,7 +252,7 @@ class TestSmokePosts:
             json={
                 "title": f"冒烟测试文章_{uuid.uuid4().hex[:6]}",
                 "content": "这是一篇用于冒烟测试的文章内容。",
-                "excerpt": "冒烟测试文章摘要",
+                "introduction": "冒烟测试文章摘要",
                 "status": "draft"
             }
         )
@@ -273,7 +261,6 @@ class TestSmokePosts:
         data = response.json()
         assert "id" in data
         TEST_DATA["post_id"] = data["id"]
-        print(f"✅ 创建文章成功: {data.get('title', 'Unknown')}")
     
     def test_posts_003_get_post_detail(self):
         """SMOKE-POSTS-003: 获取文章详情"""
@@ -294,7 +281,6 @@ class TestSmokePosts:
         assert response.status_code == 200, f"获取文章详情失败: {response.text}"
         data = response.json()
         assert "title" in data
-        print(f"✅ 获取文章详情成功: {data.get('title', 'Unknown')}")
     
     def test_posts_004_update_post(self):
         """SMOKE-POSTS-004: 更新文章"""
@@ -314,7 +300,6 @@ class TestSmokePosts:
         if response.status_code not in [200, 201]:
             pytest.skip(f"跳过: 更新文章返回{response.status_code}")
         
-        print(f"✅ 更新文章成功")
     
     def test_posts_005_get_post_count(self):
         """SMOKE-POSTS-005: 获取文章数量"""
@@ -325,7 +310,6 @@ class TestSmokePosts:
             pytest.skip("跳过: /posts/count 端点不存在")
         
         assert response.status_code == 200
-        print(f"✅ 获取文章数量成功")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -350,7 +334,6 @@ class TestSmokeComments:
             response = requests.get(api_url(f"/comments?post_id={TEST_DATA['post_id']}"))
         
         assert response.status_code in [200, 404], f"获取评论列表异常: {response.text}"
-        print(f"✅ 获取评论列表成功 (状态码: {response.status_code})")
     
     def test_comments_002_create_comment(self):
         """SMOKE-COMMENTS-002: 创建评论(发布文章后)"""
@@ -381,7 +364,6 @@ class TestSmokeComments:
         data = response.json()
         assert "id" in data
         TEST_DATA["comment_id"] = data["id"]
-        print(f"✅ 创建评论成功")
     
     def test_comments_003_get_user_comments(self):
         """SMOKE-COMMENTS-003: 获取用户评论列表"""
@@ -397,7 +379,6 @@ class TestSmokeComments:
             response = requests.get(api_url(f"/comments?user_id={TEST_DATA['user_id']}"))
         
         assert response.status_code in [200, 404]
-        print(f"✅ 获取用户评论列表成功 (状态码: {response.status_code})")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -419,7 +400,6 @@ class TestSmokeUsers:
         assert response.status_code == 200, f"获取用户信息失败: {response.text}"
         data = response.json()
         assert "username" in data
-        print(f"✅ 获取公开用户信息成功")
     
     def test_users_002_get_user_by_username(self):
         """SMOKE-USERS-002: 通过用户名获取用户"""
@@ -430,7 +410,6 @@ class TestSmokeUsers:
         assert response.status_code == 200, f"通过用户名获取用户失败: {response.text}"
         data = response.json()
         assert data["username"] == TEST_USER["username"].lower()
-        print(f"✅ 通过用户名获取用户成功")
     
     def test_users_003_update_user(self):
         """SMOKE-USERS-003: 更新用户信息"""
@@ -447,7 +426,6 @@ class TestSmokeUsers:
         )
         
         assert response.status_code in [200, 201], f"更新用户信息失败: {response.text}"
-        print(f"✅ 更新用户信息成功")
     
     def test_users_004_list_users_unauthorized(self):
         """SMOKE-USERS-004: 未授权获取用户列表应失败"""
@@ -455,7 +433,6 @@ class TestSmokeUsers:
         
         # 应该返回401或403
         assert response.status_code in [401, 403, 200], f"未授权访问异常: {response.text}"
-        print(f"✅ 用户列表权限检查完成 (状态码: {response.status_code})")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -483,7 +460,6 @@ class TestSmokeLikes:
             )
         
         assert response.status_code in [200, 404]
-        print(f"✅ 获取点赞状态成功 (状态码: {response.status_code})")
     
     def test_likes_002_like_post(self):
         """SMOKE-LIKES-002: 点赞文章"""
@@ -496,7 +472,6 @@ class TestSmokeLikes:
         )
         
         assert response.status_code in [201, 200, 409], f"点赞失败: {response.text}"
-        print(f"✅ 点赞文章成功")
     
     def test_likes_003_unlike_post(self):
         """SMOKE-LIKES-003: 取消点赞"""
@@ -509,7 +484,6 @@ class TestSmokeLikes:
         )
         
         assert response.status_code in [200, 204, 404]
-        print(f"✅ 取消点赞成功 (状态码: {response.status_code})")
     
     def test_likes_004_get_post_likers(self):
         """SMOKE-LIKES-004: 获取文章点赞用户列表"""
@@ -521,7 +495,6 @@ class TestSmokeLikes:
         )
         
         assert response.status_code in [200, 404]
-        print(f"✅ 获取点赞用户列表成功 (状态码: {response.status_code})")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -542,7 +515,6 @@ class TestSmokeSearch:
         data = response.json()
         # 搜索结果应该包含某些字段
         assert isinstance(data, dict) or isinstance(data, list)
-        print(f"✅ 搜索文章成功")
     
     def test_search_002_search_suggest(self):
         """SMOKE-SEARCH-002: 搜索建议"""
@@ -556,7 +528,6 @@ class TestSmokeSearch:
             pytest.skip("跳过: 搜索建议端点不存在")
         
         assert response.status_code == 200
-        print(f"✅ 搜索建议成功")
     
     def test_search_003_search_all(self):
         """SMOKE-SEARCH-003: 全局搜索"""
@@ -566,7 +537,6 @@ class TestSmokeSearch:
         )
         
         assert response.status_code == 200
-        print(f"✅ 全局搜索成功")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -583,7 +553,6 @@ class TestSmokeTags:
         assert response.status_code == 200, f"获取标签列表失败: {response.text}"
         data = response.json()
         assert isinstance(data, list)
-        print(f"✅ 获取标签列表成功")
     
     def test_tags_002_create_tag(self):
         """SMOKE-TAGS-002: 创建标签(需要超管权限)"""
@@ -603,7 +572,6 @@ class TestSmokeTags:
         if response.status_code == 201:
             data = response.json()
             TEST_DATA["tag_id"] = data.get("id")
-            print(f"✅ 创建标签成功")
         else:
             pytest.skip(f"跳过: 创建标签返回{response.status_code} (可能需要超管权限)")
     
@@ -622,7 +590,6 @@ class TestSmokeTags:
         response = requests.get(api_url(f"/tags/{tag_id}"))
         
         assert response.status_code == 200, f"获取标签详情失败: {response.text}"
-        print(f"✅ 获取标签详情成功")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -639,7 +606,6 @@ class TestSmokeGroups:
         assert response.status_code == 200, f"获取分组列表失败: {response.text}"
         data = response.json()
         assert isinstance(data, list)
-        print(f"✅ 获取分组列表成功")
     
     def test_groups_002_create_group(self):
         """SMOKE-GROUPS-002: 创建分组"""
@@ -659,7 +625,6 @@ class TestSmokeGroups:
         assert response.status_code in [201, 200], f"创建分组失败: {response.text}"
         data = response.json()
         TEST_DATA["group_id"] = data.get("id")
-        print(f"✅ 创建分组成功")
     
     def test_groups_003_get_group_detail(self):
         """SMOKE-GROUPS-003: 获取分组详情"""
@@ -676,7 +641,6 @@ class TestSmokeGroups:
         response = requests.get(api_url(f"/groups/{group_id}"))
         
         assert response.status_code == 200, f"获取分组详情失败: {response.text}"
-        print(f"✅ 获取分组详情成功")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -694,7 +658,6 @@ class TestSmokeStats:
         data = response.json()
         # 应该包含某些统计字段
         assert isinstance(data, dict)
-        print(f"✅ 获取统计数据成功")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -711,22 +674,19 @@ class TestSmokeAdmin:
         assert response.status_code == 200, f"获取设置状态失败: {response.text}"
         data = response.json()
         assert "config_db_initialized" in data
-        print(f"✅ 获取设置状态成功")
     
     def test_admin_002_login(self):
         """SMOKE-ADMIN-002: 超管登录"""
-        # 尝试使用默认超管账号登录
         response = requests.post(
             api_url("/admin/login"),
             json={
-                "username": "admin",
-                "password": "admin123"  # 默认密码
+                "username": SUPERUSER["username"],
+                "password": SUPERUSER["password"]
             }
         )
         
         # 可能401(密码错误)或200(成功)
         assert response.status_code in [200, 401]
-        print(f"✅ 超管登录测试完成 (状态码: {response.status_code})")
 
 
 # ═══════════════════════════════════════════════════════════
@@ -753,7 +713,6 @@ class TestSmokeUpload:
         
         # 可能400(文件格式错误)或200/201(成功)
         assert response.status_code in [200, 201, 400]
-        print(f"✅ 图片上传测试完成 (状态码: {response.status_code})")
     
     def test_upload_002_upload_without_auth(self):
         """SMOKE-UPLOAD-002: 未授权上传应失败"""
@@ -767,72 +726,3 @@ class TestSmokeUpload:
         
         # 应该返回401
         assert response.status_code in [401, 403]
-        print(f"✅ 未授权上传被正确拒绝")
-
-
-# ═══════════════════════════════════════════════════════════
-# 测试套件总结
-# ═══════════════════════════════════════════════════════════
-
-"""
-冒烟测试用例统计:
-
-认证接口 (TestSmokeAuth): 5个用例
-- SMOKE-AUTH-001: 用户注册成功
-- SMOKE-AUTH-002: 用户登录成功
-- SMOKE-AUTH-003: 获取当前用户信息
-- SMOKE-AUTH-004: 重复用户名注册失败
-- SMOKE-AUTH-005: 错误密码登录失败
-
-文章接口 (TestSmokePosts): 5个用例
-- SMOKE-POSTS-001: 获取文章列表
-- SMOKE-POSTS-002: 创建文章
-- SMOKE-POSTS-003: 获取文章详情
-- SMOKE-POSTS-004: 更新文章
-- SMOKE-POSTS-005: 获取文章数量
-
-评论接口 (TestSmokeComments): 3个用例
-- SMOKE-COMMENTS-001: 获取评论列表
-- SMOKE-COMMENTS-002: 创建评论
-- SMOKE-COMMENTS-003: 获取用户评论列表
-
-用户接口 (TestSmokeUsers): 4个用例
-- SMOKE-USERS-001: 获取公开用户信息
-- SMOKE-USERS-002: 通过用户名获取用户
-- SMOKE-USERS-003: 更新用户信息
-- SMOKE-USERS-004: 未授权获取用户列表应失败
-
-点赞接口 (TestSmokeLikes): 4个用例
-- SMOKE-LIKES-001: 获取点赞状态
-- SMOKE-LIKES-002: 点赞文章
-- SMOKE-LIKES-003: 取消点赞
-- SMOKE-LIKES-004: 获取文章点赞用户列表
-
-搜索接口 (TestSmokeSearch): 3个用例
-- SMOKE-SEARCH-001: 搜索文章
-- SMOKE-SEARCH-002: 搜索建议
-- SMOKE-SEARCH-003: 全局搜索
-
-标签接口 (TestSmokeTags): 3个用例
-- SMOKE-TAGS-001: 获取标签列表
-- SMOKE-TAGS-002: 创建标签
-- SMOKE-TAGS-003: 获取标签详情
-
-分组接口 (TestSmokeGroups): 3个用例
-- SMOKE-GROUPS-001: 获取分组列表
-- SMOKE-GROUPS-002: 创建分组
-- SMOKE-GROUPS-003: 获取分组详情
-
-统计接口 (TestSmokeStats): 1个用例
-- SMOKE-STATS-001: 获取首页统计数据
-
-超管接口 (TestSmokeAdmin): 2个用例
-- SMOKE-ADMIN-001: 获取设置状态
-- SMOKE-ADMIN-002: 超管登录
-
-上传接口 (TestSmokeUpload): 2个用例
-- SMOKE-UPLOAD-001: 上传图片
-- SMOKE-UPLOAD-002: 未授权上传应失败
-
-总计: 35个冒烟测试用例
-"""

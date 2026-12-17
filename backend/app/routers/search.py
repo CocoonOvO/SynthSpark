@@ -2,12 +2,12 @@
 搜索路由模块
 处理全文搜索请求
 """
-from typing import List, Optional
+from typing import List
 
 from fastapi import APIRouter, HTTPException, Query, status
 
 from ..db_manager import db_manager
-from ..models.search import SearchResult, SearchQuery
+from ..models.search import SearchResult
 from .posts import fetch_posts_relations
 
 router = APIRouter()

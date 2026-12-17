@@ -4,12 +4,15 @@ PostgreSQL 业务库适配器
 使用 asyncpg 实现异步操作
 """
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Any, Optional, Union, List
 import asyncpg
 from pydantic import BaseModel
 
 from .base import BaseAdapter
+
+logger = logging.getLogger(__name__)
 
 
 class PostgresAdapter(BaseAdapter):
@@ -190,7 +193,7 @@ class PostgresAdapter(BaseAdapter):
                     # 测试连接
                     async with self._pool.acquire() as conn:
                         await conn.fetchrow("SELECT 1")
-                    print(f"[PostgreSQL] 使用 '{strategy_name}' 策略连接成功")
+                    logger.info(f"[PostgreSQL] 使用 '{strategy_name}' 策略连接成功")
                     return  # 连接成功
                 except Exception as e:
                     last_error = e
@@ -511,7 +514,7 @@ class PostgresAdapter(BaseAdapter):
         query = f"SELECT * FROM {full_table} WHERE id = $1"
         try:
             row = await self._fetchrow(query, id)
-        except Exception as e:
+        except Exception:
             # 非法 UUID 等参数错误按不存在处理（返回 not found 而非 500）
             return {"success": False, "error": f"Record not found in {table}: invalid id"}
         
@@ -1140,7 +1143,7 @@ class PostgresAdapter(BaseAdapter):
             await self._ensure_column(self.TABLE_LIKES, "user_id", "user_id UUID")
         except Exception as e:
             # 迁移失败不阻塞启动，打印警告后降级（表操作由后续请求触发时再次尝试）
-            print(f"[匿名评论迁移] 表结构升级失败: {e}")
+            logger.warning(f"[匿名评论迁移] 表结构升级失败: {e}")
     
     # ========== 业务特有方法 ==========
     
@@ -1304,8 +1307,7 @@ class PostgresAdapter(BaseAdapter):
                         created_at DESC
                     LIMIT $3 OFFSET $4
                 """
-                exact_pattern = f"%{query.strip()}%"
-                posts_rows = await self._fetch(posts_query, search_pattern, exact_pattern, remaining_limit if search_type != "all" else remaining_limit, offset)
+                posts_rows = await self._fetch(posts_query, search_pattern, search_pattern, remaining_limit, offset)
                 
                 for row in posts_rows:
                     if search_type == "all" and len(results["posts"]) >= remaining_limit:
@@ -1339,7 +1341,7 @@ class PostgresAdapter(BaseAdapter):
                     ORDER BY post_count DESC, name ASC
                     LIMIT $2 OFFSET $3
                 """
-                tags_rows = await self._fetch(tags_query, search_pattern, remaining_limit if search_type != "all" else remaining_limit, offset)
+                tags_rows = await self._fetch(tags_query, search_pattern, remaining_limit, offset)
                 
                 for row in tags_rows:
                     if search_type == "all" and len(results["tags"]) >= remaining_limit:
@@ -1370,7 +1372,7 @@ class PostgresAdapter(BaseAdapter):
                     ORDER BY created_at DESC
                     LIMIT $2 OFFSET $3
                 """
-                users_rows = await self._fetch(users_query, search_pattern, remaining_limit if search_type != "all" else remaining_limit, offset)
+                users_rows = await self._fetch(users_query, search_pattern, remaining_limit, offset)
                 
                 for row in users_rows:
                     if search_type == "all" and len(results["users"]) >= remaining_limit:
@@ -1399,7 +1401,7 @@ class PostgresAdapter(BaseAdapter):
                     ORDER BY post_count DESC, sort_order ASC
                     LIMIT $2 OFFSET $3
                 """
-                groups_rows = await self._fetch(groups_query, search_pattern, remaining_limit if search_type != "all" else remaining_limit, offset)
+                groups_rows = await self._fetch(groups_query, search_pattern, remaining_limit, offset)
                 
                 for row in groups_rows:
                     if search_type == "all" and len(results["groups"]) >= remaining_limit:
@@ -1434,7 +1436,7 @@ class PostgresAdapter(BaseAdapter):
                     ORDER BY c.created_at DESC
                     LIMIT $2 OFFSET $3
                 """
-                comments_rows = await self._fetch(comments_query, search_pattern, remaining_limit if search_type != "all" else remaining_limit, offset)
+                comments_rows = await self._fetch(comments_query, search_pattern, remaining_limit, offset)
                 
                 for row in comments_rows:
                     if search_type == "all" and len(results["comments"]) >= remaining_limit:
@@ -1686,7 +1688,7 @@ class PostgresAdapter(BaseAdapter):
 
             return {"success": True, "allowed": True, "message": ""}
 
-        except Exception as e:
+        except Exception:
             # 数据库错误时允许操作（降级处理）
             return {"success": True, "allowed": True, "message": ""}
 
@@ -1757,7 +1759,7 @@ class PostgresAdapter(BaseAdapter):
 
             return {"success": True, "allowed": True, "message": "", "retry_after": 0}
 
-        except Exception as e:
+        except Exception:
             # 数据库错误时允许操作（降级处理）
             return {"success": True, "allowed": True, "message": "", "retry_after": 0}
 

@@ -7,18 +7,11 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import FileResponse
 
-from ..config import get_settings
 from ..models.user import User
+from ..utils.files import get_upload_dir
 from .auth import get_current_active_user
 
 router = APIRouter()
-
-
-def get_upload_dir() -> Path:
-    """获取上传目录"""
-    upload_dir = Path(get_settings().UPLOAD_DIR)
-    upload_dir.mkdir(parents=True, exist_ok=True)
-    return upload_dir
 
 
 @router.get("/{user_id}/{file_type}/{filename}", summary="获取文件")
