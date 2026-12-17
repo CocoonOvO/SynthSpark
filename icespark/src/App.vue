@@ -160,6 +160,8 @@ const SELF_TITLED_SCENES = [
   'admin-audit',
   // P6 写作页：页面自带可见的一级标题（「写作台」），外壳不再发隐藏 h1（否则同页两个 h1）
   'write',
+  // FE-06 搜索页：页面自带可见的一级标题「搜索」
+  'search',
 ]
 
 /**

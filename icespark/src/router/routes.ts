@@ -97,6 +97,14 @@ export const routes: RouteRecordRaw[] = [
     meta: { scene: 'write', title: '写作', requiresAuth: true },
   },
   {
+    // 搜索（FE-06）：独立结果页，URL 查询参数驱动（?q=&type=&page=）。
+    // 不进标签栏（scene/tabs.ts 的 TABS 没有它），Tab 归浏览器原生遍历。
+    path: '/search',
+    name: 'search',
+    component: () => import('@/views/SearchView.vue'),
+    meta: { scene: 'search', title: '搜索' },
+  },
+  {
     // 兜底：must be last —— 404 必须是路由表最后一条
     path: '/:pathMatch(.*)*',
     name: 'not-found',

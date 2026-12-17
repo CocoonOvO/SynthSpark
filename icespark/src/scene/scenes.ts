@@ -31,6 +31,8 @@ export const SCENES: SceneDef[] = [
   // 底栏场景指示会在写作页点亮这一格。写作页**不在标签栏里**（`TABS` 没有它），
   // 与 `article` / `user` / `profile` 同族：外壳因此把 Tab 还给浏览器（原生焦点遍历）。
   { id: 'write', label: 'WRITE', hint: '写作' },
+  // FE-06 独立搜索页（`/search`）。与 write / profile 同族：不进标签栏，Tab 交给浏览器。
+  { id: 'search', label: 'SEARCH', hint: '搜索' },
 ]
 
 /** 取场景定义；不在表里（例如 404 的 `error`）返回 null —— 底栏不显示高亮，不编一个新场景 */

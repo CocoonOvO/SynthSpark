@@ -286,6 +286,8 @@ async function runSearch(): Promise<void> {
 
 /** 搜索态按键：焦点在输入框时由输入框自己处理（见模板的 @keydown），这里处理结果列表 */
 function onSearchAction(action: PadAction): boolean {
+  const hasAll = !!query.value.trim()
+  const lastIndex = hasAll ? hits.value.length : hits.value.length - 1
   if (action === 'cancel') {
     if (hitIndex.value >= 0) {
       hitIndex.value = -1
@@ -296,19 +298,20 @@ function onSearchAction(action: PadAction): boolean {
     return true
   }
   if (action === 'up') {
-    if (hits.value.length === 0) return true
-    hitIndex.value = Math.max(0, hitIndex.value - 1)
+    if (hitIndex.value < 0) return true
+    hitIndex.value = Math.max(-1, hitIndex.value - 1)
     playSfx('move')
     return true
   }
   if (action === 'down') {
-    if (hits.value.length === 0) return true
-    hitIndex.value = Math.min(hits.value.length - 1, hitIndex.value + 1)
+    if (lastIndex < 0) return true
+    hitIndex.value = Math.min(lastIndex, hitIndex.value + 1)
     playSfx('move')
     return true
   }
   if (action === 'confirm') {
-    openHit(hitIndex.value)
+    if (hitIndex.value >= 0 && hitIndex.value < hits.value.length) openHit(hitIndex.value)
+    else if (hasAll && hitIndex.value === hits.value.length) openSearchAll()
     return true
   }
   if (action === 'left' || action === 'right') return true
@@ -317,10 +320,20 @@ function onSearchAction(action: PadAction): boolean {
 
 /** 从输入框按 ↓ 进入结果列表（焦点同样收给外壳，否则 ↑↓ / ENTER 到不了内核，见 closeSearch） */
 function downToHits(): void {
-  if (hits.value.length === 0) return
+  if (hits.value.length === 0 && !query.value.trim()) return
   hitIndex.value = 0
   focusShellRoot()
   playSfx('move')
+}
+
+/** 跳到独立搜索页看全部结果（按类型筛选 + 分页）；末项 / 鼠标点「查看全部结果」都走这里 */
+function openSearchAll(): void {
+  const keyword = query.value.trim()
+  if (!keyword) return
+  playSfx('confirm')
+  emit('close')
+  requestTransition('flash')
+  void router.push({ name: 'search', query: { q: keyword } })
 }
 
 function openHit(i: number): void {
@@ -487,10 +500,20 @@ function clickHit(i: number): void {
         </div>
 
         <div class="search-foot">
+          <button
+            v-if="query.trim()"
+            class="btn focusable mini"
+            :class="{ 'is-focused': hitIndex === hits.length }"
+            data-testid="pause-search-all"
+            @mouseenter="hitIndex = hits.length"
+            @click="openSearchAll()"
+          >
+            查看全部结果 →
+          </button>
           <button class="btn focusable mini" data-testid="pause-search-back" @click="closeSearch()">
             ◀ 返回菜单
           </button>
-          <span class="hint">↓ 进入结果 · ↑↓ 选择 · ENTER 打开</span>
+          <span class="hint">↓ 进入结果 · ↑↓ 选择 · ENTER 打开（末项为全部结果）</span>
         </div>
       </template>
 
