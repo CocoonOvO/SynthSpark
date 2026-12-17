@@ -214,7 +214,7 @@ async def test_upload_uses_settings_max_upload_size_and_upload_dir(client: Async
             headers=headers,
             files={"file": ("a.txt", b"12345", "text/plain")},
         )
-        assert too_big.status_code == status.HTTP_400_BAD_REQUEST, too_big.text
+        assert too_big.status_code == status.HTTP_413_CONTENT_TOO_LARGE, too_big.text
         assert "超过限制" in too_big.json()["detail"]
 
         ok = await client.post(
