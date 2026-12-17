@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './test'
 
 import { booted, press } from './helpers'
 
@@ -23,7 +23,8 @@ import { booted, press } from './helpers'
  * 3. **开机自检先让位**：每次 `goto` 之后 `await booted(page)`（见 helpers.ts）。
  *
  * 桩只盖住这一页真要调的接口：`/api/posts/`（列表 + 详情）、`/api/groups/`、`/api/tags/`、
- * `/api/comments/*`、`/api/auth/me`。其余 `/api/**`（站点配置、统计…）不拦，直接放给真后端 ——
+ * `/api/comments/*`、`/api/auth/me`。FE-09 起其余公共接口（站点配置、统计、头像…）由
+ * `e2e/test.ts` 的自动夹具兜底，`route.fallback()` 落到夹具层而不是真后端 ——
  * 本文件既不读也不断言它们，接口挂了页面照旧回退内置默认（`stores/site.ts` 的口径），
  * 与 `write.spec.ts` 的取舍一致。
  *

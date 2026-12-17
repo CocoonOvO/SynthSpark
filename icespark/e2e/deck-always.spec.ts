@@ -1,5 +1,6 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './test'
 
+import { FIXTURE_ARTICLE_KEY, FIXTURE_USER, stubFixtureApi } from './fixtures'
 import { booted } from './helpers'
 
 /**
@@ -15,8 +16,8 @@ import { booted } from './helpers'
  *   ② 小字在**软键左侧**（右边缘不越过 `.deck-keys` 的左边缘）；
  *   ③ 小字内容**逐字一致**（它是站点配置来的外壳级内容，不该随页面变）。
  *
- * 数据依赖与 `pages.spec.ts` 一样：登录态页面用打桩超管（不碰真账号），
- * 其余走真后端；前端不渲染任何页面级页脚是这里的核心断言，所以不看数据也能成立。
+ * FE-09 收口：登录态页面用打桩超管（不碰真账号），所有内容接口走 `stubFixtureApi` 固定夹具
+ * （含文章详情与用户主页两格）；不依赖后端与库数据，也不会因为「探不到文章」少走两格。
  */
 
 test.setTimeout(120_000)
@@ -57,6 +58,7 @@ test('底栏小字：开机自检那一格就已经在（自检不是路由，�
   await page.addInitScript(() => {
     localStorage.setItem('synthspark-icespark-sound-prompt', '1')
   })
+  await stubFixtureApi(page)
   await page.goto('/')
   // **不等** booted：自检那一格只有 1.5 秒，这里要的就是它正在播的时候
   await expect(page.locator('.app')).toHaveAttribute('data-scene', 'boot')
@@ -70,6 +72,8 @@ test('底栏小字：开机自检那一格就已经在（自检不是路由，�
 })
 
 test('底栏小字：十三条路由逐格都在、都在软键左侧、内容逐字一致', async ({ page }) => {
+  // FE-09：全部接口走固定夹具（含文章详情与用户主页），不再探真实后端、也不会少走两格
+  await stubFixtureApi(page)
   await superuser(page)
 
   const routes = [
@@ -84,15 +88,9 @@ test('底栏小字：十三条路由逐格都在、都在软键左侧、内容�
     '/admin/audit',
     '/write',
     '/search',
+    `/post/${FIXTURE_ARTICLE_KEY}`,
+    `/user/${String(FIXTURE_USER.username)}`,
   ]
-
-  // 文章详情与用户主页要真数据：探不到就跳过那两格（跳过而不是假装扫过）
-  const probe = await page.request.get('/api/posts/?limit=1&status=published')
-  if (probe.ok()) {
-    const data = (await probe.json()) as { items?: { id: string; slug?: string | null }[] }
-    const item = data.items?.[0]
-    if (item) routes.push(`/post/${item.slug || item.id}`)
-  }
 
   const readings: Record<string, { text: string; leftOfKeys: boolean }> = {}
   for (const path of routes) {

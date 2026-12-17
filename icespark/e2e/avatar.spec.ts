@@ -1,24 +1,21 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type Page, type Route } from './test'
 
 import { scanViolations } from './a11y-known'
 
+import { stubFixtureApi } from './fixtures'
 import { booted } from './helpers'
 
 /**
  * 头像的用例 —— 架构 §67（点阵那一份）与 §69（图片档不再像素化）。
  *
- * 覆盖四层：
- *  1. **服务本身**（真请求，不打桩）：公开读得到、单条 404、写操作必须有令牌 ——
- *     无令牌与假令牌都必须 401，这是「鉴权交给后端」这条设计的机器保证。
- *     端点在后端：`/api/services/avatar/`（内置服务，默认关闭，架构 §70）——
- *     **后端没启用时这条用例跳过**，因为 404 是那个部署的正常状态；
- *  2. **编辑器**（打桩 + 假令牌，照 §23.4 的口径）：两栏切换、非法输入的原因、
+ * 覆盖三层（服务本身的真请求用例已拆到 `avatar-service.spec.ts` 集成项目）：
+ *  1. **编辑器**（打桩 + 假令牌，照 §23.4 的口径）：两栏切换、非法输入的原因、
  *     保存发 POST、以及「保存点阵会清掉图片头像」这件事真的发生了
  *     （字符串是**一行** 256 个字，点阵栏不另放预览 —— 左边那张预览就跟着它变）；
- *  3. **展示优先级**（图片 → 点阵 → 名字）：同时有两张时图片赢，把图片清掉就看到点阵，
+ *  2. **展示优先级**（图片 → 点阵 → 名字）：同时有两张时图片赢，把图片清掉就看到点阵，
  *     图片**加载失败**时退到点阵（而不是一路掉到名字哈希，更不是停在碎图上）；
- *  4. **图片档不被像素化**（§69，2026-10-26 修的那条）：自定义头像出的是真 `<img>` ——
+ *  3. **图片档不被像素化**（§69，2026-10-26 修的那条）：自定义头像出的是真 `<img>` ——
  *     原分辨率、原配色、`image-rendering` 不是 `pixelated`，头像槽里**没有画布**。
  *
  * 画布读像素是同一套 `PixelAvatar` 的输出：`0` = paper(#FFFFFF)、`5` = blue500(#3D9BD0)、
@@ -71,79 +68,10 @@ async function photoOf(page: Page, testid: string) {
   })
 }
 
-/* ═══════════════════════════ 一 · 服务本身（真请求） ═══════════════════════════ */
+/* ═══════════════════════════ 一 · 服务本身（已拆到集成用例 ═══════════════════════════ */
 
-test('头像服务：读是公开的（整份 / 单条 / 404），写一律先过后端鉴权', async ({ page, request }) => {
-  // 这条服务默认关闭：没启用时 `/api/services/avatar/` 就是 404，而那不算故障。
-  // 判据只能是"真去打一下"，不能靠环境变量（跑测的人未必知道后端是怎么起的）。
-  const probe = await request.get('/api/services/avatar/')
-  test.skip(
-    probe.status() === 404,
-    '后端没有启用点阵头像服务（ICESPARK_AVATAR_ENABLED=true）—— 跳过服务本身的用例',
-  )
-
-  await page.goto('/')
-  await booted(page)
-
-  // 公开读：整份映射。**不断言里面有什么**（这台机器上可能一个人都没配过）
-  const all = await page.request.get('/api/services/avatar/')
-  expect(all.status()).toBe(200)
-  const body = (await all.json()) as { version: number; avatars: Record<string, unknown> }
-  expect(body.version).toBe(1)
-  expect(body.avatars, 'avatars 必须是对象（空对象也是合法的）').toBeTruthy()
-  expect(Array.isArray(body.avatars)).toBe(false)
-
-  // 单条：不存在的用户名必须 404 且带人话
-  const missing = await page.request.get('/api/services/avatar/绝对不存在的用户')
-  expect(missing.status()).toBe(404)
-  expect(((await missing.json()) as { detail: string }).detail).toContain('没有这个用户')
-
-  // 写：没有令牌 401
-  const noToken = await page.request.post('/api/services/avatar/', { data: { rows: uniform('0') } })
-  expect(noToken.status()).toBe(401)
-  expect(((await noToken.json()) as { detail: string }).detail).toContain('authenticated')
-
-  // 写：假令牌也是 401 —— 鉴权由后端的 get_current_active_user 给，服务自己不做账号体系
-  const badToken = await page.request.post('/api/services/avatar/', {
-    headers: { Authorization: 'Bearer e2e-token' },
-    data: { rows: uniform('0') },
-  })
-  expect(badToken.status()).toBe(401)
-  // 后端认不出这个令牌时的原文（OAuth2 依赖给的，不是本服务自己造的）
-  expect(((await badToken.json()) as { detail: string }).detail).toContain('凭据')
-
-  // DELETE 同一条门
-  const noTokenDelete = await page.request.delete('/api/services/avatar/')
-  expect(noTokenDelete.status()).toBe(401)
-
-  // skill.md：给 Agent 看的**英文纯文本**（不是 HTML、也不是 JSON）——
-  // 它要是坏了或者变成半个网页，Agent 就没法照着它学会用这套机制
-  for (const path of ['/api/services/avatar/skill.md', '/api/services/avatar/SKILL.md']) {
-    const skill = await page.request.get(path)
-    expect(skill.status(), path).toBe(200)
-    expect(skill.headers()['content-type'], path).toContain('text/plain')
-    const text = await skill.text()
-    expect(text.startsWith('# Skill: pixel avatars'), path).toBe(true)
-    expect(text, '不许把 HTML 塞进来').not.toContain('<html')
-    expect(text, '不许把 HTML 塞进来').not.toContain('<div')
-    // Agent 靠这几条学会用：四个端点、怎么拿令牌、以及「图片会盖住点阵」这条坑
-    for (const needle of [
-      'GET    /api/services/avatar/',
-      'GET    /api/services/avatar/<username>',
-      'POST   /api/services/avatar/',
-      'DELETE /api/services/avatar/',
-      'Authorization: Bearer',
-      '/api/users/me',
-      'users.avatar_url',
-    ]) {
-      expect(text, `${path} 少了「${needle}」`).toContain(needle)
-    }
-    // 正文里给的示例串必须真的是合法形状（256 个 0-7），否则照抄就 400
-    const samples = [...text.matchAll(/\{"rows":"([0-7]+)"\}/g)].map((m) => m[1])
-    expect(samples.length, path).toBeGreaterThan(0)
-    for (const sample of samples) expect(sample).toHaveLength(256)
-  }
-})
+// 真实请求 `/api/services/avatar/` 的服务级用例已拆到 `e2e/avatar-service.spec.ts`（integration 项目）：
+// 默认 dev 套件不依赖点阵头像服务是否启用，也不再用 skip 掩盖。下面全是打桩用例。
 
 /* ═══════════════════════════ 二 · 编辑器（打桩） ═══════════════════════════ */
 
@@ -173,6 +101,11 @@ function fullUser(me: Me): Record<string, unknown> {
     ...me,
   }
 }
+
+// FE-09：默认全部走固定夹具（站点配置 / 统计 / 头像等），无后端也能独立运行
+test.beforeEach(async ({ page }) => {
+  await stubFixtureApi(page)
+})
 
 interface Stub {
   me: Me

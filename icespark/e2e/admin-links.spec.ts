@@ -1,8 +1,9 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './test'
 
 import { scanViolations } from './a11y-known'
 
+import { stubFixtureApi } from './fixtures'
 import { booted, press, isOptionalServiceNoise } from './helpers'
 
 /**
@@ -92,6 +93,10 @@ async function stubApi(page: Page, options: StubOptions = {}): Promise<Recorder>
     localStorage.setItem('synthspark-token', 'e2e-token')
     localStorage.setItem('synthspark-icespark-user', JSON.stringify(u))
   }, user)
+
+  // FE-09：先铺一层通用固定夹具（站点配置 / 统计 / 头像 / 其它内容接口），消除无后端时的 500/404 噪音；
+  // 下面更具体的 auth/me 与 links 桩后注册，按 Playwright 规则优先命中。
+  await stubFixtureApi(page, { user, links: LINKS })
 
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(user) }),

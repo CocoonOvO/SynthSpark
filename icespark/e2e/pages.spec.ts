@@ -1,6 +1,7 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test } from './test'
 
-import { booted, probeJson, press } from './helpers'
+import { FIXTURE_ARTICLE_KEY, stubFixtureApi } from './fixtures'
+import { booted, press } from './helpers'
 
 /**
  * P3 迁移页面门：样机里每一个页面都要真的在路上。
@@ -8,10 +9,9 @@ import { booted, probeJson, press } from './helpers'
  * 与样机 e2e 的分工没变：这里验**结构与交互事实**（路由、标签栏、键盘路径、
  * 「URL 是唯一真相」），像素表现仍由 palette / shell 两道门管。
  *
- * 两条自我约束：
- * 1. **不依赖后端有数据**。列表 / 详情 / 外链的内容数量随库而变，
- *    所以只断言「结构在不在」「空态长什么样」，需要一篇文章时先探一下接口，
- *    探不到就 `test.skip`（跳过而不是假绿）。
+ * 两条自我约束（FE-09 收口后）：
+ * 1. **纯固定夹具**：`stubFixtureApi` 提供文章 / 分组 / 标签 / 统计 / 站点配置夹具，
+ *    不再探真实后端、也不再有「探不到就 skip」；外链夹具故意给空列表，让 `/links` 真正走空态。
  * 2. **开机自检先让位**：每个用例 `goto` 之后都要 `await booted(page)`，
  *    否则第一次按键会被自检吃掉（见 helpers.ts）。
  */
@@ -20,24 +20,8 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('synthspark-icespark-sound-prompt', '1')
   })
+  await stubFixtureApi(page, { links: [] })
 })
-
-/**
- * 取一篇已发布文章的 key（slug 优先，与 `api/format.ts` 的 postKey 同口径）。
- *
- * 用 `probeJson`（带重试）而不是裸 `request.get`：并行跑整套时后端偶尔忙一下，
- * 一次探针失败就会把这条用例**静默跳掉**（报告里只剩「N skipped」）。返回值把
- * 「为什么没有」一并带出来，交给 `test.skip` 当理由。
- */
-async function firstPostKey(page: Page): Promise<{ key: string | null; reason: string }> {
-  const { data, reason } = await probeJson<{ items?: { id: string; slug?: string | null }[] }>(
-    page,
-    '/api/posts/?limit=1&status=published',
-  )
-  const item = data?.items?.[0]
-  if (!item) return { key: null, reason: `探不到已发布文章（${reason}）` }
-  return { key: item.slug || item.id, reason: 'OK' }
-}
 
 test('开机自检：先播 BOOT（底栏点亮 BOOT），再自动落到当前路由那一页', async ({ page }) => {
   // 装一个记录器：自检只有 1.5 秒，断言「先 boot 再 home」比抢时间稳
@@ -138,11 +122,7 @@ test('文章列表：/posts 是独立页面，筛选条件写在 URL 里', async
 })
 
 test('文章详情：深链接能直接进来，正文与操作条都在，键盘能返回列表', async ({ page }) => {
-  const { key, reason } = await firstPostKey(page)
-  test.skip(!key, reason)
-  if (!key) return
-
-  await page.goto(`/post/${key}`)
+  await page.goto(`/post/${FIXTURE_ARTICLE_KEY}`)
   await booted(page)
 
   await expect(page.locator('.app')).toHaveAttribute('data-scene', 'article')
@@ -169,11 +149,10 @@ test('关联页：/links 能直接进；没有配置链接时渲染空态而不�
   await expect(page.locator('.app')).toHaveAttribute('data-scene', 'links')
   await expect(page.locator('.links')).toBeVisible()
 
-  // 有数据就是栅格，没数据就是空态；两者都必须有可读内容
-  const grid = page.locator('[data-testid="links-grid"]')
-  const empty = page.locator('.state')
-  await expect(grid.or(empty)).toBeVisible()
-  if (await empty.isVisible()) await expect(empty).toContainText('还没有配置任何链接')
+  // 夹具故意给空外链列表：必须渲染空态文案，而不是空白（有数据时走栅格的路径由 admin-links 等覆盖）
+  await expect(page.locator('[data-testid="links-grid"]')).toHaveCount(0)
+  await expect(page.locator('.state')).toBeVisible()
+  await expect(page.locator('.state')).toContainText('还没有配置任何链接')
 })
 
 test('关于页：/about 能直接进，正文与要点块都渲染出来', async ({ page }) => {

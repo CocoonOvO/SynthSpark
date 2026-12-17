@@ -1,5 +1,6 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './test'
 
+import { stubFixtureApi } from './fixtures'
 import { booted } from './helpers'
 
 /**
@@ -7,62 +8,33 @@ import { booted } from './helpers'
  *
  * 口径：`<title>` = **`页面名 · 站点名`**，站点名与描述都取自**三级合并后的配置**
  * （后台改站名，标签页跟着变），页面名默认取路由 `meta.title`；文章页 / 用户主页
- * 这类「打开才知道名字」的页面由 `usePageTitle()` 覆盖。此前 `meta.title` 是**没人消费的
- * 死数据**、`site.name` / `site.description` 是「能填但不显示」的字段，这一批一起接上了。
+ * 这类「打开才知道名字」的页面由 `usePageTitle()` 覆盖。
  *
- * 写法沿用 `site-config.spec.ts` 的自我约束：**不断言写死的字**，而是从运行期取当前
- * 生效的最高优先级覆盖层，再拿它核对页面上的值。取不到任何覆盖层（全新克隆）时，
- * 站点名那一半退回「只验形状」（页面名 + ` · ` + 非空）。
+ * FE-09 收口：不再从运行期探测 `/api/site-config` / `/site.config.json`（那会随本机覆盖层
+ * 与后端在不在而漂移，干净状态下还曾把标题/描述测成空覆盖层）。这里用**固定夹具**打桩
+ * 最高优先级的 `/api/site-config`，断言标题与 `<meta name="description">` 必须逐字等于夹具值；
+ * 底层 `public/site.config.json` 即使存在（模板），也必须被最高优先级覆盖层盖过。
  */
 
-interface SiteCopy {
-  name: string
-  description: string
+const SITE_FIXTURE = {
+  site: { name: '夹具站名', description: '夹具站点描述（e2e 固定夹具，不依赖本机覆盖层）' },
+  footer: { items: [{ text: '© 2026 夹具站' }] },
 }
 
-/** 取当前生效的最高优先级覆盖层里的站点名与描述；两层都取不到返回 null */
-async function siteCopy(page: Page): Promise<SiteCopy | null> {
-  return page.evaluate(async () => {
-    for (const url of ['/api/site-config', '/site.config.json']) {
-      try {
-        const response = await fetch(url, { headers: { accept: 'application/json' } })
-        if (!response.ok) continue
-        if (!(response.headers.get('content-type') ?? '').includes('json')) continue
-        const data = (await response.json()) as { site?: { name?: string; description?: string } }
-        if (!data.site) continue
-        return { name: data.site.name ?? '', description: data.site.description ?? '' }
-      } catch {
-        // 取不到就试下一层
-      }
-    }
-    return null
-  })
+const SITE_NAME = SITE_FIXTURE.site.name
+
+async function expectTitle(page: Page, pageName: string): Promise<void> {
+  await expect(page).toHaveTitle(`${pageName} · ${SITE_NAME}`)
 }
 
-/** 断言标题形状：`<页面名> · <站点名>`（站点名未知时只验「有分隔符且后缀非空」） */
-async function expectTitle(
-  page: Page,
-  pageName: string,
-  copy: SiteCopy | null,
-): Promise<void> {
-  const title = await page.title()
-  if (copy && copy.name.trim() !== '') {
-    expect(title, `${pageName} 的标题应当带上配置里的站点名`).toBe(
-      `${pageName} · ${copy.name.trim()}`,
-    )
-    return
-  }
-  expect(title.startsWith(`${pageName} · `), `标题应以「${pageName} · 」开头，实际 ${title}`).toBe(
-    true,
-  )
-  expect(title.slice(pageName.length + 3).trim().length).toBeGreaterThan(0)
-}
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('synthspark-icespark-sound-prompt', '1'))
+  await stubFixtureApi(page, { siteConfig: SITE_FIXTURE })
+})
 
 test('逐页标题：`页面名 · 站点名`，两个名字分别来自路由表与配置', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('synthspark-icespark-sound-prompt', '1'))
   await page.goto('/')
   await booted(page)
-  const copy = await siteCopy(page)
 
   const pages = [
     ['/', '首页'],
@@ -76,16 +48,11 @@ test('逐页标题：`页面名 · 站点名`，两个名字分别来自路由�
   for (const [path, name] of pages) {
     await page.goto(path)
     await booted(page)
-    await expectTitle(page, name, copy)
+    await expectTitle(page, name)
   }
 })
 
 test('文章页标题跟着文章走，离开后回到路由表那一页的名字', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('synthspark-icespark-sound-prompt', '1'))
-  await page.goto('/')
-  await booted(page)
-  const copy = await siteCopy(page)
-
   const post = {
     id: 'p-title',
     slug: 'title-fixture',
@@ -130,26 +97,18 @@ test('文章页标题跟着文章走，离开后回到路由表那一页的名�
   await expect(page.locator('.doc-title')).toHaveText(post.title)
   await expect
     .poll(() => page.title(), { message: '标题应当变成文章名 + 站点名' })
-    .toContain(post.title)
+    .toBe(`${post.title} · ${SITE_NAME}`)
 
   await page.goto('/posts')
   await booted(page)
-  await expectTitle(page, '文章', copy)
+  await expectTitle(page, '文章')
 })
 
-test('页面描述：<meta name="description"> 等于配置里的站点描述', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('synthspark-icespark-sound-prompt', '1'))
+test('页面描述：<meta name="description"> 等于最高优先级配置里的站点描述', async ({ page }) => {
   await page.goto('/')
   await booted(page)
 
-  const copy = await siteCopy(page)
   const meta = page.locator('head meta[name="description"]')
-
-  if (!copy || copy.description.trim() === '') {
-    // 配置没给描述：那就**不该**挂一个空的上去（空描述会被搜索引擎当成"没描述"）
-    await expect(meta).toHaveCount(0)
-    return
-  }
-  await expect(meta).toHaveAttribute('content', copy.description.trim())
   await expect(meta).toHaveCount(1)
+  await expect(meta).toHaveAttribute('content', SITE_FIXTURE.site.description)
 })

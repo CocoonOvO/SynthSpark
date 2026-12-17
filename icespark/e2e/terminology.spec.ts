@@ -1,5 +1,6 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './test'
 
+import { FIXTURE_ARTICLE_KEY, stubFixtureApi } from './fixtures'
 import { booted, press } from './helpers'
 
 /**
@@ -14,8 +15,8 @@ import { booted, press } from './helpers'
  * 注释里出现 `SCORE 累加`（`src/signal/motion.ts`）或代码里的 `TITLE` / `SELECT`
  * 常量名都不算残留，用户看不见。反过来，只要屏幕上印出来就已经是问题了。
  *
- * 与 `pages.spec.ts` 同一条自我约束：**不依赖后端有数据**。文章详情那一格要真有一篇
- * 已发布文章才扫得到，探不到就跳过那一格（跳过而不是假装扫过）。
+ * FE-09 收口：**不依赖后端有数据** —— 文章详情那一格改用固定夹具文章（`stubFixtureApi`），
+ * 七格（首页 / 列表 / 关联 / 关于 / 搜索 / 文章详情 / 暂停菜单）每次都完整扫到，不再「探不到就跳过」。
  */
 
 /** 样机 `gates.mjs:184-200` 的原表，一个词都没改 */
@@ -44,16 +45,9 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('synthspark-icespark-sound-prompt', '1')
   })
+  // FE-09：固定夹具（文章 / 分组 / 标签 / 站点配置 / 外链），不再探真实后端
+  await stubFixtureApi(page)
 })
-
-/** 取一篇已发布文章的 key（slug 优先，与 `api/format.ts` 的 postKey 同口径）；没有数据返回 null */
-async function firstPostKey(page: Page): Promise<string | null> {
-  const response = await page.request.get('/api/posts/?limit=1&status=published')
-  if (!response.ok()) return null
-  const data = (await response.json()) as { items?: { id: string; slug?: string | null }[] }
-  const item = data.items?.[0]
-  return item ? item.slug || item.id : null
-}
 
 /**
  * 当前屏幕上的可见文本里命中的游戏术语（空数组 = 这一格干净）。
@@ -99,16 +93,11 @@ test('术语门：七个页面的可见文本里都没有游戏术语残留', as
     screens[tag] = await hitsOnScreen(page)
   }
 
-  // ⑤ 文章详情：必须真的打开一篇才扫得到（没有已发布文章时这一格跳过，不算过）
-  const key = await firstPostKey(page)
-  if (key) {
-    await page.goto(`/post/${key}`)
-    await booted(page)
-    await expect(page.locator('[data-testid="md-body"]')).toBeVisible()
-    screens['article'] = await hitsOnScreen(page)
-  } else {
-    test.info().annotations.push({ type: 'skip-article', description: '库里没有已发布文章' })
-  }
+  // ⑤ 文章详情：固定夹具文章，始终可扫（不再因「库里没有文章」少扫一格）
+  await page.goto(`/post/${FIXTURE_ARTICLE_KEY}`)
+  await booted(page)
+  await expect(page.locator('[data-testid="md-body"]')).toBeVisible()
+  screens['article'] = await hitsOnScreen(page)
 
   // ⑥ 暂停菜单（它压在屏幕上，样机也是单独扫一格）
   await page.goto('/')

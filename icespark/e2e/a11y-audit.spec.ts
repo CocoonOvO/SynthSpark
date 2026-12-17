@@ -1,7 +1,8 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './test'
 
 import { scanViolations } from './a11y-known'
+import { FIXTURE_ARTICLE_KEY, FIXTURE_USER, stubFixtureApi } from './fixtures'
 
 /**
  * **axe 审计收口门**（P7，架构 §33）。
@@ -20,8 +21,9 @@ import { scanViolations } from './a11y-known'
  * 与 `a11y.spec.ts` 同源的两条口径照旧：屏幕外框里的文字 axe 判不了（CRT 扫描线让它落进
  * `incomplete`），底栏小字的对比度是用户裁决保留的样式 —— 都记在 `a11y-known.ts` 的文件头。
  *
- * 数据依赖与 `pages.spec.ts` 一致：**不依赖后端有数据**，需要文章 / 用户时先探一下接口，
- * 探不到就跳过那一格（跳过而不是假装扫过）。
+ * FE-09 收口：不再探真实后端拿文章/用户；所有页面接口统一走 `stubFixtureApi` 固定夹具，
+ * 公开页与登录态页都真正渲染内容（不再是错误空态）。未登录模态用独立页面 + `authMe: 'unauth'`
+ * 把共享 localStorage 里的超管令牌清掉，保证测的是真正的匿名登录弹窗。
  */
 
 test.setTimeout(180_000)
@@ -30,6 +32,7 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('synthspark-icespark-sound-prompt', '1')
   })
+  await stubFixtureApi(page)
 })
 
 /** 超管登录态（打桩 `/api/auth/me`，不碰真账号）：四张管理页与写作页要它才渲染真内容 */
@@ -43,7 +46,7 @@ async function superuser(page: Page): Promise<void> {
     route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ id: 'e2e-id', ...user }),
+      body: JSON.stringify({ id: 'e2e-id', ...user, email: null, bio: null, avatar_url: null }),
     }),
   )
 }
@@ -59,31 +62,18 @@ async function scan(page: Page): Promise<{ violations: string[]; allowed: string
   return scanViolations(await new AxeBuilder({ page }).analyze())
 }
 
-/** 取一篇已发布文章的 key、一个真实用户名（探不到返回 null，调用方跳过该格） */
-async function probe(page: Page): Promise<{ key: string | null; username: string | null }> {
-  const posts = await page.request.get('/api/posts/?limit=1&status=published')
-  const users = await page.request.get('/api/posts/?limit=1&status=published&include_author=1')
-  let key: string | null = null
-  let username: string | null = null
-  if (posts.ok()) {
-    const data = (await posts.json()) as { items?: { id: string; slug?: string | null }[] }
-    const item = data.items?.[0]
-    key = item ? item.slug || item.id : null
-  }
-  if (users.ok()) {
-    const data = (await users.json()) as { items?: { author_username?: string | null }[] }
-    username = data.items?.[0]?.author_username ?? null
-  }
-  return { key, username }
-}
-
 test('a11y 收口：公开页面（含文章详情与用户主页）只有清单里的已知违规', async ({ page }) => {
-  const { key, username } = await probe(page)
-  const paths = ['/', '/posts', '/links', '/about', '/search', '/nope-404', '/nope-404/deeper']
-  if (key) paths.push(`/post/${key}`)
-  else test.info().annotations.push({ type: 'skip-article', description: '库里没有已发布文章' })
-  if (username) paths.push(`/user/${username}`)
-  else test.info().annotations.push({ type: 'skip-user', description: '取不到作者用户名' })
+  const paths = [
+    '/',
+    '/posts',
+    '/links',
+    '/about',
+    '/search',
+    `/post/${FIXTURE_ARTICLE_KEY}`,
+    `/user/${String(FIXTURE_USER.username)}`,
+    '/nope-404',
+    '/nope-404/deeper',
+  ]
 
   const report: Record<string, string[]> = {}
   for (const path of paths) {
@@ -123,12 +113,18 @@ test('a11y 收口：登录态页面与三个外壳模态也只有清单里的已
   await page.keyboard.press('Escape')
 
   // 模态三：登录弹窗 —— 必须在**未登录**的页面上开（登录态那一行的动作是「退出登录」）。
-  // 新开一个 page：`superuser()` 的两处打桩都是页级的，新页面天然是匿名态
+  // 新开的 page 与当前 context 共享 localStorage（超管令牌还在），所以给它单独装
+  // `authMe: 'unauth'` 的夹具：外壳 `bootstrapAuth()` 拿到 401 会按真实口径登出并清缓存，
+  // 之后按 P → 点账号行才会打开登录弹窗。
   const anon = await page.context().newPage()
   await anon.addInitScript(() => {
     localStorage.setItem('synthspark-icespark-sound-prompt', '1')
   })
+  await stubFixtureApi(anon, { authMe: 'unauth' })
   await anon.goto('/')
+  await expect
+    .poll(() => anon.evaluate(() => localStorage.getItem('synthspark-token')))
+    .toBeNull()
   await scan(anon)
   await anon.keyboard.press('p')
   await anon.click('[data-testid="pause-account"]')

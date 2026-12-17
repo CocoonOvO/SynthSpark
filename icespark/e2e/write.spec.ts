@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from './test'
 
 import { scanViolations } from './a11y-known'
 
@@ -20,7 +20,8 @@ import { booted, press } from './helpers'
  * `admin-guard.spec.ts` 的「五个路径」那条用例里（`/write` 与四张账号 / 管理页同一条路）。
  *
  * 桩只盖住这一页真要调的接口：`/api/auth/me`、`/api/groups/*`、`/api/posts/*`、`/api/tags/*`。
- * 其余 `/api/**`（站点配置、搜索…）不拦，直接放给真后端 —— 拦了反而要自己造整站配置。
+ * FE-09 起 `e2e/test.ts` 的自动夹具给其它公共接口（站点配置 / 统计 / 头像…）兜底固定响应，
+ * 本文件的 `route.fallback()` 会落到那层夹具，不再打真后端。
  */
 
 /* ────────────── 夹具 ────────────── */

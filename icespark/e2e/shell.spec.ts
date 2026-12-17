@@ -1,5 +1,6 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './test'
 
+import { FIXTURE_ARTICLE_KEY, FIXTURE_USER, stubFixtureApi } from './fixtures'
 import { booted } from './helpers'
 
 /**
@@ -20,11 +21,12 @@ import { booted } from './helpers'
  *        └── .deck-footer    站点小字（版权 · 口号 · 备案），与外框绑定 → 404 也在
  */
 
-/** 每次测试都跳过首次音效询问：本门验外壳，别让模态盖住画面 */
+/** 每次测试都跳过首次音效询问：本门验外壳，别让模态盖住画面；内容接口一律走固定夹具（FE-09） */
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('synthspark-icespark-sound-prompt', '1')
   })
+  await stubFixtureApi(page)
 })
 
 test('外壳三段式：.app > .screen 同级 .deck，底栏不在外框里', async ({ page }) => {
@@ -215,19 +217,17 @@ test('ESC 在每一页都能起暂停菜单（不再有个别页面把它吃掉�
   // 用户反馈过：只有主页能按 ESC 起菜单。根因是 /about 与 /links 各自把 `cancel`
   // 吃下去改去 `focusTabs()`，`TabBar` 也会在光标停在自己身上时吃掉它。
   // 现在口径统一：ESC 只有一个含义，除非眼前有模态（那种情况下 ESC 关的是那一层）。
-  await page.addInitScript(() => localStorage.setItem('synthspark-icespark-sound-prompt', '1'))
-
-  const posts = await (await page.request.get('/api/posts/?limit=1&status=published')).json()
-  const first = posts.items?.[0]
-  const articleKey = first ? first.slug || first.id : null
-  // 用户档案那一页要一个**真实存在**的用户名：从同一个列表接口里拿作者的
-  //（原先这里硬编码了本机演示账号，换台机器/换个库就悄悄退化成"用户不存在"的空态，
-  //  测试还在过、但覆盖的东西变了 —— 用运行时的真名，退化时才看得出来）
-  const authorUsername: string | null = first?.author_username ?? null
-
-  const paths = ['/', '/posts', '/links', '/about', '/search', '/no/such/page']
-  paths.push(authorUsername ? `/user/${encodeURIComponent(authorUsername)}` : '/user/__route-scan__')
-  if (articleKey) paths.push(`/post/${encodeURIComponent(articleKey)}`)
+  // FE-09：文章详情与用户主页改用固定夹具路径（不再探真实后端），每条路径都真的走到。
+  const paths = [
+    '/',
+    '/posts',
+    '/links',
+    '/about',
+    '/search',
+    `/post/${FIXTURE_ARTICLE_KEY}`,
+    `/user/${String(FIXTURE_USER.username)}`,
+    '/no/such/page',
+  ]
 
   for (const path of paths) {
     await page.goto(path)
