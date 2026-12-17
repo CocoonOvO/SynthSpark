@@ -228,7 +228,8 @@ test('跨页缓存：主页加载过分组/标签后，进写作页与资料面�
   await page.click('[data-testid="pause-edit"]')
   await expect(page).toHaveURL(/\/write$/)
   await expect(page.locator('[data-testid="write-title"]')).toBeVisible()
-  await expect.poll(() => counts.my).toBe(1)
+  // FE-02：写作页文稿按状态向服务端分页，首屏预取文章 / 草稿各一页（2 次 /posts/my）
+  await expect.poll(() => counts.my).toBe(2)
   expect(counts.groups).toBe(1)
 
   await page.click('[data-testid="write-open-meta"]')

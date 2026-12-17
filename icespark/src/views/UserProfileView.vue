@@ -29,10 +29,10 @@
  *    `api/posts.ts` 新增的 `fetchPostsByAuthor()`，两者都通过 `client.ts` 的 `getJson`。
  *    这里**没有**走 `stores/content`：内容 store 的 `posts` 是首页 / 列表页共享的唯一一份
  *    列表，拿它取某个作者的文章会把整站列表改掉。
- * 7. **三项统计的口径照旧前端**（契约里没有用户统计端点，只能现算）：
- *    文章数 = 后端返回的 `total`；获赞 = 该批文章的 `like_count` 之和；
- *    阅读 = 该批文章的 `view_count` 之和。三条都是从 `GET /api/posts/?author_id=…`
- *    这一批数据算出来的（旧前端同样是 `total` + 逐条累加，上限 100 条）。
+ * 7. **三项统计的口径**（契约里没有用户统计端点，只能现算）：
+ *    文章数 = 后端返回的 `total`；获赞 = 该作者全部已发布文章的 `like_count` 之和；
+ *    阅读 = 全部已发布文章的 `view_count` 之和。按 `total` 以 100 条为一页
+ *    `skip` 分页累加全部文章，不再只算前 100 条。
  * 8. **返回**：顶部一个可点的「返回」按钮 + 键盘 `Q`（全站的历史后退键，见
  *    `App.vue` 的全局 `back` 分支），两条路径调用同一个 `back()`，键盘 / 鼠标完全等价。
  *    `Q` 在页面里显式接管，只是为了补上旧前端没有的**深链接兜底**：地址栏直接打开
@@ -50,7 +50,7 @@ import { useRoute } from 'vue-router'
 
 import { ApiError } from '@/api/client'
 import { postKey, shortDate, shortNum } from '@/api/format'
-import { fetchPostsByAuthor } from '@/api/posts'
+import { fetchAllPostsByAuthor } from '@/api/posts'
 import type { PostListItem } from '@/api/types'
 import { fetchUserByUsername, type User } from '@/api/users'
 import ImageFrame from '@/frame/ImageFrame.vue'
@@ -139,10 +139,10 @@ async function load(): Promise<void> {
     user.value = u
 
     try {
-      const list = await fetchPostsByAuthor(u.id, 100)
+      const all = await fetchAllPostsByAuthor(u.id)
       if (id !== reqId) return
-      posts.value = list.items || []
-      total.value = list.total || 0
+      posts.value = all.items
+      total.value = all.total
     } catch {
       posts.value = []
       total.value = 0

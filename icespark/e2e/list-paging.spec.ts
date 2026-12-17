@@ -1,5 +1,6 @@
 import { expect, test, type Page } from './test'
 
+import { queryPostsFixture } from './fixtures'
 import { booted, press } from './helpers'
 
 /**
@@ -174,14 +175,15 @@ async function stubApi(page: Page): Promise<void> {
   // （`/src/api/posts.ts` 这类）也会被这条 route 收进来，白白多绕一道。
   await page.route(/\/api\/(auth|comments|groups|likes|posts|tags)\//, async (route) => {
     const request = route.request()
-    const path = new URL(request.url()).pathname
+    const requestUrl = new URL(request.url())
+    const path = requestUrl.pathname
     const json = (body: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
 
     // 只读接口：本文件不涉及任何写操作，其余方法一律放行（放了也没人发）
     if (request.method() !== 'GET') return route.fallback()
 
-    if (path === '/api/posts/') return json({ items: POSTS, total: POSTS.length })
+    if (path === '/api/posts/') return json(queryPostsFixture(POSTS, requestUrl))
     if (path === '/api/groups/') return json(GROUPS)
     if (path === '/api/tags/') return json(TAGS)
     if (path === '/api/auth/me') return json(USER)
@@ -247,6 +249,7 @@ test('文章列表：分页写 URL —— PgDn 到第 2 页带 page=2，PgUp 回
   // PgDn → 第 2 页：URL 与内容同时跟着走（内容真的换了才算翻页，不只是写了个参数）
   await page.keyboard.press('PageDown')
   await expect(page).toHaveURL(/[?&]page=2/)
+  await expect(page.locator('[data-testid="post-grid"]')).toBeVisible()
   await expect(pager(page)).toHaveText('PAGE 2 / 2')
   await expect(page.locator('[data-testid="pager-next"]')).toBeDisabled()
   expect(await titles(page)).toContain(PAGE2_ONLY)
@@ -255,6 +258,7 @@ test('文章列表：分页写 URL —— PgDn 到第 2 页带 page=2，PgUp 回
   // PgUp → 回第 1 页：参数是被**去掉**（不是写成 page=1），内容也回来
   await press(page, 'PageUp')
   await expect(page).toHaveURL((url) => !url.searchParams.has('page'))
+  await expect(page.locator('[data-testid="post-grid"]')).toBeVisible()
   await expect(pager(page)).toHaveText('PAGE 1 / 2')
   expect(await titles(page)).toContain(PAGE1_ONLY)
   expect(await titles(page)).not.toContain(PAGE2_ONLY)
@@ -275,6 +279,7 @@ test('文章列表：J 跳页 —— 输页码回车即达，越界收敛到最�
   await input.fill('99')
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL(/[?&]page=2/)
+  await expect(page.locator('[data-testid="post-grid"]')).toBeVisible()
   await expect(pager(page)).toHaveText('PAGE 2 / 2')
   expect(await titles(page)).toContain(PAGE2_ONLY)
   await expect(input).toHaveCount(0) // 提交即关框
@@ -287,6 +292,7 @@ test('文章列表：J 跳页 —— 输页码回车即达，越界收敛到最�
   await page.locator('[data-testid="jump-input"]').fill('1')
   await page.keyboard.press('Enter')
   await expect(page).toHaveURL((url) => !url.searchParams.has('page'))
+  await expect(page.locator('[data-testid="post-grid"]')).toBeVisible()
   await expect(pager(page)).toHaveText('PAGE 1 / 2')
 
   // 跳页框的鼠标路径：`pager-jump` 开框 + `jump-go` 提交（与 J / 回车等价，样机也验了这一对）
@@ -295,6 +301,7 @@ test('文章列表：J 跳页 —— 输页码回车即达，越界收敛到最�
   await page.locator('[data-testid="jump-input"]').fill('2')
   await page.click('[data-testid="jump-go"]')
   await expect(page).toHaveURL(/[?&]page=2/)
+  await expect(page.locator('[data-testid="post-grid"]')).toBeVisible()
   await expect(pager(page)).toHaveText('PAGE 2 / 2')
 })
 
@@ -420,6 +427,7 @@ test('文章列表：G / → / ENTER 按分组筛选写进 URL，清除后回到
   // ENTER 落地筛选：URL 带上分组，且卡片确实同属该分组
   await page.keyboard.press('Enter')
   await expect.poll(() => view(page).get('group')).toBe('技术')
+  await expect(page.locator('[data-testid="post-card"]')).toHaveCount(3)
   await expect(page.locator('[data-testid="group-row"] .fchip.on')).toContainText('技术')
   // 卡片自己在页脚印分组名（无封面卡还会多印一处 `.card-group`），逐张核对
   expect(await page.locator('[data-testid="post-card"] .tag').allInnerTexts()).toEqual([
@@ -496,6 +504,7 @@ test('文章列表：第 2 页点开文章，Q 返回后仍是第 2 页', async 
   await press(page, 'q')
   await expect(page.locator('.app')).toHaveAttribute('data-scene', 'posts')
   await expect.poll(() => view(page).get('page')).toBe('2')
+  await expect(page.locator('[data-testid="post-grid"]')).toBeVisible()
   await expect(pager(page)).toHaveText('PAGE 2 / 2')
   expect(await titles(page)).toContain(PAGE2_ONLY)
   expect(await titles(page)).not.toContain(PAGE1_ONLY)
@@ -509,6 +518,7 @@ test('文章列表：纯鼠标也能翻页 —— 点 pager-next 翻页且 URL �
 
   await page.click('[data-testid="pager-next"]')
   await expect(page).toHaveURL(/[?&]page=2/)
+  await expect(page.locator('[data-testid="post-grid"]')).toBeVisible()
   await expect(pager(page)).toHaveText('PAGE 2 / 2')
   expect(await titles(page)).toContain(PAGE2_ONLY)
 

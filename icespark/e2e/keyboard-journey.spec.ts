@@ -1,5 +1,6 @@
 import { expect, test, type Page } from './test'
 
+import { queryPostsFixture } from './fixtures'
 import { booted, press } from './helpers'
 
 /**
@@ -173,7 +174,8 @@ async function stubApi(page: Page): Promise<{ requests: string[] }> {
   // 一条正则盖住 `/api/**`，内部按 pathname 分派（理由见文件头）
   await page.route(/\/api\//, async (route) => {
     const request = route.request()
-    const path = new URL(request.url()).pathname
+    const requestUrl = new URL(request.url())
+    const path = requestUrl.pathname
     requests.push(`${request.method()} ${path}`)
     const json = (status: number, body: unknown) =>
       route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
@@ -184,7 +186,7 @@ async function stubApi(page: Page): Promise<{ requests: string[] }> {
     if (path === '/api/groups/') return json(200, GROUPS)
     if (path === '/api/tags/') return json(200, TAGS)
     // 注意顺序：`/api/posts/` 必须排在 startsWith 的那两条前面
-    if (path === '/api/posts/') return json(200, { items: POSTS, total: POSTS.length })
+    if (path === '/api/posts/') return json(200, queryPostsFixture(POSTS, requestUrl))
     if (path.startsWith('/api/posts/slug/')) {
       const hit = POSTS_BY_SLUG[decodeURIComponent(path.slice('/api/posts/slug/'.length))]
       return hit ? json(200, hit) : json(404, { detail: '没有这篇文章' })

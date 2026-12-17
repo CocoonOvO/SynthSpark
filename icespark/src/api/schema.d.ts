@@ -1,8 +1,8 @@
 /**
  * 本文件由 openapi-typescript 生成，请勿手改。
  * 生成：npm run api:gen      校验：npm run api:check
- * 契约摘要：64 paths / 90 operations / 55 schemas
- * 契约指纹：sha256:9e7695d558148792
+ * 契约摘要：59 paths / 79 operations / 50 schemas
+ * 契约指纹：sha256:88adb85b63090ba6
  */
 
 export interface paths {
@@ -304,7 +304,7 @@ export interface paths {
          *
          *     - 需要登录
          *     - 支持分页
-         *     - 可按状态筛选
+         *     - 可按状态、分组筛选
          *     - 返回格式: {items: [...], total: N}
          */
         get: operations["get_my_posts_api_posts_my_get"];
@@ -681,7 +681,7 @@ export interface paths {
         put?: never;
         /**
          * 超管登录
-         * @description 使用配置库超管账号登录，获取访问令牌。默认账号: admin，默认密码: 123456
+         * @description 使用配置库超管账号登录，获取访问令牌
          */
         post: operations["admin_login_api_admin_login_post"];
         delete?: never;
@@ -1278,146 +1278,6 @@ export interface paths {
          *     - `/api/search/suggest?q=py` - 返回包含"py"的建议
          */
         get: operations["search_suggest_api_search_suggest_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/seo/metadata": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Seo Metadata
-         * @description 获取SEO元数据列表
-         *
-         *     支持分页和过滤
-         */
-        get: operations["list_seo_metadata_api_seo_metadata_get"];
-        put?: never;
-        /**
-         * Create Seo Metadata
-         * @description 创建SEO元数据
-         *
-         *     需要认证。如果未指定slug，会自动从业务数据库获取。
-         */
-        post: operations["create_seo_metadata_api_seo_metadata_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/seo/metadata/{slug}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Seo Metadata
-         * @description 获取指定slug的SEO元数据
-         */
-        get: operations["get_seo_metadata_api_seo_metadata__slug__get"];
-        /**
-         * Update Seo Metadata
-         * @description 更新SEO元数据
-         *
-         *     需要认证
-         */
-        put: operations["update_seo_metadata_api_seo_metadata__slug__put"];
-        post?: never;
-        /**
-         * Delete Seo Metadata
-         * @description 删除SEO元数据
-         *
-         *     需要认证
-         */
-        delete: operations["delete_seo_metadata_api_seo_metadata__slug__delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/seo/redirects": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Redirects
-         * @description 获取重定向规则列表
-         *
-         *     支持分页
-         */
-        get: operations["list_redirects_api_seo_redirects_get"];
-        put?: never;
-        /**
-         * Create Redirect
-         * @description 创建URL重定向规则
-         *
-         *     需要认证
-         */
-        post: operations["create_redirect_api_seo_redirects_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/seo/redirects/{old_slug}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Redirect
-         * @description 获取指定旧slug的重定向规则
-         */
-        get: operations["get_redirect_api_seo_redirects__old_slug__get"];
-        /**
-         * Update Redirect
-         * @description 更新重定向规则
-         *
-         *     需要认证
-         */
-        put: operations["update_redirect_api_seo_redirects__old_slug__put"];
-        post?: never;
-        /**
-         * Delete Redirect
-         * @description 删除重定向规则
-         *
-         *     需要认证
-         */
-        delete: operations["delete_redirect_api_seo_redirects__old_slug__delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/seo/stats": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Seo Stats
-         * @description 获取SEO统计信息
-         */
-        get: operations["get_seo_stats_api_seo_stats_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2067,10 +1927,10 @@ export interface components {
         };
         /**
          * DatabaseType
-         * @description 数据库类型枚举
+         * @description 数据库类型枚举（支持矩阵：PostgreSQL + SQLite）
          * @enum {string}
          */
-        DatabaseType: "postgresql" | "mysql" | "sqlite";
+        DatabaseType: "postgresql" | "sqlite";
         /**
          * ExternalLink
          * @description 外链完整信息
@@ -2373,6 +2233,8 @@ export interface components {
             author_type: string;
             /** Tags */
             tags?: string[];
+            /** Group Id */
+            group_id?: string | null;
             /** Group Name */
             group_name?: string | null;
             /**
@@ -2456,159 +2318,6 @@ export interface components {
              * @description 刷新令牌
              */
             refresh_token?: string | null;
-        };
-        /**
-         * SEOListResponse
-         * @description SEO数据列表响应
-         */
-        SEOListResponse: {
-            /**
-             * Total
-             * @description 总数
-             */
-            total: number;
-            /**
-             * Items
-             * @description 数据列表
-             */
-            items: {
-                [key: string]: unknown;
-            }[];
-        };
-        /**
-         * SEOMetadataCreate
-         * @description 创建SEO元数据请求
-         */
-        SEOMetadataCreate: {
-            /**
-             * Resource Id
-             * @description 关联的业务资源ID
-             */
-            resource_id: string;
-            /**
-             * Resource Type
-             * @description 资源类型: post, tag, group
-             */
-            resource_type: string;
-            /**
-             * Slug
-             * @description URL标识，不指定则使用业务数据库中的slug
-             */
-            slug?: string | null;
-            /**
-             * Meta Title
-             * @description SEO标题
-             */
-            meta_title?: string | null;
-            /**
-             * Meta Description
-             * @description SEO描述
-             */
-            meta_description?: string | null;
-            /**
-             * Meta Keywords
-             * @description 关键词
-             */
-            meta_keywords?: string | null;
-            /**
-             * Canonical Url
-             * @description 规范URL
-             */
-            canonical_url?: string | null;
-            /**
-             * Og Title
-             * @description OG标题
-             */
-            og_title?: string | null;
-            /**
-             * Og Description
-             * @description OG描述
-             */
-            og_description?: string | null;
-            /**
-             * Og Image
-             * @description OG图片URL
-             */
-            og_image?: string | null;
-        };
-        /**
-         * SEOMetadataUpdate
-         * @description 更新SEO元数据请求
-         */
-        SEOMetadataUpdate: {
-            /**
-             * Meta Title
-             * @description SEO标题
-             */
-            meta_title?: string | null;
-            /**
-             * Meta Description
-             * @description SEO描述
-             */
-            meta_description?: string | null;
-            /**
-             * Meta Keywords
-             * @description 关键词
-             */
-            meta_keywords?: string | null;
-            /**
-             * Canonical Url
-             * @description 规范URL
-             */
-            canonical_url?: string | null;
-            /**
-             * Og Title
-             * @description OG标题
-             */
-            og_title?: string | null;
-            /**
-             * Og Description
-             * @description OG描述
-             */
-            og_description?: string | null;
-            /**
-             * Og Image
-             * @description OG图片URL
-             */
-            og_image?: string | null;
-        };
-        /**
-         * SEORedirectCreate
-         * @description 创建重定向规则请求
-         */
-        SEORedirectCreate: {
-            /**
-             * Old Slug
-             * @description 旧URL标识
-             */
-            old_slug: string;
-            /**
-             * New Slug
-             * @description 新URL标识
-             */
-            new_slug: string;
-            /**
-             * Redirect Type
-             * @description 301永久/302临时重定向
-             * @default 301
-             */
-            redirect_type: number;
-        };
-        /**
-         * SEORedirectUpdate
-         * @description 更新重定向规则请求
-         */
-        SEORedirectUpdate: {
-            /**
-             * New Slug
-             * @description 新URL标识
-             */
-            new_slug?: string | null;
-            /**
-             * Redirect Type
-             * @description 301永久/302临时重定向
-             */
-            redirect_type?: number | null;
         };
         /**
          * SearchCommentItem
@@ -3749,6 +3458,8 @@ export interface operations {
                 limit?: number;
                 /** @description 文章状态筛选 */
                 status?: string | null;
+                /** @description 按分组筛选（UUID） */
+                group_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -5715,376 +5426,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_seo_metadata_api_seo_metadata_get: {
-        parameters: {
-            query?: {
-                /** @description 资源类型过滤 */
-                resource_type?: string | null;
-                /** @description 搜索slug或标题 */
-                search?: string | null;
-                /** @description 页码 */
-                page?: number;
-                /** @description 每页数量 */
-                page_size?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SEOListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_seo_metadata_api_seo_metadata_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SEOMetadataCreate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_seo_metadata_api_seo_metadata__slug__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                slug: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    update_seo_metadata_api_seo_metadata__slug__put: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                slug: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SEOMetadataUpdate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_seo_metadata_api_seo_metadata__slug__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                slug: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_redirects_api_seo_redirects_get: {
-        parameters: {
-            query?: {
-                /** @description 页码 */
-                page?: number;
-                /** @description 每页数量 */
-                page_size?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SEOListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_redirect_api_seo_redirects_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SEORedirectCreate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_redirect_api_seo_redirects__old_slug__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                old_slug: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    update_redirect_api_seo_redirects__old_slug__put: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                old_slug: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SEORedirectUpdate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_redirect_api_seo_redirects__old_slug__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                old_slug: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_seo_stats_api_seo_stats_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
                 };
             };
         };

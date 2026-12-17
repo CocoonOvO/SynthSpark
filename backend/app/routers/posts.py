@@ -132,7 +132,9 @@ async def _build_post_list_items(posts_data: List[dict]) -> List[PostListItem]:
         if group_id:
             group = relations["groups"].get(str(group_id))
             group_name = group.get("name") if group else None
+            group_id = str(group_id)
         else:
+            group_id = None
             group_name = None
 
         items.append(PostListItem(
@@ -146,6 +148,7 @@ async def _build_post_list_items(posts_data: List[dict]) -> List[PostListItem]:
             author_avatar=author_avatar,
             author_type=author_type,
             tags=tags,
+            group_id=group_id,
             group_name=group_name,
             view_count=post_data.get("view_count", 0),
             like_count=relations["like_counts"].get(post_id, 0),
@@ -334,14 +337,15 @@ async def get_my_posts(
     current_user: Annotated[User, Depends(get_current_active_user)],
     skip: int = Query(0, ge=0, description="跳过数量"),
     limit: int = Query(20, ge=1, le=100, description="返回数量"),
-    status: Optional[str] = Query(None, description="文章状态筛选")
+    status: Optional[str] = Query(None, description="文章状态筛选"),
+    group_id: Optional[UUID] = Query(None, description="按分组筛选（UUID）"),
 ) -> PostListResponse:
     """
     获取当前登录用户的文章列表
     
     - 需要登录
     - 支持分页
-    - 可按状态筛选
+    - 可按状态、分组筛选
     - 返回格式: {items: [...], total: N}
     """
     # 构建筛选条件
@@ -349,6 +353,8 @@ async def get_my_posts(
     if status:
         _validate_status_filter(status)
         filters["status"] = status
+    if group_id:
+        filters["group_id"] = str(group_id)
 
     count_result = await db_manager.db.count("posts", filters=filters)
     if not count_result.get("success"):

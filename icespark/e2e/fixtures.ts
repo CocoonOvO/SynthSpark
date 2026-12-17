@@ -126,6 +126,34 @@ export const FIXTURE_ARTICLE = {
   content: FIXTURE_CONTENT,
 }
 
+/**
+ * 按 `/api/posts/` 与 `/api/posts/my` 的服务端口径过滤 + 分页：
+ * 支持 `group_id` / `tag` / `author_id` / `status` / `skip` / `limit`，`total` 是过滤后的总数。
+ * FE-02 起列表页与写作页走服务端分页，夹具必须与后端同口径而不是整包返回。
+ */
+export function queryPostsFixture(
+  pool: Record<string, unknown>[],
+  url: URL,
+): { items: Record<string, unknown>[]; total: number } {
+  const groupId = url.searchParams.get('group_id')
+  const tag = url.searchParams.get('tag')
+  const authorId = url.searchParams.get('author_id')
+  const status = url.searchParams.get('status')
+  const rawSkip = Number(url.searchParams.get('skip') ?? 0)
+  const skip = Number.isFinite(rawSkip) && rawSkip > 0 ? Math.trunc(rawSkip) : 0
+  const rawLimit = Number(url.searchParams.get('limit') ?? 20)
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.trunc(rawLimit), 100) : 20
+
+  const filtered = pool.filter((post) => {
+    if (groupId && post.group_id !== groupId) return false
+    if (authorId && post.author_id !== authorId) return false
+    if (tag && !(Array.isArray(post.tags) && (post.tags as unknown[]).includes(tag))) return false
+    if (status && post.status !== status) return false
+    return true
+  })
+  return { items: filtered.slice(skip, skip + limit), total: filtered.length }
+}
+
 export function json(route: Route, status: number, body: unknown): Promise<void> {
   return route.fulfill({
     status,
@@ -269,13 +297,13 @@ export async function stubFixtureApi(page: Page, options: FixtureApiOptions = {}
     }
 
     if (path === '/api/posts/my') {
-      await json(route, 200, { items: userPosts, total: userPosts.length })
+      await json(route, 200, queryPostsFixture(userPosts, url))
       return
     }
     if (path === '/api/posts/') {
       const authorId = url.searchParams.get('author_id')
-      const items = authorId ? userPosts : posts
-      await json(route, 200, { items, total: items.length })
+      const pool = authorId ? userPosts : posts
+      await json(route, 200, queryPostsFixture(pool, url))
       return
     }
     if (path.startsWith('/api/posts/')) {

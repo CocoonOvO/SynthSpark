@@ -1,5 +1,6 @@
 import { expect, test, type Page } from './test'
 
+import { queryPostsFixture } from './fixtures'
 import { booted, press } from './helpers'
 
 /**
@@ -183,14 +184,15 @@ async function stubApi(page: Page, options: StubOptions = {}): Promise<void> {
   // （`/src/api/posts.ts` 这类）也会被这条 route 收进来，白白多绕一道。
   await page.route(/\/api\/(groups|links|posts|stats|tags)\//, async (route) => {
     const request = route.request()
-    const path = new URL(request.url()).pathname
+    const requestUrl = new URL(request.url())
+    const path = requestUrl.pathname
     const json = (body: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
 
     // 本文件不涉及任何写操作，其余方法一律放行（放了也没人发）
     if (request.method() !== 'GET') return route.fallback()
 
-    if (path === '/api/posts/') return json({ items: POSTS, total: POSTS.length })
+    if (path === '/api/posts/') return json(queryPostsFixture(POSTS, requestUrl))
     if (path === '/api/groups/') return json(groups)
     if (path === '/api/tags/') return json(tags)
     if (path === '/api/stats/summary') return json(STATS)
