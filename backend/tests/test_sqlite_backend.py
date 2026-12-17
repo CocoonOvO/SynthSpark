@@ -252,7 +252,11 @@ async def test_sqlite_tags_groups_counts_and_batch_methods(tmp_path):
         assert (await adapter.add_post_tag(p1["id"], tid))["success"] is True
         assert (await adapter.get_post_tags(p1["id"]))["data"][0]["name"] == "T1"
         assert (await adapter.add_post_tag(p1["id"], tid))["success"] is False
+        # 外键缺失不是“重复标签”：与 PG 一样抛出异常并回滚，不留下半成品计数
+        with pytest.raises(sqlite3.IntegrityError):
+            await adapter.add_post_tag("missing-post-id", tid)
         assert (await adapter.get("tags", tid))["data"]["post_count"] == 1
+        assert (await adapter.count("post_tags"))["count"] == 1
         assert (await adapter.add_post_tag(p2["id"], tid))["success"] is True
         assert (await adapter.get("tags", tid))["data"]["post_count"] == 2
 

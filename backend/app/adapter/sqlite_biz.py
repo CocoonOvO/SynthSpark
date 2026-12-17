@@ -985,9 +985,11 @@ class SQLiteBizAdapter(BaseAdapter):
             )
             await conn.execute("COMMIT")
             return {"success": True}
-        except sqlite3.IntegrityError:
+        except sqlite3.IntegrityError as e:
             await conn.execute("ROLLBACK")
-            return {"success": False, "error": "Tag already added to post"}
+            if "UNIQUE constraint failed" in str(e):
+                return {"success": False, "error": "Tag already added to post"}
+            raise
         except Exception:
             await conn.execute("ROLLBACK")
             raise
