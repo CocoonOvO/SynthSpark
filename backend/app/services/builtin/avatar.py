@@ -33,12 +33,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from ...models.user import User
 from ...routers.auth import get_current_active_user
+from ...utils.files import BodyTooLargeError, read_request_body_limited
 
 # ── 契约字段（见 ../README.md）────────────────────────────────────────────
 name = "avatar"
@@ -282,16 +283,49 @@ async def get_avatar(username: str):
     return {"username": username, **record}
 
 
-@router.post("/", summary="保存自己的点阵头像（需登录）")
+@router.post(
+    "/",
+    summary="保存自己的点阵头像（需登录）",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": AvatarPayload.model_json_schema()}},
+        }
+    },
+)
 async def save_avatar(
-    payload: AvatarPayload,
+    request: Request,
     current_user: User = Depends(get_current_active_user),
 ) -> dict:
     """
     只存**我自己**那一条：用户名从令牌里来，请求体里不带用户名字段。
 
+    写接口请求体上限 MAX_BODY_BYTES（4KB）：先流式限长读入，超限 413，不把超大 body 读进内存。
     校验不过返回 400，`detail` 是**能直接显示给用户**的中文原因（前端原样展示）。
     """
+    try:
+        raw_body = await read_request_body_limited(request, MAX_BODY_BYTES)
+    except BodyTooLargeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=str(exc),
+        ) from exc
+    if not raw_body:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请求体不能为空")
+    try:
+        parsed_body = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请求体不是合法 JSON") from exc
+    if not isinstance(parsed_body, dict):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请求体必须是 JSON 对象")
+    try:
+        payload = AvatarPayload.model_validate(parsed_body)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="请求体字段不合法",
+        ) from exc
+
     rows = normalize_grid(payload.rows)
     if not rows:
         _, reason = parse_grid_input(
