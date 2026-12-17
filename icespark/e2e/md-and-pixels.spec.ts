@@ -128,7 +128,7 @@ const LIST_ITEMS: Record<string, unknown>[] = [
  * **整篇文章**落成空态（正文直接消失）—— 那就成了「依赖后端恰好没有这条评论」。
  */
 async function stubIcesparkApi(page: Page, options: { content?: string } = {}): Promise<void> {
-  await page.route(/\/api\/(posts|comments)\//, async (route) => {
+  await page.route(/\/api\/(posts|comments|likes)\//, async (route) => {
     const pathname = new URL(route.request().url()).pathname
     const json = (body: unknown) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
@@ -136,6 +136,12 @@ async function stubIcesparkApi(page: Page, options: { content?: string } = {}): 
     // 评论：夹具文章固定「还没有人留言」
     if (pathname.startsWith('/api/comments/')) {
       await json({ total: 0, comments: [] })
+      return
+    }
+
+    // 点赞状态：夹具文章 0 赞未点（FE-06 起文章页挂载会读 /likes/{id}/status）
+    if (pathname.startsWith('/api/likes/')) {
+      await json({ post_id: 'p-1', like_count: 0, is_liked: false })
       return
     }
 

@@ -79,7 +79,7 @@ async function probe(page: Page): Promise<{ key: string | null; username: string
 
 test('a11y 收口：公开页面（含文章详情与用户主页）只有清单里的已知违规', async ({ page }) => {
   const { key, username } = await probe(page)
-  const paths = ['/', '/posts', '/links', '/about', '/nope-404', '/nope-404/deeper']
+  const paths = ['/', '/posts', '/links', '/about', '/search', '/nope-404', '/nope-404/deeper']
   if (key) paths.push(`/post/${key}`)
   else test.info().annotations.push({ type: 'skip-article', description: '库里没有已发布文章' })
   if (username) paths.push(`/user/${username}`)

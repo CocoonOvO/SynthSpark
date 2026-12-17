@@ -25,12 +25,11 @@
  *   共享焦点一律 `useFocusGroup()`，音效一律 `playSfx()`。
  * · 其余 import 只是按 §16.1 映射表换目录；`AVATAR_PALETTE` 从写死的数组
  *   改成按当前配色方案现算（与列表页同一处改法）。
- * · 模板结构 / 类名 / scoped 样式 / testid / 文案 / 间距字号**一字未改**；
- *   只有四处为过生产 tsconfig（`noUncheckedIndexedAccess` + 契约类型）而做的
- *   类型层改写，四处都在原地写了注释：点赞初值、`playSfx('cancel')`、`ACTIONS[i]`、
- *   芯片点击的焦点赋值。
+ * · 模板结构与原有类名 / testid 保留；FE-06 起把演示交互接成真实接口：
+ *   点赞走 `/api/likes/{post_id}`（状态 / 计数 / 匿名 `X-Anonymous-Token`），
+ *   评论走 `/api/comments`（真实表单、匿名称呼/邮箱、嵌套回复最多三层、分页加载更多）。
  */
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { focusShellRoot } from '@/input'
 import { onPad } from '@/input/pad'
@@ -39,11 +38,20 @@ import { scrollScreenBy, scrollScreenTo } from '@/scene/screen'
 import { useFocusGroup } from '@/input/focus'
 import { goPosts, goBackOrPosts, goTab } from '@/scene/nav'
 import { playSfx, type SfxKind } from '@/input/sfx'
+import { ApiError } from '@/api/client'
+import {
+  buildCommentPayload,
+  createComment,
+  validateCommentDraft,
+} from '@/api/comments'
+import { fetchLikeStatus, likePost, unlikePost, type LikeStatus } from '@/api/likes'
+import type { Comment } from '@/api/types'
+import { useAuthStore } from '@/stores/auth'
 import { useAvatarStore } from '@/stores/avatars'
 import { useContentStore } from '@/stores/content'
 import { shortDate } from '@/api/format'
+import CommentItem from '@/components/CommentItem.vue'
 import PixelAvatar from '@/signal/PixelAvatar.vue'
-import PixelDialog from '@/machine/PixelDialog.vue'
 import ImageFrame from '@/frame/ImageFrame.vue'
 import { coverOk, markCoverFailed } from '@/scene/cover'
 import MarkdownBody from '@/signal/MarkdownBody.vue'
@@ -52,6 +60,7 @@ import { ACTIVE_PALETTE, PALETTES, avatarPalette } from '@/styles/tokens'
 import { usePageTitle } from '@/frame/documentMeta'
 
 const route = useRoute()
+const auth = useAuthStore()
 const content = useContentStore()
 const avatars = useAvatarStore()
 
@@ -70,8 +79,21 @@ const PAGE_STEP = 360
 
 const liked = ref(false)
 const heartPop = ref(false)
-const dialogLines = ref<string[] | null>(null)
 const hearts = ref(0)
+const likeBusy = ref(false)
+const likeStatusLoading = ref(false)
+const likeError = ref('')
+let heartTimer = 0
+let likeSeq = 0
+let likeActions = 0
+
+const commentForm = reactive({ content: '', authorName: '', authorEmail: '' })
+const submittingComment = ref(false)
+const commentError = ref('')
+const commentNotice = ref('')
+const replyTo = ref<{ id: string; author: string } | null>(null)
+const commentInputEl = ref<HTMLTextAreaElement | null>(null)
+
 /** 本文档根节点：用来判定原生焦点（Tab 遍历）是否落在正文范围内 */
 const rootEl = ref<HTMLElement | null>(null)
 
@@ -123,15 +145,23 @@ onMounted(async () => {
   // （样机读的是 `frame.param`；生产版就是当前路由的 `:key`）
   const key = String(route.params.key ?? '')
   await content.loadPost(key && key !== 'all' ? key : undefined)
-  // 契约的 Post 没有 like_count（点赞数在 GET /api/likes/{post_id} → PostWithLikeStatus.like_count，
-  // 属 P6 互动范围）。样机这里是 post.like_count；正式版先落 0，
-  // 其余交互（本地 toggle + 音效 + 心形弹一下）与样机逐字一致，一道不改。
-  hearts.value = 0
+  if (post.value) await refreshLikeStatus()
 })
 onUnmounted(stop)
+onUnmounted(() => {
+  if (heartTimer) window.clearTimeout(heartTimer)
+})
+
+// 登录态一变，同一个 post_id 的点赞身份就变了（Bearer ↔ 匿名令牌），重新读一次真实状态
+watch(
+  () => auth.isLoggedIn,
+  () => {
+    void refreshLikeStatus()
+  },
+)
 
 function runAction(key: string) {
-  if (key === 'like') like()
+  if (key === 'like') void like()
   else if (key === 'comment') openComment()
   else backToList()
 }
@@ -177,8 +207,6 @@ function dropNativeFocus() {
 }
 
 const off = onPad((a) => {
-  if (dialogLines.value) return false // 对话框自己处理按键
-
   if (a === 'confirm' && nativeFocusInside()) return false
 
   // TAB 必须**原样还给浏览器**：这一页没有标签栏，样机冻结的口径是
@@ -309,26 +337,140 @@ function hoverChip(i: number) {
   chipFocus.hover(i)
 }
 
-function like() {
-  liked.value = !liked.value
-  hearts.value += liked.value ? 1 : -1
-  playSfx(liked.value ? 'heart' : 'move')
-  if (liked.value) {
-    heartPop.value = true
-    window.setTimeout(() => (heartPop.value = false), 320)
+function detailOf(err: unknown, fallback: string): string {
+  if (err instanceof ApiError) return err.message
+  if (err instanceof Error && err.message) return err.message
+  return fallback
+}
+
+function applyLikeStatus(status: LikeStatus) {
+  liked.value = status.is_liked
+  hearts.value = status.like_count
+  if (post.value) content.setPostLikeCount(post.value.id, status.like_count)
+}
+
+async function refreshLikeStatus(): Promise<void> {
+  const target = post.value
+  if (!target) {
+    liked.value = false
+    hearts.value = 0
+    return
+  }
+  const seq = ++likeSeq
+  const actionsAtStart = likeActions
+  likeStatusLoading.value = true
+  try {
+    const status = await fetchLikeStatus(target.id)
+    if (seq !== likeSeq || actionsAtStart !== likeActions) return
+    applyLikeStatus(status)
+    likeError.value = ''
+  } catch (err) {
+    if (seq !== likeSeq || actionsAtStart !== likeActions) return
+    likeError.value = detailOf(err, '点赞状态读取失败')
+  } finally {
+    if (seq === likeSeq) likeStatusLoading.value = false
   }
 }
 
-function openComment() {
-  playSfx('confirm')
-  dialogLines.value = [
-    '在这里发表评论。匿名访客需要留下称呼（1–50 字），登录用户会自动署名。',
-    '（样机演示：实际调用 POST /api/comments。匿名可提交，但按 IP 限流 24 小时 20 条、间隔 30 秒。）',
-  ]
+/**
+ * 点赞 / 取消点赞：等后端返回真实状态与计数再落 UI（幂等），
+ * 不先乐观翻转 —— 失败 / 429 时不会出现「界面已点赞、后端没记」的假象。
+ */
+async function like(): Promise<void> {
+  const target = post.value
+  if (!target || likeBusy.value) return
+  likeBusy.value = true
+  likeError.value = ''
+  likeActions += 1
+  const wasLiked = liked.value
+  try {
+    const status = wasLiked ? await unlikePost(target.id) : await likePost(target.id)
+    applyLikeStatus(status)
+    playSfx(status.is_liked ? 'heart' : 'move')
+    if (status.is_liked) {
+      heartPop.value = true
+      if (heartTimer) window.clearTimeout(heartTimer)
+      heartTimer = window.setTimeout(() => (heartPop.value = false), 320)
+    }
+  } catch (err) {
+    likeError.value = detailOf(err, '点赞失败，请稍后再试')
+  } finally {
+    likeBusy.value = false
+  }
 }
 
-function closeDialog() {
-  dialogLines.value = null
+/** 「评论」动作：把焦点送到评论框（不再弹演示对话框；真实提交由表单完成） */
+function openComment(): void {
+  playSfx('confirm')
+  commentError.value = ''
+  commentInputEl.value?.focus()
+}
+
+function startReply(comment: Comment): void {
+  replyTo.value = {
+    id: comment.id,
+    author: comment.author.display_name || comment.author.username,
+  }
+  commentError.value = ''
+  commentNotice.value = ''
+  playSfx('confirm')
+  commentInputEl.value?.focus()
+}
+
+function cancelReply(): void {
+  replyTo.value = null
+  playSfx('move')
+  commentInputEl.value?.focus()
+}
+
+async function submitComment(): Promise<void> {
+  const target = post.value
+  if (!target || submittingComment.value) return
+  const draft = {
+    content: commentForm.content,
+    authorName: commentForm.authorName,
+    authorEmail: commentForm.authorEmail,
+  }
+  const invalid = validateCommentDraft(draft, { loggedIn: auth.isLoggedIn })
+  if (invalid) {
+    commentError.value = invalid
+    commentNotice.value = ''
+    return
+  }
+  submittingComment.value = true
+  commentError.value = ''
+  commentNotice.value = ''
+  try {
+    const payload = buildCommentPayload(target.id, draft, {
+      loggedIn: auth.isLoggedIn,
+      parentId: replyTo.value?.id ?? null,
+    })
+    const created = await createComment(payload)
+    const inserted = content.insertComment(created)
+    if (!inserted) await content.loadPost(target.id)
+    commentForm.content = ''
+    replyTo.value = null
+    commentNotice.value = created.parent_id ? '回复已提交' : '评论已提交'
+    playSfx('confirm')
+  } catch (err) {
+    commentError.value = detailOf(err, '评论提交失败，请稍后再试')
+  } finally {
+    submittingComment.value = false
+  }
+}
+
+async function loadMoreComments(): Promise<void> {
+  playSfx('move')
+  await content.loadMoreComments()
+}
+
+async function retryComments(): Promise<void> {
+  if (comments.value.length > 0) {
+    await loadMoreComments()
+    return
+  }
+  const key = String(route.params.key ?? '')
+  await content.loadPost(key && key !== 'all' ? key : undefined)
 }
 </script>
 
@@ -422,13 +564,15 @@ function closeDialog() {
         <button
           class="act focusable"
           data-testid="action-like"
-          :class="{ 'is-focused': isFocused(0), on: liked, pop: heartPop }"
+          :class="{ 'is-focused': isFocused(0), on: liked, pop: heartPop, busy: likeBusy }"
+          :aria-busy="likeBusy || likeStatusLoading"
+          :aria-pressed="liked"
           @mouseenter="hoverAction(0)"
           @click="(actionFocus.hover(0), like())"
         >
           <span class="act-icon">{{ liked ? '♥' : '♡' }}</span>
           <span class="act-label">{{ liked ? '已点赞' : '点赞' }}</span>
-          <span class="act-num">{{ hearts }}</span>
+          <span class="act-num" data-testid="like-count">{{ hearts }}</span>
         </button>
 
         <button
@@ -440,7 +584,7 @@ function closeDialog() {
         >
           <span class="act-icon">▤</span>
           <span class="act-label">评论</span>
-          <span class="act-num">{{ comments.length }}</span>
+          <span class="act-num" data-testid="comment-count">{{ content.commentsTotal }}</span>
         </button>
 
         <button
@@ -454,29 +598,138 @@ function closeDialog() {
           <span class="act-label">返回列表</span>
         </button>
       </div>
+      <p v-if="likeError" class="like-error" role="status" data-testid="like-error">
+        {{ likeError }}
+      </p>
 
       <!-- 正文：markdown 渲染，宽度只设上限 -->
       <div class="doc-body">
         <MarkdownBody :source="post.content" />
       </div>
 
-      <!-- 评论区 -->
-      <section class="records">
+      <!-- 评论区：真实提交表单 + 评论树（顶层分页，最多三层嵌套回复） -->
+      <section class="records" data-testid="comments">
         <div class="records-cap px">
           <span>评论</span>
-          <span class="records-num hint">{{ comments.length }}</span>
+          <span class="records-num hint" data-testid="comments-total">{{ content.commentsTotal }}</span>
         </div>
-        <div v-for="(c, i) in comments" :key="c.id" class="record">
-          <span class="record-no px">{{ String(i + 1).padStart(2, '0') }}</span>
-          <div class="record-main">
-            <div class="record-head px">
-              <span class="record-author">{{ c.author.display_name || c.author.username }}</span>
-              <span class="hint">{{ shortDate(c.created_at) }}</span>
-            </div>
-            <p class="record-text read">{{ c.content }}</p>
+
+        <form class="comment-form" data-testid="comment-form" novalidate @submit.prevent="submitComment">
+          <div v-if="replyTo" class="reply-banner" data-testid="reply-banner">
+            <span>回复 @{{ replyTo.author }}</span>
+            <button
+              type="button"
+              class="btn focusable mini"
+              data-testid="reply-cancel"
+              @click="cancelReply()"
+            >
+              取消回复
+            </button>
           </div>
+          <label class="field">
+            <span class="field-cap">评论内容（1–2000 字）</span>
+            <textarea
+              ref="commentInputEl"
+              v-model="commentForm.content"
+              class="input comment-textarea"
+              data-testid="comment-content"
+              rows="3"
+              placeholder="写下你的想法…"
+            />
+          </label>
+          <div v-if="!auth.isLoggedIn" class="anon-row">
+            <label class="field">
+              <span class="field-cap">称呼 *（1–50 字）</span>
+              <input
+                v-model="commentForm.authorName"
+                class="input"
+                data-testid="comment-author-name"
+                type="text"
+                placeholder="匿名访客请留下称呼"
+              />
+            </label>
+            <label class="field">
+              <span class="field-cap">邮箱（可选，不公开）</span>
+              <input
+                v-model="commentForm.authorEmail"
+                class="input"
+                data-testid="comment-author-email"
+                type="email"
+                placeholder="仅保存，不对外展示"
+              />
+            </label>
+          </div>
+          <p v-else class="composer-hint hint" data-testid="comment-identity">
+            以 {{ auth.displayName }} 的身份评论；匿名访客可退出登录后提交。
+          </p>
+          <div class="composer-actions">
+            <button
+              type="submit"
+              class="btn focusable mini"
+              data-testid="comment-submit"
+              :aria-busy="submittingComment"
+            >
+              {{ submittingComment ? '提交中…' : replyTo ? '提交回复' : '提交评论' }}
+            </button>
+            <span class="hint">匿名评论按 IP 限流；回复最多三层。</span>
+          </div>
+          <p v-if="commentError" class="form-note err" role="alert" data-testid="comment-error">
+            {{ commentError }}
+          </p>
+          <p v-if="commentNotice" class="form-note ok" role="status" data-testid="comment-notice">
+            {{ commentNotice }}
+          </p>
+        </form>
+
+        <CommentItem
+          v-for="(c, i) in comments"
+          :key="c.id"
+          :comment="c"
+          :depth="0"
+          :index="i + 1"
+          @reply="startReply"
+        />
+
+        <div v-if="content.commentsError && !comments.length" class="comments-state" data-testid="comments-error" role="alert">
+          <span class="hint">{{ content.commentsError }}</span>
+          <button
+            type="button"
+            class="btn focusable mini"
+            data-testid="comments-retry"
+            @click="retryComments()"
+          >
+            重试
+          </button>
         </div>
-        <div v-if="!comments.length" class="record-empty hint">还没有人留言。</div>
+        <div v-else-if="!comments.length" class="record-empty hint">还没有人留言。</div>
+
+        <div v-if="content.commentsError && comments.length" class="comments-state" data-testid="comments-more-error" role="alert">
+          <span class="hint">{{ content.commentsError }}</span>
+          <button
+            type="button"
+            class="btn focusable mini"
+            data-testid="comments-more-retry"
+            @click="loadMoreComments()"
+          >
+            重试
+          </button>
+        </div>
+
+        <div v-if="content.commentsHasMore" class="comments-more">
+          <button
+            type="button"
+            class="btn focusable mini"
+            data-testid="comments-more"
+            :aria-busy="content.commentsLoading"
+            @click="loadMoreComments()"
+          >
+            {{
+              content.commentsLoading
+                ? '加载中…'
+                : `加载更多评论（还有 ${content.commentsTotal - comments.length} 条）`
+            }}
+          </button>
+        </div>
       </section>
     </div>
 
@@ -494,14 +747,6 @@ function closeDialog() {
       <span class="kb"><i class="kbd">Q</i> 返回</span>
       <span class="kb tail"><i class="kbd">P</i>/<i class="kbd">ESC</i> 菜单</span>
     </div>
-
-    <PixelDialog
-      v-if="dialogLines"
-      speaker="评论"
-      :lines="dialogLines"
-      @done="closeDialog"
-      @close="closeDialog"
-    />
   </div>
 </template>
 
@@ -719,43 +964,142 @@ function closeDialog() {
   margin-left: auto;
 }
 
-.record {
+.record-empty {
+  padding: 14px 0;
+}
+
+.comments-state {
   display: flex;
-  gap: 12px;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
   padding: 12px 0;
-  border-bottom: 1.5px dashed var(--blue-300);
 }
 
-.record-no {
-  color: var(--ink-faint);
-  padding-top: 3px;
+.comments-more {
+  padding: 12px 0;
 }
 
-.record-main {
-  flex: 1;
+/* ── 评论表单（FE-06）：硬边、走 token，和全站输入框同一套焦点样式 ── */
+.comment-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px 0 6px;
+  padding: 12px;
+  background: var(--paper);
+  border: 2px solid var(--blue-300);
+}
+
+.reply-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-family: 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif;
+  font-size: 13px;
+  color: var(--blue-700);
+}
+
+.anon-row {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 220px;
   min-width: 0;
 }
 
-.record-head {
-  display: flex;
-  gap: 10px;
-  align-items: baseline;
+.field-cap {
+  font-family: 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif;
+  font-size: 12.5px;
+  color: var(--ink-soft);
 }
 
-.record-author {
+.input {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  color: var(--ink);
+  background: var(--paper);
+  border: 3px solid var(--blue-400);
+  padding: 7px 8px;
+  scroll-margin-bottom: 64px;
+}
+
+.input:focus {
+  outline: none;
+  border-color: var(--blue-500);
+  background: var(--blue-100);
+}
+
+.comment-textarea {
+  min-height: 88px;
+  resize: vertical;
   font-family: 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif;
-  font-weight: 700;
+  font-size: 13.5px;
+  line-height: 1.8;
+}
+
+.composer-hint {
+  margin: 0;
+}
+
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.form-note {
+  margin: 0;
+  font-family: 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif;
   font-size: 13px;
 }
 
-.record-text {
-  margin: 5px 0 0;
-  font-size: 14px;
-  line-height: 1.85;
+.form-note.err {
+  color: var(--blue-700);
+  border-left: 3px solid var(--spark);
+  padding-left: 8px;
 }
 
-.record-empty {
-  padding: 14px 0;
+.form-note.ok {
+  color: var(--blue-700);
+}
+
+.like-error {
+  margin: 6px 0 0;
+  color: var(--blue-700);
+  border-left: 3px solid var(--spark);
+  padding-left: 8px;
+  font-family: 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif;
+  font-size: 13px;
+}
+
+/* 按钮：与全站一致的硬边样式（空态动作 / 评论表单共用） */
+.btn {
+  font: inherit;
+  background: var(--paper);
+  border: var(--border-frame) solid var(--blue-400);
+  color: var(--blue-700);
+  padding: 6px 12px;
+  cursor: pointer;
+}
+
+.btn.mini {
+  padding: 3px 8px;
+  border-width: var(--border-thin);
+}
+
+.act.busy {
+  opacity: 0.65;
+  cursor: progress;
 }
 
 /* 快捷键指南：贴在滚动容器底部，始终可见；低对比度，不抢正文 */

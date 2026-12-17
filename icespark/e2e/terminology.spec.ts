@@ -79,7 +79,7 @@ async function hitsOnScreen(page: Page): Promise<string[]> {
   return GAME_TERMS.filter((term) => text.includes(term))
 }
 
-test('术语门：六个页面的可见文本里都没有游戏术语残留', async ({ page }) => {
+test('术语门：七个页面的可见文本里都没有游戏术语残留', async ({ page }) => {
   const screens: Record<string, string[]> = {}
 
   // ① 首页
@@ -92,6 +92,7 @@ test('术语门：六个页面的可见文本里都没有游戏术语残留', as
     ['posts', '/posts'],
     ['links', '/links'],
     ['about', '/about'],
+    ['search', '/search'],
   ] as const) {
     await page.goto(path)
     await booted(page)

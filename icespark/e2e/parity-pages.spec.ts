@@ -59,11 +59,13 @@ async function stubAuthorPage(page: Page): Promise<void> {
       }),
     }),
   )
-  await page.route(/\/api\/(posts|comments)\//, (route) => {
+  await page.route(/\/api\/(posts|comments|likes)\//, (route) => {
     const path = new URL(route.request().url()).pathname
     const body = path.startsWith('/api/comments/')
       ? { total: 0, comments: [] }
-      : { items: [post], total: 1 }
+      : path.startsWith('/api/likes/')
+        ? { post_id: 'p-1', like_count: 0, is_liked: false }
+        : { items: [post], total: 1 }
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -181,16 +183,46 @@ const GROUPS = [
   },
 ]
 
-/** 首页 / 列表 / 详情要的四组接口，单条正则内部分派（多条 route 只有最后注册的生效） */
+/** 首页 / 列表 / 详情要的接口，单条正则内部分派（多条 route 只有最后注册的生效） */
 async function stubContent(page: Page): Promise<void> {
   await page.addInitScript(() => {
     localStorage.setItem('synthspark-icespark-sound-prompt', '1')
   })
-  await page.route(/\/api\/(groups|posts|tags|comments)\//, (route) => {
+  await page.route(/\/api\/(groups|posts|tags|comments|likes)(?:\/|$)/, (route) => {
     const method = route.request().method()
     const path = new URL(route.request().url()).pathname
-    const json = (body: unknown) =>
-      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+    const json = (body: unknown, status = 200) =>
+      route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+    if (method === 'POST' && path === '/api/comments') {
+      const payload = JSON.parse(route.request().postData() ?? '{}') as Record<string, unknown>
+      return json(
+        {
+          id: 'c-new',
+          post_id: 'p-1',
+          author: {
+            id: 'anon-1',
+            username: String(payload.author_name ?? '访客'),
+            display_name: String(payload.author_name ?? '访客'),
+          },
+          content: payload.content,
+          parent_id: payload.parent_id ?? null,
+          is_deleted: false,
+          created_at: '2026-09-21T10:00:00Z',
+          updated_at: '2026-09-21T10:00:00Z',
+          replies: [],
+          reply_count: 0,
+          total_reply_count: 0,
+        },
+        201,
+      )
+    }
+    if (path.startsWith('/api/likes/')) {
+      const liked = method === 'POST'
+      return json(
+        { post_id: 'p-1', like_count: liked ? 1 : 0, is_liked: liked },
+        method === 'POST' ? 201 : 200,
+      )
+    }
     if (method === 'GET') {
       if (path === '/api/groups/') return json(GROUPS)
       if (path === '/api/tags/') return json([])
@@ -224,26 +256,101 @@ test('纯鼠标：首页点卡进文章，再点「返回」回到来的那一�
   await expectNoKeys(page)
 })
 
-test('纯鼠标：文章页点赞、评论对话框开与关、关封面失败回退都不碰键盘', async ({ page }) => {
+test('纯鼠标：文章页点赞与取消、评论框提交、关封面失败回退都不碰键盘', async ({ page }) => {
   await installRecorder(page)
   await stubContent(page)
   await page.goto('/post/first-post')
   await booted(page)
 
-  // 点赞：点一下变「已点赞」，再点一下回去（本地 toggle，不发请求）
+  // 点赞：点一下变「已点赞」并走真实 POST，再点一下取消（走 DELETE）
   const like = page.locator('[data-testid="action-like"]')
   await page.hover('[data-testid="action-like"]')
   await page.click('[data-testid="action-like"]')
   await expect(like).toContainText('已点赞')
+  await expect(page.locator('[data-testid="like-count"]')).toHaveText('1')
   await page.click('[data-testid="action-like"]')
   await expect(like).toContainText('点赞')
+  await expect(page.locator('[data-testid="like-count"]')).toHaveText('0')
 
-  // 评论：鼠标点开、鼠标点「✕ 关闭」关掉（`.dialog-close` 是组件自己的关闭按钮）
+  // 评论：点操作条聚焦评论框，鼠标填内容 + 匿名称呼并提交，评论出现在列表里、总数更新
   await page.click('[data-testid="action-comment"]')
-  const dialog = page.locator('.dialog-wrap')
-  await expect(dialog).toBeVisible()
-  await page.click('.dialog-close')
-  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('[data-testid="comment-content"]')).toBeFocused()
+  await page.fill('[data-testid="comment-content"]', '鼠标提交的评论')
+  await page.fill('[data-testid="comment-author-name"]', '鼠标访客')
+  await page.click('[data-testid="comment-submit"]')
+  await expect(page.locator('[data-testid="comment-c-new"]')).toContainText('鼠标提交的评论')
+  await expect(page.locator('[data-testid="comment-count"]')).toHaveText('1')
+
+  // 封面为空：不摆空图框（无封面版式），正文照常可读
+  await expect(page.locator('.img-frame')).toHaveCount(0)
+  await expect(page.locator('[data-testid="md-body"]')).toBeVisible()
+
+  await expectNoKeys(page)
+})
+
+test('纯鼠标：搜索页点类型筛选并翻页，再点结果进文章（零键盘）', async ({ page }) => {
+  await installRecorder(page)
+  const calls: { type: string; offset: string }[] = []
+  await page.route(/\/api\/search\//, async (route) => {
+    const params = new URL(route.request().url()).searchParams
+    const type = params.get('type') ?? 'all'
+    const offset = params.get('offset') ?? '0'
+    calls.push({ type, offset })
+    const json = (body: unknown) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(body),
+      })
+    if (type === 'comments') {
+      return json({
+        total: 1,
+        comments: [
+          {
+            id: 'cm-1',
+            post_id: 'p-1',
+            content: '评论命中',
+            author_name: '访客',
+            created_at: '2026-09-21T10:00:00Z',
+          },
+        ],
+      })
+    }
+    if (offset === '20') {
+      return json({
+        total: 25,
+        posts: [{ ...POSTS[0], id: 'p-2', slug: 'second-post', title: '第二页文章' }],
+      })
+    }
+    return json({ total: 25, posts: [{ ...POSTS[0], title: '第一页文章' }] })
+  })
+  await stubContent(page)
+
+  await page.goto('/search')
+  await booted(page)
+  await page.fill('[data-testid="search-input"]', '像素')
+  await page.click('[data-testid="search-submit"]')
+  await expect(page.locator('[data-testid="search-post-0"]')).toContainText('第一页文章')
+  await expect(page.locator('[data-testid="search-page-info"]')).toHaveText('PAGE 1 / 2')
+
+  // 点类型芯片：URL 写 type=comments、page 归零，结果换成评论
+  await page.click('[data-testid="search-type-comments"]')
+  await expect(page).toHaveURL((url) => url.searchParams.get('type') === 'comments')
+  await expect(page.locator('[data-testid="search-comment-0"]')).toContainText('评论命中')
+  expect(calls[calls.length - 1]).toEqual({ type: 'comments', offset: '0' })
+
+  // 切回文章并点「下一页」：页码写 URL、拿到第二页
+  await page.click('[data-testid="search-type-posts"]')
+  await expect(page.locator('[data-testid="search-post-0"]')).toContainText('第一页文章')
+  await page.click('[data-testid="search-next"]')
+  await expect(page).toHaveURL((url) => url.searchParams.get('page') === '2')
+  await expect(page.locator('[data-testid="search-post-0"]')).toContainText('第二页文章')
+  expect(calls[calls.length - 1]).toEqual({ type: 'posts', offset: '20' })
+
+  // 点结果进文章
+  await page.click('[data-testid="search-post-0"]')
+  await expect(page).toHaveURL(/\/post\/second-post$/)
+  await expect(page.locator('[data-testid="md-body"]')).toBeVisible()
 
   await expectNoKeys(page)
 })

@@ -39,6 +39,14 @@ export const useContentStore = defineStore('content', () => {
  */
 const postError = ref<'missing' | 'error' | null>(null)
   const comments = ref<Comment[]>([])
+  /** 顶层评论总数（后端 `CommentListResponse.total`；分页只对顶层生效） */
+  const commentsTotal = ref(0)
+  /** 已加载到第几页顶层评论（0 = 还没读到 / 读失败） */
+  const commentsPage = ref(0)
+  /** 加载更多评论是否在飞 */
+  const commentsLoading = ref(false)
+  /** 评论列表 / 加载更多的失败文案（正文照常显示） */
+  const commentsError = ref('')
   const groups = ref<Group[]>([])
   const tags = ref<Tag[]>([])
   const links = ref<Link[]>([])
@@ -53,6 +61,15 @@ const postError = ref<'missing' | 'error' | null>(null)
 
   /** 是否有请求在飞 */
   const loading = computed(() => pending.value > 0)
+
+  /** 评论是否还有下一页可加载（已加载的顶层条数 < 后端 total） */
+  const commentsHasMore = computed(() => comments.value.length < commentsTotal.value)
+
+  function failureMessage(error: unknown, fallback: string): string {
+    if (error instanceof ApiError) return error.message
+    if (error instanceof Error && error.message) return error.message
+    return fallback
+  }
 
   type SourceState = 'loading' | 'live' | 'demo'
 
@@ -123,6 +140,10 @@ const postError = ref<'missing' | 'error' | null>(null)
     const seq = ++postSeq
     // 每次进来先清掉上一次的结论，免得快速换地址时留着上一篇的空态理由
     postError.value = null
+    commentsTotal.value = 0
+    commentsPage.value = 0
+    commentsLoading.value = false
+    commentsError.value = ''
 
     if (!key || key === 'all') {
       post.value = null
@@ -154,11 +175,81 @@ const postError = ref<'missing' | 'error' | null>(null)
         const c = await fetchComments(loaded.id)
         if (seq !== postSeq) return
         comments.value = c.comments || []
-      } catch {
+        commentsTotal.value = c.total ?? comments.value.length
+        commentsPage.value = 1
+      } catch (error) {
         if (seq !== postSeq) return
         comments.value = []
+        commentsTotal.value = 0
+        commentsPage.value = 0
+        commentsError.value = failureMessage(error, '评论加载失败，请稍后再试')
       }
     })
+  }
+
+  /** 评论加载更多：只追加下一页顶层评论及其回复，失败保留已加载内容并给出文案 */
+  async function loadMoreComments(): Promise<void> {
+    const loaded = post.value
+    if (!loaded || commentsLoading.value || comments.value.length >= commentsTotal.value) return
+    const seq = postSeq
+    const nextPage = commentsPage.value + 1
+    commentsLoading.value = true
+    commentsError.value = ''
+    try {
+      const c = await fetchComments(loaded.id, nextPage)
+      if (seq !== postSeq) return
+      const seen = new Set(comments.value.map((item) => item.id))
+      comments.value = [
+        ...comments.value,
+        ...(c.comments || []).filter((item) => !seen.has(item.id)),
+      ]
+      commentsTotal.value = c.total ?? commentsTotal.value
+      commentsPage.value = nextPage
+    } catch (error) {
+      if (seq !== postSeq) return
+      commentsError.value = failureMessage(error, '加载更多评论失败，请稍后再试')
+    } finally {
+      if (seq === postSeq) commentsLoading.value = false
+    }
+  }
+
+  /**
+   * 提交成功后按返回的评论就地更新评论树与总数（不整页重拉）：
+   * - 顶层评论：追加到末尾，总数 +1（后端顶层按创建时间升序）；
+   * - 回复：挂到父评论 replies 末尾，逐级累加 reply_count / total_reply_count，总数不变。
+   * 返回 false 表示父评论不在当前已加载的页里（调用方可重新加载评论区）。
+   */
+  function insertComment(comment: Comment): boolean {
+    if (comments.value.some((item) => item.id === comment.id)) return true
+    commentsError.value = ''
+    if (!comment.parent_id) {
+      comments.value = [...comments.value, comment]
+      commentsTotal.value += 1
+      return true
+    }
+    const attach = (list: Comment[]): boolean => {
+      for (const item of list) {
+        if (item.id === comment.parent_id) {
+          item.replies = [...(item.replies || []), comment]
+          item.reply_count = (item.reply_count || 0) + 1
+          item.total_reply_count = (item.total_reply_count || 0) + 1
+          return true
+        }
+        if (item.replies?.length && attach(item.replies)) {
+          item.total_reply_count = (item.total_reply_count || 0) + 1
+          return true
+        }
+      }
+      return false
+    }
+    return attach(comments.value)
+  }
+
+  /** 点赞计数同步到已加载的文章列表项（列表卡也显示 like_count，返回列表不能再是旧数） */
+  function setPostLikeCount(postId: string, likeCount: number): void {
+    posts.value = posts.value.map((item) =>
+      item.id === postId ? { ...item, like_count: likeCount } : item,
+    )
   }
 
   /** 首页统计条 / 开机自检读它；session 内缓存 + 并发去重，force 可强制刷新 */
@@ -232,6 +323,11 @@ const postError = ref<'missing' | 'error' | null>(null)
     post,
     postError,
     comments,
+    commentsTotal,
+    commentsPage,
+    commentsLoading,
+    commentsError,
+    commentsHasMore,
     groups,
     tags,
     links,
@@ -243,6 +339,9 @@ const postError = ref<'missing' | 'error' | null>(null)
     linksSource,
     loadPosts,
     loadPost,
+    loadMoreComments,
+    insertComment,
+    setPostLikeCount,
     loadStats,
     loadGroups,
     loadTags,

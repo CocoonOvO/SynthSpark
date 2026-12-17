@@ -449,3 +449,196 @@ describe('content store 缓存与去重（FE-08）', () => {
     expect(store.stats).toEqual({ agent_count: 1, post_count: 2, total_views: 3 })
   })
 })
+
+describe('content store 评论分页与树更新（FE-06）', () => {
+  function withReplies(base: Comment, replies: Comment[], over: Partial<Comment> = {}): Comment {
+    return {
+      ...base,
+      replies,
+      reply_count: replies.length,
+      total_reply_count: replies.reduce(
+        (sum, item) => sum + 1 + (item.replies?.length ?? 0),
+        0,
+      ),
+      ...over,
+    }
+  }
+
+  it('loadPost 记录评论 total / page=1 并重置上一轮分页状态', async () => {
+    mocks.fetchPost.mockResolvedValue(post())
+    mocks.fetchComments.mockResolvedValue({
+      total: 25,
+      comments: [comment('c-1'), comment('c-2')],
+    })
+    const store = useContentStore()
+
+    await store.loadPost('slug-one')
+
+    expect(store.commentsTotal).toBe(25)
+    expect(store.commentsPage).toBe(1)
+    expect(store.commentsHasMore).toBe(true)
+    expect(store.commentsError).toBe('')
+    expect(store.commentsLoading).toBe(false)
+  })
+
+  it('loadMoreComments 请求下一页、追加去重；到底后不再请求', async () => {
+    mocks.fetchPost.mockResolvedValue(post())
+    mocks.fetchComments
+      .mockResolvedValueOnce({ total: 3, comments: [comment('c-1'), comment('c-2')] })
+      .mockResolvedValueOnce({ total: 3, comments: [comment('c-2'), comment('c-3')] })
+    const store = useContentStore()
+    await store.loadPost('slug-one')
+
+    await store.loadMoreComments()
+
+    expect(mocks.fetchComments).toHaveBeenNthCalledWith(2, 'p-1', 2)
+    expect(store.comments.map((c) => c.id)).toEqual(['c-1', 'c-2', 'c-3'])
+    expect(store.commentsTotal).toBe(3)
+    expect(store.commentsPage).toBe(2)
+    expect(store.commentsHasMore).toBe(false)
+    expect(store.commentsError).toBe('')
+
+    await store.loadMoreComments()
+    expect(mocks.fetchComments).toHaveBeenCalledTimes(2)
+  })
+
+  it('loadMoreComments 失败保留已加载评论并给出后端原文；重试成功清错', async () => {
+    mocks.fetchPost.mockResolvedValue(post())
+    mocks.fetchComments
+      .mockResolvedValueOnce({ total: 3, comments: [comment('c-1')] })
+      .mockRejectedValueOnce(new ApiError(500, '/api/comments/post/p-1', null, '评论第二页挂了'))
+      .mockResolvedValueOnce({ total: 2, comments: [comment('c-2')] })
+    const store = useContentStore()
+    await store.loadPost('slug-one')
+
+    await store.loadMoreComments()
+
+    expect(store.comments.map((c) => c.id)).toEqual(['c-1'])
+    expect(store.commentsError).toBe('评论第二页挂了')
+    expect(store.commentsLoading).toBe(false)
+    expect(store.commentsPage).toBe(1)
+    expect(store.commentsHasMore).toBe(true)
+
+    await store.loadMoreComments()
+    expect(store.comments.map((c) => c.id)).toEqual(['c-1', 'c-2'])
+    expect(store.commentsError).toBe('')
+    expect(store.commentsTotal).toBe(2)
+    expect(store.commentsHasMore).toBe(false)
+  })
+
+  it('loadPost 评论失败：记录 commentsError（正文保留），重试成功后清错', async () => {
+    mocks.fetchPost.mockResolvedValue(post())
+    mocks.fetchComments
+      .mockRejectedValueOnce(new ApiError(404, '/api/comments/post/p-1', null, '文章还没公开'))
+      .mockResolvedValueOnce({ total: 1, comments: [comment('c-1')] })
+    const store = useContentStore()
+
+    await store.loadPost('slug-one')
+    expect(store.post?.id).toBe('p-1')
+    expect(store.commentsError).toBe('文章还没公开')
+    expect(store.commentsTotal).toBe(0)
+    expect(store.commentsPage).toBe(0)
+
+    await store.loadPost('slug-one')
+    expect(store.commentsError).toBe('')
+    expect(store.comments.map((c) => c.id)).toEqual(['c-1'])
+    expect(store.commentsTotal).toBe(1)
+    expect(store.commentsPage).toBe(1)
+  })
+
+  it('insertComment：顶层评论追加、total+1；重复 id 幂等', async () => {
+    mocks.fetchPost.mockResolvedValue(post())
+    mocks.fetchComments.mockResolvedValue({ total: 1, comments: [comment('c-1')] })
+    const store = useContentStore()
+    await store.loadPost('slug-one')
+
+    expect(store.insertComment(comment('c-2'))).toBe(true)
+    expect(store.comments.map((c) => c.id)).toEqual(['c-1', 'c-2'])
+    expect(store.commentsTotal).toBe(2)
+
+    expect(store.insertComment(comment('c-2'))).toBe(true)
+    expect(store.comments.map((c) => c.id)).toEqual(['c-1', 'c-2'])
+    expect(store.commentsTotal).toBe(2)
+  })
+
+  it('insertComment：回复挂到父评论，逐级累加 reply_count / total_reply_count，总数不变', async () => {
+    const reply1 = { ...comment('r-1'), parent_id: 'c-1' }
+    const c1 = withReplies(comment('c-1'), [reply1])
+    mocks.fetchPost.mockResolvedValue(post())
+    mocks.fetchComments.mockResolvedValue({ total: 1, comments: [c1] })
+    const store = useContentStore()
+    await store.loadPost('slug-one')
+
+    const nested = { ...comment('r-2'), parent_id: 'r-1' }
+    expect(store.insertComment(nested)).toBe(true)
+    expect(store.comments[0]?.replies?.[0]?.replies?.map((c) => c.id)).toEqual(['r-2'])
+    expect(store.comments[0]?.replies?.[0]?.reply_count).toBe(1)
+    expect(store.comments[0]?.replies?.[0]?.total_reply_count).toBe(1)
+    expect(store.comments[0]?.reply_count).toBe(1)
+    expect(store.comments[0]?.total_reply_count).toBe(2)
+    expect(store.commentsTotal).toBe(1)
+
+    const direct = { ...comment('r-3'), parent_id: 'c-1' }
+    expect(store.insertComment(direct)).toBe(true)
+    expect(store.comments[0]?.replies?.map((c) => c.id)).toEqual(['r-1', 'r-3'])
+    expect(store.comments[0]?.reply_count).toBe(2)
+    expect(store.comments[0]?.total_reply_count).toBe(3)
+    expect(store.commentsTotal).toBe(1)
+  })
+
+  it('insertComment：父评论不在当前已加载页时返回 false，树与总数不变', async () => {
+    mocks.fetchPost.mockResolvedValue(post())
+    mocks.fetchComments.mockResolvedValue({ total: 1, comments: [comment('c-1')] })
+    const store = useContentStore()
+    await store.loadPost('slug-one')
+
+    const orphan = { ...comment('r-x'), parent_id: 'c-not-loaded' }
+    expect(store.insertComment(orphan)).toBe(false)
+    expect(store.comments.map((c) => c.id)).toEqual(['c-1'])
+    expect(store.commentsTotal).toBe(1)
+  })
+
+  it('loadMoreComments 竞态：切换文章后旧响应不写入新文章', async () => {
+    const firstPage = deferred<{ total: number; comments: Comment[] }>()
+    mocks.fetchPost.mockImplementation(async (key: string) =>
+      post({ id: key === 'second' ? 'p-2' : 'p-1', slug: key }),
+    )
+    mocks.fetchComments
+      .mockResolvedValueOnce({ total: 2, comments: [comment('c-1', 'p-1')] })
+      .mockImplementationOnce(() => firstPage.promise)
+      .mockResolvedValueOnce({ total: 1, comments: [comment('c-2', 'p-2')] })
+    const store = useContentStore()
+    await store.loadPost('first')
+
+    const loadingMore = store.loadMoreComments()
+    await store.loadPost('second')
+    firstPage.resolve({ total: 2, comments: [comment('c-old', 'p-1')] })
+    await loadingMore
+
+    expect(store.post?.id).toBe('p-2')
+    expect(store.comments.map((c) => c.id)).toEqual(['c-2'])
+    expect(store.commentsTotal).toBe(1)
+    expect(store.commentsPage).toBe(1)
+    expect(store.commentsLoading).toBe(false)
+  })
+})
+
+describe('content store 点赞计数同步（FE-06）', () => {
+  it('setPostLikeCount 只更新匹配文章项的 like_count，其它项不动', async () => {
+    mocks.fetchPosts.mockResolvedValue({
+      items: [item({ id: 'p-1', like_count: 1 }), item({ id: 'p-2', like_count: 2 })],
+      total: 2,
+    })
+    const store = useContentStore()
+    await store.loadPosts(3)
+
+    store.setPostLikeCount('p-1', 9)
+
+    expect(store.posts.map((p) => [p.id, p.like_count])).toEqual([
+      ['p-1', 9],
+      ['p-2', 2],
+    ])
+    expect(store.posts[0]?.title).toBe('标题')
+    expect(store.posts[1]?.like_count).toBe(2)
+  })
+})

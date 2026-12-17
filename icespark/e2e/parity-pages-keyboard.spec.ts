@@ -74,7 +74,7 @@ async function stubContent(page: Page): Promise<void> {
   await page.addInitScript(() => {
     localStorage.setItem('synthspark-icespark-sound-prompt', '1')
   })
-  await page.route(/\/api\/(groups|posts|tags|comments)\//, (route) => {
+  await page.route(/\/api\/(groups|posts|tags|comments|likes)(?:\/|$)/, (route) => {
     if (route.request().method() !== 'GET') return route.fallback()
     const path = new URL(route.request().url()).pathname
     const json = (body: unknown) =>
@@ -84,6 +84,7 @@ async function stubContent(page: Page): Promise<void> {
     if (path === '/api/posts/') return json({ items: [POST, POST], total: 2 })
     if (path.startsWith('/api/posts/slug/')) return json(POST)
     if (path.startsWith('/api/posts/')) return json(POST)
+    if (path.startsWith('/api/likes/')) return json({ post_id: 'p-1', like_count: 0, is_liked: false })
     return json({ comments: [], total: 0 })
   })
 }
@@ -128,11 +129,13 @@ async function stubAuthorPage(page: Page): Promise<void> {
       }),
     }),
   )
-  await page.route(/\/api\/(posts|comments)\//, (route) => {
+  await page.route(/\/api\/(posts|comments|likes)\//, (route) => {
     const path = new URL(route.request().url()).pathname
     const body = path.startsWith('/api/comments/')
       ? { total: 0, comments: [] }
-      : { items: [post], total: 1 }
+      : path.startsWith('/api/likes/')
+        ? { post_id: 'p-1', like_count: 0, is_liked: false }
+        : { items: [post], total: 1 }
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -267,6 +270,64 @@ test('纯键盘：文章页 L/→/ENTER 走到「返回」并回列表', async (
   // `goBackOrPosts(post.group_name)`），所以 URL 里会有 group= 参数
   await expect(page).toHaveURL(/\/posts(\?|$)/)
   await expect(page.locator('[data-testid="group-row"]')).toBeVisible()
+
+  await expectNoPointer(page)
+})
+
+test('纯键盘：搜索页键盘输入关键词并筛选，Tab 到结果回车进文章（零指针事件）', async ({
+  page,
+}) => {
+  await installPointerRecorder(page)
+  const calls: { type: string; offset: string }[] = []
+  await page.route(/\/api\/search\//, async (route) => {
+    const params = new URL(route.request().url()).searchParams
+    calls.push({ type: params.get('type') ?? 'all', offset: params.get('offset') ?? '0' })
+    const json = (body: unknown) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+    await json({ total: 25, posts: [POST] })
+  })
+  await stubContent(page)
+
+  await page.goto('/search')
+  await booted(page)
+  // 页面第一个可聚焦项是搜索框：Tab 即达，键入关键词 + 回车提交
+  await page.keyboard.press('Tab')
+  await expect(page.locator('[data-testid="search-input"]')).toBeFocused()
+  await page.keyboard.type('pixel')
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL((url) => url.searchParams.get('q') === 'pixel')
+  await expect(page.locator('[data-testid="search-post-0"]')).toContainText('第一篇文章')
+  expect(calls[calls.length - 1]).toEqual({ type: 'all', offset: '0' })
+
+  // 继续 Tab：提交按钮 → 全部 → 文章，回车切类型
+  await page.keyboard.press('Tab')
+  await expect(page.locator('[data-testid="search-submit"]')).toBeFocused()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await expect(page.locator('[data-testid="search-type-posts"]')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL((url) => url.searchParams.get('type') === 'posts')
+  await expect(page.locator('[data-testid="search-type-posts"]')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  expect(calls[calls.length - 1]).toEqual({ type: 'posts', offset: '0' })
+
+  // Tab 穿过其余类型芯片走到结果链接，回车进文章
+  for (let i = 0; i < 8; i += 1) {
+    if (
+      await page.evaluate(
+        () => document.activeElement?.getAttribute('data-testid') === 'search-post-0',
+      )
+    ) {
+      break
+    }
+    await page.keyboard.press('Tab')
+  }
+  await expect(page.locator('[data-testid="search-post-0"]')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/post\/first-post$/)
+  await expect(page.locator('.app')).toHaveAttribute('data-scene', 'article')
 
   await expectNoPointer(page)
 })

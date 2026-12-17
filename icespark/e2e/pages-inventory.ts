@@ -28,7 +28,7 @@ export const PAGES: PageCoverage[] = [
   // ── 六个样机页面 ──
   { path: '/', mouse: '首页点卡进文章', keyboard: '首页用方向键走到卡片' },
   { path: '/posts', mouse: '列表页点芯片筛选', keyboard: '列表页筛选（G/→/ENTER）' },
-  { path: '/post/:key', mouse: '文章页点赞、评论对话框开与关', keyboard: '文章页 L/→/ENTER' },
+  { path: '/post/:key', mouse: '文章页点赞与取消、评论框提交', keyboard: '文章页 L/→/ENTER' },
   { path: '/links', mouse: '关联页点卡片进站内页', keyboard: '关联页方向键选卡' },
   {
     path: '/about',
@@ -44,6 +44,8 @@ export const PAGES: PageCoverage[] = [
     mouse: '写作页点两格写字',
     keyboard: '写作页打字 + Ctrl/⌘+S 存草稿',
   },
+  // FE-06 独立搜索页（不参与标签栏）
+  { path: '/search', mouse: '搜索页点类型筛选并翻页', keyboard: '搜索页键盘输入关键词并筛选' },
 
   // ── 超管三页 ──
   { path: '/admin/site', mouse: '站点设置页点段换页', keyboard: '站点设置页 ↓/ENTER 换段' },

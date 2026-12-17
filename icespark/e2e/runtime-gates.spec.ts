@@ -160,6 +160,9 @@ async function stubApi(page: Page): Promise<{ meHits: () => number }> {
     if (pathname.startsWith('/api/comments/post/')) {
       return json(route, 200, { total: 0, comments: [] })
     }
+    if (pathname.startsWith('/api/likes/')) {
+      return json(route, 200, { post_id: 'p-1', like_count: 0, is_liked: false })
+    }
     // 详情必须先判：`/api/posts/slug/x` 也 `startsWith('/api/posts/')`
     if (pathname.startsWith('/api/posts/slug/')) return json(route, 200, FIXTURE_POST)
     if (pathname === '/api/posts/') {

@@ -70,6 +70,7 @@ test('逐页标题：`页面名 · 站点名`，两个名字分别来自路由�
     ['/links', '关联'],
     ['/about', '关于'],
     ['/nope-404', '页面不存在'],
+    ['/search', '搜索'],
   ] as const
 
   for (const [path, name] of pages) {
@@ -107,13 +108,15 @@ test('文章页标题跟着文章走，离开后回到路由表那一页的名�
     updated_at: '2026-09-20T10:00:00',
     published_at: '2026-09-20T10:00:00',
   }
-  await page.route(/\/api\/(posts|comments)\//, (route) => {
+  await page.route(/\/api\/(posts|comments|likes)\//, (route) => {
     const path = new URL(route.request().url()).pathname
     const body = path.startsWith('/api/comments/')
       ? { total: 0, comments: [] }
-      : /^\/api\/posts\/(slug\/)?[^/]+$/.test(path)
-        ? post
-        : { items: [post], total: 1 }
+      : path.startsWith('/api/likes/')
+        ? { post_id: 'p-title', like_count: 0, is_liked: false }
+        : /^\/api\/posts\/(slug\/)?[^/]+$/.test(path)
+          ? post
+          : { items: [post], total: 1 }
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
