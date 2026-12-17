@@ -186,6 +186,24 @@ test('关于页：/about 能直接进，正文与要点块都渲染出来', asyn
   await expect(page.locator('[data-testid="md-body"]')).toBeVisible()
 })
 
+test('搜索页：/search 能直接进（不依赖后端），输入框 / 类型筛选 / 类型按钮都在，且不进标签栏', async ({
+  page,
+}) => {
+  await page.goto('/search')
+  await booted(page)
+
+  await expect(page.locator('.app')).toHaveAttribute('data-scene', 'search')
+  await expect(page.locator('h1')).toHaveText('搜索')
+  await expect(page.locator('[data-testid="search-input"]')).toBeVisible()
+  await expect(page.locator('[data-testid="search-submit"]')).toBeVisible()
+  await expect(page.locator('[data-testid="search-type-all"]')).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await expect(page.locator('[data-testid="search-idle"]')).toContainText('输入关键词开始搜索')
+  await expect(page.locator('[data-testid="tabbar"]')).toHaveCount(0)
+})
+
 test('ESC 也能呼出暂停菜单（与 P 同一条路径）', async ({ page }) => {
   await page.goto('/posts')
   await booted(page)

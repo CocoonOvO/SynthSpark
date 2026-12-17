@@ -194,6 +194,9 @@ async function stubApi(page: Page): Promise<{ requests: string[] }> {
       const hit = Object.values(POSTS_BY_SLUG).find((p) => p.id === key)
       return hit ? json(200, hit) : json(404, { detail: '没有这篇文章' })
     }
+    if (path.startsWith('/api/likes/')) {
+      return json(200, { post_id: 'p-1', like_count: 0, is_liked: false })
+    }
     if (path.startsWith('/api/comments/')) return json(200, { total: 0, comments: [] })
     return route.fallback()
   })
@@ -439,7 +442,7 @@ test('文章页：正文站内链接回车走前端路由（URL 变、无整页�
 
 /* ────────────── 文章页：TAB 遍历（产品真 bug，预期失败） ────────────── */
 
-test('文章页：TAB 严格按 DOM 顺序遍历（芯片 → 操作条 → 正文链接），Shift+TAB 反向，落点自动滚进视野', async ({
+test('文章页：TAB 严格按 DOM 顺序遍历（芯片 → 操作条 → 正文链接 → 评论区表单），Shift+TAB 反向，落点自动滚进视野', async ({
   page,
 }) => {
   // 预期失败：这不是用例写错，是产品真 bug（现象 / 最小复现 / 源码 / 根因）——
@@ -460,15 +463,19 @@ test('文章页：TAB 严格按 DOM 顺序遍历（芯片 → 操作条 → 正�
 
   await openArticle(page)
 
-  // 期望序列：先由 DOM 算出来（文章范围内的可聚焦项，文档顺序）
+  // 期望序列：先由 DOM 算出来（文章范围内的可聚焦项，文档顺序；含评论表单的输入框/文本域）
   const expected = await page.evaluate(() =>
-    Array.from(document.querySelectorAll<HTMLElement>('.article button, .article a[href]')).map(
+    Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '.article button, .article a[href], .article input, .article textarea',
+      ),
+    ).map(
       (el) =>
         el.dataset.testid || el.getAttribute('href') || (el.textContent ?? '').trim().slice(0, 12),
     ),
   )
-  // 夹具保证这条断言不是空转：芯片 + 操作条 + 两个正文链接
-  expect(expected.length).toBeGreaterThanOrEqual(7)
+  // 夹具保证这条断言不是空转：芯片（3）+ 操作条（3）+ 正文链接（2）+ 登录态评论表单（文本域 + 提交）
+  expect(expected.length).toBeGreaterThanOrEqual(10)
 
   const walked: { sel: string; inView: boolean }[] = []
   for (let i = 0; i < expected.length; i++) {

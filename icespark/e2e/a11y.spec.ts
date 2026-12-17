@@ -19,7 +19,7 @@ import { booted } from './helpers'
  *    这个数字不为 0，避免以后误以为「axe 全绿 = 整页无障碍都过了」。
  * 3. 模态对话框要有 `role="dialog"` / `aria-modal` / `aria-labelledby`（音效询问那条用例）。
  *
- * 整站十二条路由 + 三个外壳模态的**收口扫描**在 `e2e/a11y-audit.spec.ts`（P7，架构 §33）。
+ * 整站十三条路由 + 三个外壳模态的**收口扫描**在 `e2e/a11y-audit.spec.ts`（P7，架构 §33）。
  */
 interface Report {
   /** 不在已知清单里的违规（才是真失败） */

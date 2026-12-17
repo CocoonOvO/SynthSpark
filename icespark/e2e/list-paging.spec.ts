@@ -171,7 +171,7 @@ async function stubApi(page: Page): Promise<void> {
   // 单条正则 + 内部按 pathname 分派（多条 route 同时命中只有最后注册的生效，见文件头）。
   // 正则只圈住本文件要打桩的几组接口：写成 `/\/api\//` 的话，dev 下的模块请求
   // （`/src/api/posts.ts` 这类）也会被这条 route 收进来，白白多绕一道。
-  await page.route(/\/api\/(auth|comments|groups|posts|tags)\//, async (route) => {
+  await page.route(/\/api\/(auth|comments|groups|likes|posts|tags)\//, async (route) => {
     const request = route.request()
     const path = new URL(request.url()).pathname
     const json = (body: unknown) =>
@@ -185,6 +185,7 @@ async function stubApi(page: Page): Promise<void> {
     if (path === '/api/tags/') return json(TAGS)
     if (path === '/api/auth/me') return json(USER)
     if (path.startsWith('/api/comments/')) return json({ comments: [], total: 0 })
+    if (path.startsWith('/api/likes/')) return json({ post_id: 'p-1', like_count: 0, is_liked: false })
     // 详情：`/api/posts/slug/{slug}` 与 `/api/posts/{id}` 两个形状都吃
     if (path.startsWith('/api/posts/'))
       return json(

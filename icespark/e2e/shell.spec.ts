@@ -101,13 +101,14 @@ test('底栏三段顺序：场景指示 / 软键 / 数据源 / 站点小字', as
 
 /**
  * 场景指示的格子数 = `scene/scenes.ts` 的场景表条数（样机口径：一格一个场景）。
- * 场景表随页面增加而变长：P3 时 6 格，P4 加用户档案页后 7 格，P6 加写作页后 8 格 —— 数字要跟着表走。
+ * 场景表随页面增加而变长：P3 时 6 格，P4 加用户档案页后 7 格，P6 加写作页后 8 格，
+ * FE-06 加搜索页后 9 格 —— 数字要跟着表走。
  */
-test('场景指示：8 个场景，当前场景显示 label，其余是点', async ({ page }) => {
+test('场景指示：9 个场景，当前场景显示 label，其余是点', async ({ page }) => {
   await page.goto('/')
   await booted(page)
 
-  await expect(page.locator('.deck-scene b')).toHaveCount(8)
+  await expect(page.locator('.deck-scene b')).toHaveCount(9)
   await expect(page.locator('.app')).toHaveAttribute('data-scene', 'home')
 
   const strip = await page.evaluate(() =>
@@ -224,7 +225,7 @@ test('ESC 在每一页都能起暂停菜单（不再有个别页面把它吃掉�
   //  测试还在过、但覆盖的东西变了 —— 用运行时的真名，退化时才看得出来）
   const authorUsername: string | null = first?.author_username ?? null
 
-  const paths = ['/', '/posts', '/links', '/about', '/no/such/page']
+  const paths = ['/', '/posts', '/links', '/about', '/search', '/no/such/page']
   paths.push(authorUsername ? `/user/${encodeURIComponent(authorUsername)}` : '/user/__route-scan__')
   if (articleKey) paths.push(`/post/${encodeURIComponent(articleKey)}`)
 
