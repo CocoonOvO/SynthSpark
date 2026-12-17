@@ -2,7 +2,7 @@
  * 本文件由 openapi-typescript 生成，请勿手改。
  * 生成：npm run api:gen      校验：npm run api:check
  * 契约摘要：63 paths / 89 operations / 50 schemas
- * 契约指纹：sha256:811b6f658b7d654e
+ * 契约指纹：sha256:410defd5b98256e4
  */
 
 export interface paths {
@@ -608,7 +608,6 @@ export interface paths {
          *
          *     - 支持格式: jpg, png, gif, webp
          *     - 建议尺寸: 200x200
-         *     - 自动裁剪/压缩
          *     - 覆盖旧头像
          */
         post: operations["upload_avatar_api_upload_avatar_post"];
@@ -1453,7 +1452,7 @@ export interface paths {
          * 创建外链
          * @description 创建新外链（仅超管）
          *
-         *     - URL 必须以 http:// 或 https:// 开头
+         *     - URL 允许 http:// 或 https:// 绝对链接，或以 / 开头的站内路径
          */
         post: operations["create_link_api_links__post"];
         delete?: never;
