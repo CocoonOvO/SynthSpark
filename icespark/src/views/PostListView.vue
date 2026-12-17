@@ -29,7 +29,7 @@
  *   但 `goPosts` 里「保留不归列表管的 query 参数」这条机制照旧生效。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { onPad } from '@/input/pad'
 import { useStatusBar } from '@/scene/clock'
 import { scrollScreenTop } from '@/scene/screen'
@@ -41,6 +41,7 @@ import { pageSize, motionEnabled } from '@/config/prefs'
 import { useAvatarStore } from '@/stores/avatars'
 import { useContentStore } from '@/stores/content'
 import { shortDate, postKey } from '@/api/format'
+import { parsePostListQuery, postListPageCount, resolvePostListGroup } from '@/api/posts'
 import type { PostListItem } from '@/api/types'
 import PixelAvatar from '@/signal/PixelAvatar.vue'
 import ImageFrame from '@/frame/ImageFrame.vue'
@@ -69,7 +70,6 @@ function hasCover(p: { cover_image?: string | null }) {
 
 onMounted(() => {
   scrollScreenTop()
-  void content.loadPosts(60)
   void content.loadGroups()
   void content.loadTags()
 })
@@ -80,40 +80,125 @@ onUnmounted(() => {
 
 // ── 浏览状态：唯一来源是地址栏 ──
 
-const curGroup = computed(() => String(route.query.group ?? ''))
-const curTag = computed(() => String(route.query.tag ?? ''))
-/** URL 里是 1 起的页码，内部用 0 起，避免「第 0 页」这种尴尬写法 */
-const pageIndex = computed(() => Math.max(0, (Number(route.query.page) || 1) - 1))
+const router = useRouter()
 
-/** 写回地址栏（page 不传即回到第 1 页） */
+const listQuery = computed(() => parsePostListQuery(route.query))
+const curGroup = computed(() => listQuery.value.group)
+const curTag = computed(() => listQuery.value.tag)
+
+/** URL 里是 1 起的页码，内部用 0 起；非法值按第 1 页处理，随后由 normalizeQuery 改写地址栏 */
+const pageIndex = computed(() => listQuery.value.page - 1)
+
+/** 写回地址栏（用户动作走 push，保留历史；page 不传即回到第 1 页） */
 function applyView(group: string, tag: string, page?: number) {
   goPosts({ group, tag, page })
 }
 
-const filtered = computed(() =>
-  content.posts.filter((p) => {
-    if (curGroup.value && p.group_name !== curGroup.value) return false
-    // 契约里 `tags` 是可选字段（样机把它写成必填）：没有标签数组，就等价于「不含这个标签」
-    if (curTag.value && !p.tags?.includes(curTag.value)) return false
-    return true
-  }),
-)
+/** 归一化 / 越界收敛走 replace：只修地址栏，不多叠历史记录 */
+function replaceView(group: string, tag: string, page?: number) {
+  const query: Record<string, string> = {}
+  for (const [k, v] of Object.entries(route.query)) {
+    if (k === 'group' || k === 'tag' || k === 'page') continue
+    if (typeof v === 'string') query[k] = v
+  }
+  if (group) query.group = group
+  if (tag) query.tag = tag
+  if (page && page > 1) query.page = String(page)
+  void router.replace({ name: 'posts', query })
+}
 
-const pageCount = computed(() => Math.max(1, Math.ceil(filtered.value.length / pageSize.value)))
+/**
+ * 无效/不规范 query 归一：非字符串的 group/tag、非法 page（非整数/≤1/非数字）与 page=1
+ * 改写成规范 URL（第 1 页不写 page）；返回 true 表示已发起 replace，等路由更新后再拉数据。
+ */
+function normalizeQuery(): boolean {
+  const state = listQuery.value
+  if (!state.needsNormalize) return false
+  replaceView(state.group, state.tag, state.page > 1 ? state.page : undefined)
+  return true
+}
 
-const pagePosts = computed(() => {
-  const start = pageIndex.value * pageSize.value
-  return filtered.value.slice(start, start + pageSize.value)
-})
+/** 分组按「名字」写进 URL：加载 groups 后映射成 group_id；找不到时给明确空态，不静默忽略筛选 */
+const missingGroup = ref('')
+const groupsError = ref(false)
+const waitingGroups = ref(false)
+let viewSeq = 0
 
-/** 页码越界（换每页条数 / 手动改 URL / 筛选后条数变少）时收敛回地址栏 */
-watch([pageCount, pageSize, pageIndex], () => {
-  if (pageIndex.value > pageCount.value - 1) {
-    applyView(curGroup.value, curTag.value, pageCount.value)
+async function syncAndLoad(): Promise<void> {
+  const seq = ++viewSeq
+  if (normalizeQuery()) return
+  missingGroup.value = ''
+  groupsError.value = false
+  waitingGroups.value = false
+
+  const skip = pageIndex.value * pageSize.value
+  const tag = curTag.value || undefined
+
+  if (curGroup.value) {
+    if (content.sources.groups === 'loading') {
+      waitingGroups.value = true
+      return
+    }
+    if (content.sources.groups === 'demo') {
+      groupsError.value = true
+      if (pageIndex.value > 0) replaceView(curGroup.value, curTag.value, 1)
+      return
+    }
+    const resolution = resolvePostListGroup(content.groups, curGroup.value)
+    if (resolution.status !== 'found') {
+      missingGroup.value = curGroup.value
+      if (pageIndex.value > 0) replaceView(curGroup.value, curTag.value, 1)
+      return
+    }
+    await content.loadPostPage({ skip, limit: pageSize.value, groupId: resolution.group.id, tag })
+  } else {
+    await content.loadPostPage({ skip, limit: pageSize.value, tag })
+  }
+  if (seq !== viewSeq) return
+  if (content.postsError) return
+  const pages = postListPageCount(content.total, pageSize.value)
+  if (pageIndex.value > pages - 1) {
+    replaceView(curGroup.value, curTag.value, pages)
     return
   }
   clampFocus()
-})
+}
+
+const suppressed = computed(() =>
+  Boolean(missingGroup.value || groupsError.value || waitingGroups.value || content.postsError),
+)
+const effectiveTotal = computed(() => (suppressed.value ? 0 : content.total))
+const pageCount = computed(() => postListPageCount(effectiveTotal.value, pageSize.value))
+const pagePosts = computed(() => (suppressed.value ? [] : content.posts))
+const listLoading = computed(() => content.postsLoading || waitingGroups.value)
+
+function retryList(): void {
+  void syncAndLoad()
+}
+function retryGroups(): void {
+  void content.loadGroups(true)
+}
+
+watch(
+  [
+    curGroup,
+    curTag,
+    pageIndex,
+    pageSize,
+    // 分组名需要等 groups 到位才能映射 group_id；无分组筛选时 groups 的加载状态不触发重复请求
+    () => (curGroup.value ? content.sources.groups : 'none'),
+    () => route.fullPath,
+  ],
+  () => {
+    void syncAndLoad()
+  },
+  { immediate: true },
+)
+
+watch(
+  () => pagePosts.value.length,
+  () => clampFocus(),
+)
 
 // ── 焦点：0 = 分组行，1 = 标签行，2 = 卡片栅格 ──
 
@@ -124,12 +209,12 @@ const groupIdx = ref(0)
 const tagIdx = ref(0)
 
 const groupOptions = computed(() => [
-  { key: '', label: '全部分组', count: content.posts.length },
+  { key: '', label: '全部分组', count: effectiveTotal.value },
   ...content.groups.map((g) => ({ key: g.name, label: g.name, count: g.post_count })),
 ])
 
 const tagOptions = computed(() => [
-  { key: '', label: '全部标签', count: content.posts.length },
+  { key: '', label: '全部标签', count: effectiveTotal.value },
   ...content.tags.map((t) => ({ key: t.name, label: `#${t.name}`, count: t.post_count })),
 ])
 
@@ -428,9 +513,9 @@ const activeFilterLabel = computed(() => {
   return curGroup.value ? `分组：${curGroup.value}` : `标签：${curTag.value}`
 })
 
-/** 页码显示用的区间 */
+/** 页码显示用的区间（按服务端 total 算，任意规模文章都能到） */
 const rangeText = computed(() => {
-  const total = filtered.value.length
+  const total = effectiveTotal.value
   if (!total) return '0 / 0'
   const start = pageIndex.value * pageSize.value + 1
   const end = Math.min(total, start + pageSize.value - 1)
@@ -482,11 +567,36 @@ const rangeText = computed(() => {
       </div>
     </div>
 
-    <!-- 加载 / 空态 -->
-    <div v-if="content.dataSource === 'loading' && !content.posts.length" class="state px">
+    <!-- 分组改名/删除后的旧链接：明确提示，不静默忽略筛选 -->
+    <div v-if="missingGroup" class="state px" data-testid="group-missing">
+      <p class="state-title">分组「{{ missingGroup }}」不存在（可能已改名或删除）。</p>
+      <p class="state-hint hint">
+        旧链接里的分组名在站内找不到，不会自动忽略筛选；可以回到全部文章。
+      </p>
+      <button class="pbtn focusable" data-testid="group-missing-clear" @click="clearFilter">
+        查看全部文章
+      </button>
+    </div>
+    <div v-else-if="groupsError" class="state px" data-testid="group-error">
+      <p class="state-title">分组列表读取失败，暂时无法按分组筛选。</p>
+      <p class="state-hint hint">可以重试，或用右上角的「清除」去掉分组条件。</p>
+      <button class="pbtn focusable" data-testid="group-retry" @click="retryGroups">重试</button>
+    </div>
+
+    <!-- 加载 / 错误 / 空态 -->
+    <div v-else-if="listLoading && !pagePosts.length" class="state px">
       <span class="blink">▌</span> 读取文章中 …
     </div>
-    <div v-else-if="!filtered.length" class="state px">
+    <div
+      v-else-if="content.postsError && !pagePosts.length"
+      class="state px"
+      data-testid="list-error"
+    >
+      <p class="state-title">文章读取失败：{{ content.postsError }}</p>
+      <p class="state-hint hint">检查网络或稍后重试；当前筛选条件保持不变。</p>
+      <button class="pbtn focusable" data-testid="list-retry" @click="retryList">重试</button>
+    </div>
+    <div v-else-if="!pagePosts.length" class="state px">
       <p class="state-title">这个条件下一篇文章都没有。</p>
       <p class="state-hint hint">换个分组或标签，或者点右上角的「清除」。</p>
     </div>

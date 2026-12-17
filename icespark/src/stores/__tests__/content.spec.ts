@@ -243,7 +243,7 @@ describe('content store loadPosts', () => {
 
     await store.loadPosts(12)
 
-    expect(mocks.fetchPosts).toHaveBeenCalledWith(12)
+    expect(mocks.fetchPosts).toHaveBeenCalledWith({ limit: 12, skip: 0 })
     expect(store.posts.map((p) => p.id)).toEqual(['p-1'])
     expect(store.total).toBe(1)
     expect(store.dataSource).toBe('live')
@@ -264,8 +264,8 @@ describe('content store loadPosts', () => {
   it('竞态：后发请求胜出，先发后到的结果与失败都不覆盖', async () => {
     const first = deferred<{ items: PostListItem[]; total: number }>()
     const second = deferred<{ items: PostListItem[]; total: number }>()
-    mocks.fetchPosts.mockImplementation((limit: number) =>
-      limit === 12 ? first.promise : second.promise,
+    mocks.fetchPosts.mockImplementation((options: { limit?: number }) =>
+      options.limit === 12 ? first.promise : second.promise,
     )
     const store = useContentStore()
 
@@ -280,6 +280,79 @@ describe('content store loadPosts', () => {
     expect(store.total).toBe(2)
     expect(store.dataSource).toBe('live')
     expect(store.loading).toBe(false)
+  })
+})
+
+describe('content store loadPostPage（FE-02 服务端分页）', () => {
+  it('把 skip/limit/groupId/tag 传给后端，写入 items 与 total 并标 live', async () => {
+    mocks.fetchPosts.mockResolvedValue({
+      items: [item({ id: 'p-9', title: '第二页' })],
+      total: 70,
+    })
+    const store = useContentStore()
+
+    await store.loadPostPage({ skip: 4, limit: 4, groupId: 'g-1', tag: '像素' })
+
+    expect(mocks.fetchPosts).toHaveBeenCalledWith({
+      skip: 4,
+      limit: 4,
+      groupId: 'g-1',
+      tag: '像素',
+    })
+    expect(store.posts.map((p) => p.id)).toEqual(['p-9'])
+    expect(store.total).toBe(70)
+    expect(store.dataSource).toBe('live')
+    expect(store.postsError).toBe('')
+    expect(store.postsLoading).toBe(false)
+  })
+
+  it('开始新请求先清空上一页；竞态的旧响应不覆盖最新结果', async () => {
+    const first = deferred<{ items: PostListItem[]; total: number }>()
+    const second = deferred<{ items: PostListItem[]; total: number }>()
+    mocks.fetchPosts
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
+    const store = useContentStore()
+
+    const firstLoad = store.loadPostPage({ skip: 0, limit: 4, groupId: 'g-1' })
+    expect(store.posts).toEqual([])
+    expect(store.total).toBe(0)
+    expect(store.postsLoading).toBe(true)
+
+    const secondLoad = store.loadPostPage({ skip: 4, limit: 4, groupId: 'g-2' })
+    expect(store.postsLoading).toBe(true)
+    second.resolve({ items: [item({ id: 'p-new' })], total: 9 })
+    await secondLoad
+    expect(store.posts.map((p) => p.id)).toEqual(['p-new'])
+    expect(store.total).toBe(9)
+    expect(store.postsLoading).toBe(false)
+
+    first.resolve({ items: [item({ id: 'p-old' })], total: 5 })
+    await firstLoad
+    expect(store.posts.map((p) => p.id)).toEqual(['p-new'])
+    expect(store.total).toBe(9)
+    expect(store.dataSource).toBe('live')
+    expect(store.postsLoading).toBe(false)
+  })
+
+  it('失败落空并写 postsError；重试成功后清空错误', async () => {
+    mocks.fetchPosts
+      .mockRejectedValueOnce(new ApiError(500, '/api/posts/', null, '列表挂了'))
+      .mockResolvedValueOnce({ items: [item({ id: 'p-ok' })], total: 1 })
+    const store = useContentStore()
+
+    await store.loadPostPage({ skip: 0, limit: 4 })
+    expect(store.posts).toEqual([])
+    expect(store.total).toBe(0)
+    expect(store.dataSource).toBe('demo')
+    expect(store.postsError).toBe('列表挂了')
+    expect(store.postsLoading).toBe(false)
+
+    await store.loadPostPage({ skip: 0, limit: 4 })
+    expect(store.posts.map((p) => p.id)).toEqual(['p-ok'])
+    expect(store.dataSource).toBe('live')
+    expect(store.postsError).toBe('')
+    expect(mocks.fetchPosts).toHaveBeenCalledTimes(2)
   })
 })
 

@@ -58,9 +58,12 @@ const postError = ref<'missing' | 'error' | null>(null)
    * 于是 `loading` 会退化成「有没有请求发生过」，而不是「现在有没有请求在飞」。
    */
   const pending = ref(0)
+  const postsLoading = ref(false)
 
   /** 是否有请求在飞 */
   const loading = computed(() => pending.value > 0)
+  /** 最近一次文章列表请求的失败原文（成功或开始新请求时清空） */
+  const postsError = ref('')
 
   /** 评论是否还有下一页可加载（已加载的顶层条数 < 后端 total） */
   const commentsHasMore = computed(() => comments.value.length < commentsTotal.value)
@@ -108,22 +111,68 @@ const postError = ref<'missing' | 'error' | null>(null)
   let postsSeq = 0
   let postSeq = 0
 
-  /** 文章列表（首页 3 条、列表页 60 条；默认 24 与样机一致） */
+  /** 首页预览：只取前 limit 条（默认 24 与样机一致）；列表页改走 loadPostPage */
   async function loadPosts(limit = 24): Promise<void> {
     const seq = ++postsSeq
+    postsLoading.value = true
+    posts.value = []
+    total.value = 0
+    postsError.value = ''
     await track(async () => {
       try {
-        const d = await fetchPosts(limit)
+        const d = await fetchPosts({ limit, skip: 0 })
         if (seq !== postsSeq) return
         posts.value = d.items || []
         total.value = d.total || 0
         sources.posts = 'live'
-      } catch {
+      } catch (error) {
         if (seq !== postsSeq) return
         // 样机这里回退 DEMO_POSTS；正式版没有样张 → 空数据 + demo
         posts.value = []
         total.value = 0
         sources.posts = 'demo'
+        postsError.value = failureMessage(error, '文章加载失败，请稍后再试')
+      } finally {
+        if (seq === postsSeq) postsLoading.value = false
+      }
+    })
+  }
+
+  /**
+   * 列表页的服务端分页/筛选加载。旧请求的响应由 postsSeq 丢弃；
+   * 失败时保留 postsError 供页面显示错误态 + 重试（dataSource 同步标 demo）。
+   */
+  async function loadPostPage(query: {
+    skip: number
+    limit: number
+    groupId?: string
+    tag?: string
+  }): Promise<void> {
+    const seq = ++postsSeq
+    postsLoading.value = true
+    posts.value = []
+    total.value = 0
+    postsError.value = ''
+    await track(async () => {
+      try {
+        const d = await fetchPosts({
+          skip: query.skip,
+          limit: query.limit,
+          groupId: query.groupId,
+          tag: query.tag,
+        })
+        if (seq !== postsSeq) return
+        posts.value = d.items || []
+        total.value = d.total || 0
+        sources.posts = 'live'
+      } catch (error) {
+        if (seq !== postsSeq) return
+        posts.value = []
+        total.value = 0
+        sources.posts = 'demo'
+        postsError.value = failureMessage(error, '文章列表加载失败，请稍后再试')
+      } finally {
+        if (seq === postsSeq) postsLoading.value = false
       }
     })
   }
@@ -319,6 +368,8 @@ const postError = ref<'missing' | 'error' | null>(null)
   return {
     posts,
     total,
+    postsError,
+    postsLoading,
     stats,
     post,
     postError,
@@ -338,6 +389,7 @@ const postError = ref<'missing' | 'error' | null>(null)
     statsSource,
     linksSource,
     loadPosts,
+    loadPostPage,
     loadPost,
     loadMoreComments,
     insertComment,

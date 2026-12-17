@@ -42,13 +42,22 @@
  * 外壳的 ESC 分支见到它直接让位（`App.vue` 的 `inModal`），页面再不吃这个键，ESC 就成了
  * **死键**。§28.4 里那句「ESC 不消费」指的是基础态，页面级模态是既有先例的例外，已在 §28.9 记明。
  */
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { ApiError } from '@/api/client'
 import { postKey, shortDate } from '@/api/format'
 import { createGroup } from '@/api/groups'
-import { createPost, deletePost, fetchMyPosts, fetchPost, updatePost } from '@/api/posts'
+import {
+  MY_POSTS_PAGE_SIZE,
+  appendUniquePosts,
+  createPost,
+  deletePost,
+  fetchMyPosts,
+  fetchPost,
+  nextMyPostsPage,
+  updatePost,
+} from '@/api/posts'
 import { groupsResource, statsResource, tagsResource } from '@/api/resources'
 import type { Group, Post, PostListItem } from '@/api/types'
 import { isImageFile, MAX_IMAGE_BYTES, uploadImage } from '@/api/upload'
@@ -72,8 +81,8 @@ import {
   createSaveLane,
   decideSave,
   mergeSavedPost,
-  MY_POSTS_LIMIT,
   takeQueuedSave,
+  toListPreview,
 } from '@/views/writeSave'
 
 const route = useRoute()
@@ -95,12 +104,25 @@ const groups = ref<Group[]>([])
 const activeGroupId = ref('')
 const groupNote = ref('')
 
-const myPosts = ref<PostListItem[]>([])
 type LoadState = 'loading' | 'ready' | 'empty' | 'error'
+type DocsTab = 'published' | 'draft'
+
+interface DocsTabState {
+  items: PostListItem[]
+  total: number
+  loadingMore: boolean
+  moreError: string
+}
+
+/** 文稿面板按「状态 × 分组」由服务端筛选/分页：两个页签各存一页缓存与总数 */
+const docsByTab = reactive<Record<DocsTab, DocsTabState>>({
+  published: { items: [], total: 0, loadingMore: false, moreError: '' },
+  draft: { items: [], total: 0, loadingMore: false, moreError: '' },
+})
 const docsState = ref<LoadState>('loading')
 const docsError = ref('')
 /** 文稿面板的两个小节（照旧版：文章 / 草稿） */
-const docsTab = ref<'published' | 'draft'>('published')
+const docsTab = ref<DocsTab>('published')
 
 /** 新建分组的输入框（面板内就地展开，不弹第二个框） */
 const newGroupOpen = ref(false)
@@ -108,26 +130,19 @@ const newGroupName = ref('')
 
 const activeGroup = computed(() => groups.value.find((g) => g.id === activeGroupId.value) ?? null)
 
-/**
- * 当前分组下的篇目。
- *
- * ⚠️ 只能按 **`group_name`** 过滤：`GET /api/posts/my` 返回的是 `PostListItem`，
- * 契约里它**没有 `group_id`**（只有 `group_name`）。旧前端也因此按名字过滤。
- * 代价是分组改名后老文章会掉出列表 —— 这是**契约的字段缺口**，不是本页能修的；
- * 已写进 §28.9 的交付记录（要修得先给 `PostListItem` 加 `group_id`）。
- */
-const docsInGroup = computed(() => {
-  const g = activeGroup.value
-  const list = myPosts.value.filter((p) => (g ? p.group_name === g.name : true))
-  return list.filter((p) => (docsTab.value === 'draft' ? p.status === 'draft' : p.status !== 'draft'))
-})
+/** 当前分组 + 当前页签下已加载的篇目（按 group_id 由服务端筛选，不再按 group_name 内存过滤） */
+const docsInGroup = computed(() => docsByTab[docsTab.value].items)
+const docsTotal = computed(() => docsByTab[docsTab.value].total)
+const docsHasMore = computed(() => docsInGroup.value.length < docsTotal.value)
+const docsMoreLoading = computed(() => docsByTab[docsTab.value].loadingMore)
+const docsMoreError = computed(() => docsByTab[docsTab.value].moreError)
 
-/** 已发布 / 草稿各自的条数（分节上的数字，来自当前分组那一批） */
-function countIn(status: 'published' | 'draft'): number {
-  const g = activeGroup.value
-  return myPosts.value.filter(
-    (p) => (g ? p.group_name === g.name : true) && (status === 'draft' ? p.status === 'draft' : p.status !== 'draft'),
-  ).length
+/** 打开文稿面板时目标稿子还没随分页到位：等对应页签加载完再补一次光标对齐 */
+let pendingDocsFocus = false
+
+/** 已发布 / 草稿各自的条数（来自服务端 total，覆盖超过 100 条的规模） */
+function countIn(status: DocsTab): number {
+  return docsByTab[status].total
 }
 
 /* ══════════════════════ 当前文稿 ══════════════════════ */
@@ -325,33 +340,126 @@ function invalidatePostCaches(): void {
 
 let docsSeq = 0
 
+function previewOf(saved: Post, previous?: PostListItem): PostListItem {
+  return {
+    ...toListPreview(saved, previous),
+    group_id: saved.group_id ?? null,
+    like_count: previous?.like_count ?? 0,
+  }
+}
+
 async function loadDocs(): Promise<void> {
   const seq = ++docsSeq
+  const groupId = activeGroupId.value || undefined
   docsState.value = 'loading'
   docsError.value = ''
+  docsByTab.published.loadingMore = false
+  docsByTab.draft.loadingMore = false
+  docsByTab.published.moreError = ''
+  docsByTab.draft.moreError = ''
   try {
-    const res = await fetchMyPosts(MY_POSTS_LIMIT)
+    const [publishedRes, draftRes] = await Promise.all([
+      fetchMyPosts({ status: 'published', groupId, skip: 0, limit: MY_POSTS_PAGE_SIZE }),
+      fetchMyPosts({ status: 'draft', groupId, skip: 0, limit: MY_POSTS_PAGE_SIZE }),
+    ])
     if (seq !== docsSeq) return
-    myPosts.value = res?.items ?? []
-    docsState.value = myPosts.value.length ? 'ready' : 'empty'
+    docsByTab.published.items = publishedRes?.items ?? []
+    docsByTab.published.total = publishedRes?.total ?? 0
+    docsByTab.draft.items = draftRes?.items ?? []
+    docsByTab.draft.total = draftRes?.total ?? 0
+    docsState.value =
+      docsByTab.published.total + docsByTab.draft.total > 0 ? 'ready' : 'empty'
   } catch (err) {
     if (seq !== docsSeq) return
+    docsByTab.published.items = []
+    docsByTab.published.total = 0
+    docsByTab.draft.items = []
+    docsByTab.draft.total = 0
     docsError.value = detailOf(err)
     docsState.value = 'error'
   }
 }
 
+async function loadMoreDocs(): Promise<void> {
+  const tab = docsTab.value
+  const state = docsByTab[tab]
+  if (state.loadingMore) return
+  const query = nextMyPostsPage({
+    status: tab,
+    groupId: activeGroupId.value || undefined,
+    loaded: state.items.length,
+    total: state.total,
+  })
+  if (!query) return
+  const seq = docsSeq
+  state.loadingMore = true
+  state.moreError = ''
+  try {
+    const res = await fetchMyPosts(query)
+    if (seq !== docsSeq) return
+    state.items = appendUniquePosts(state.items, res?.items ?? [])
+    state.total = res?.total ?? state.total
+  } catch (err) {
+    if (seq !== docsSeq) return
+    state.moreError = detailOf(err)
+  } finally {
+    if (seq === docsSeq) state.loadingMore = false
+  }
+}
+
+function selectDocsGroup(id: string): void {
+  if (activeGroupId.value === id) return
+  activeGroupId.value = id
+  void loadDocs()
+}
+
 async function syncSavedPost(saved: Post, created: boolean): Promise<void> {
-  if (docsState.value === 'ready' || docsState.value === 'empty') {
-    myPosts.value = mergeSavedPost(myPosts.value, saved, {
-      created,
-      limit: MY_POSTS_LIMIT,
-    })
-    docsState.value = myPosts.value.length ? 'ready' : 'empty'
-    docsError.value = ''
+  if (docsState.value === 'error') {
+    await loadDocs()
     return
   }
-  await loadDocs()
+  const target: DocsTab = saved.status === 'draft' ? 'draft' : 'published'
+  const inFilter = !activeGroupId.value || saved.group_id === activeGroupId.value
+
+  let previous: PostListItem | undefined
+  let prevTab: DocsTab | null = null
+  let prevIndex = -1
+  for (const tab of ['published', 'draft'] as DocsTab[]) {
+    const idx = docsByTab[tab].items.findIndex((p) => p.id === saved.id)
+    if (idx >= 0) {
+      previous = docsByTab[tab].items[idx]
+      prevTab = tab
+      prevIndex = idx
+      docsByTab[tab].items = docsByTab[tab].items.filter((p) => p.id !== saved.id)
+    }
+  }
+
+  if (!inFilter) {
+    if (prevTab) docsByTab[prevTab].total = Math.max(0, docsByTab[prevTab].total - 1)
+    return
+  }
+
+  if (prevTab === target) {
+    const next = docsByTab[target].items.slice()
+    next.splice(Math.min(Math.max(prevIndex, 0), next.length), 0, previewOf(saved, previous))
+    docsByTab[target].items = next
+  } else if (prevTab) {
+    docsByTab[prevTab].total = Math.max(0, docsByTab[prevTab].total - 1)
+    docsByTab[target].total += 1
+    docsByTab[target].items = mergeSavedPost(docsByTab[target].items, saved, {
+      created: true,
+      limit: docsByTab[target].items.length + 1,
+    }).map((item) => (item.id === saved.id ? previewOf(saved, previous) : item))
+  } else if (created) {
+    docsByTab[target].total += 1
+    docsByTab[target].items = mergeSavedPost(docsByTab[target].items, saved, {
+      created: true,
+      limit: docsByTab[target].items.length + 1,
+    }).map((item) => (item.id === saved.id ? previewOf(saved) : item))
+  }
+  docsState.value =
+    docsByTab.published.total + docsByTab.draft.total > 0 ? 'ready' : 'empty'
+  docsError.value = ''
 }
 
 /** 把一篇取回来的稿子填进表单（`fetchPost` 给的是完整模型，只有它带 `content`） */
@@ -823,6 +931,7 @@ async function runCreateGroup(): Promise<void> {
     await loadGroups(true)
     activeGroupId.value = created.id
     postGroupId.value = created.id
+    void loadDocs()
     if (!postId.value) snapshot.value = fingerprint()
   } catch (err) {
     groupNote.value = detailOf(err)
@@ -848,7 +957,11 @@ function openPanel(which: Panel): void {
      * 光标也跟着落到那一篇上（`navStartKey`）。
      */
     if (postId.value) {
-      activeGroupId.value = postGroupId.value ?? ''
+      const nextGroup = postGroupId.value ?? ''
+      if (activeGroupId.value !== nextGroup) {
+        activeGroupId.value = nextGroup
+        void loadDocs()
+      }
       docsTab.value = status.value === 'draft' ? 'draft' : 'published'
     }
   }
@@ -868,6 +981,9 @@ function openPanel(which: Panel): void {
     // 光标也要有个起点：不设的话第一下方向键只能落到"第一格"（那是页头的关闭按钮），
     // 用户得先走一趟才到得了正文区域。起点口径见 `navStartKey`。
     if (which === 'docs' || which === 'meta') setNavKey(which, navStartKey(which))
+    if (which === 'docs' && postId.value && !navElement('docs', `doc:${postId.value}`)) {
+      pendingDocsFocus = true
+    }
   })
 }
 
@@ -885,6 +1001,7 @@ function pickPanel(which: Panel): void {
 function closePanel(): void {
   if (!panel.value) return
   panel.value = null
+  pendingDocsFocus = false
   // 焦点可能正落在预览体上：面板一卸载那个节点就没了，焦点会掉到 `body` ——
   // 键盘事件只沿当前焦点的祖先链冒泡，掉到 body 之后整块键盘当场失灵（§21 同一条坑）
   focusShellRoot()
@@ -1064,6 +1181,25 @@ function navElement(which: Panel, key: string | null): HTMLElement | null {
   }
   return null
 }
+
+watch([docsState, docsInGroup], () => {
+  if (!pendingDocsFocus || panel.value !== 'docs') return
+  void nextTick(() => {
+    if (!pendingDocsFocus || panel.value !== 'docs') return
+    const current = docsNav.value
+    if (current && current !== 'new' && current !== 'close') {
+      pendingDocsFocus = false
+      return
+    }
+    const mine = postId.value ? navElement('docs', `doc:${postId.value}`) : null
+    if (mine && postId.value) {
+      docsNav.value = `doc:${postId.value}`
+      pendingDocsFocus = false
+    } else if (docsState.value !== 'loading') {
+      pendingDocsFocus = false
+    }
+  })
+})
 
 /**
  * 这一次方向键该从哪一格起算。
@@ -1372,12 +1508,13 @@ onMounted(async () => {
   narrow.value = mq.matches
   mq.addEventListener('change', onMqChange)
 
-  await Promise.all([loadGroups(), loadDocs()])
+  await loadGroups()
   if (routeKey.value) await openByKey(routeKey.value)
   else {
     applyQueryGroup()
     resetForm()
   }
+  await loadDocs()
 })
 
 onUnmounted(() => {
@@ -1589,7 +1726,7 @@ onUnmounted(() => {
               data-nav="grp:all"
               data-testid="write-group-all"
               @mouseenter="hoverNav('grp:all')"
-              @click="activeGroupId = ''"
+              @click="selectDocsGroup('')"
             >
               全部
             </button>
@@ -1605,7 +1742,7 @@ onUnmounted(() => {
               :data-nav="`grp:${g.id}`"
               :data-testid="`write-group-${g.id}`"
               @mouseenter="hoverNav(`grp:${g.id}`)"
-              @click="activeGroupId = g.id"
+              @click="selectDocsGroup(g.id)"
             >
               {{ g.name }}
             </button>
@@ -1712,7 +1849,23 @@ onUnmounted(() => {
                 <span class="doc-meta">{{ shortDate(d.created_at) }}</span>
               </button>
             </li>
+            <li v-if="docsHasMore">
+              <button
+                type="button"
+                class="doc focusable"
+                :class="{ 'is-focused': activeNav === 'more' }"
+                data-nav="more"
+                data-testid="write-docs-more"
+                :disabled="docsMoreLoading"
+                @mouseenter="hoverNav('more')"
+                @click="loadMoreDocs()"
+              >
+                <span class="doc-title">{{ docsMoreLoading ? '读取中…' : '加载更多' }}</span>
+                <span class="doc-meta">{{ docsInGroup.length }} / {{ docsTotal }}</span>
+              </button>
+            </li>
           </ul>
+          <p v-if="docsMoreError" class="note px is-bad">加载更多失败：{{ docsMoreError }}</p>
           <p v-if="docsState !== 'loading' && docsInGroup.length === 0" class="note px">
             {{ docsTab === 'draft' ? '这个分组还没有草稿。' : '这个分组还没有已发布的文章。' }}
           </p>

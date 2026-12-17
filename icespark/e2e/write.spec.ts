@@ -3,6 +3,7 @@ import { expect, test, type Page } from './test'
 
 import { scanViolations } from './a11y-known'
 
+import { queryPostsFixture } from './fixtures'
 import { booted, press } from './helpers'
 
 /**
@@ -143,7 +144,8 @@ async function stubApi(page: Page): Promise<Recorder> {
   await page.route(/\/api\/(groups|posts|tags)\//, async (route) => {
     const request = route.request()
     const method = request.method()
-    const path = new URL(request.url()).pathname
+    const requestUrl = new URL(request.url())
+    const path = requestUrl.pathname
     const json = (status: number, body: unknown) =>
       route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
@@ -163,7 +165,7 @@ async function stubApi(page: Page): Promise<Recorder> {
       if (path === '/api/tags/') return json(200, TAGS)
       if (path === '/api/posts/my') {
         myGets += 1
-        return json(200, { items: MY_POSTS, total: MY_POSTS.length })
+        return json(200, queryPostsFixture(MY_POSTS, requestUrl))
       }
       if (path.startsWith('/api/posts/slug/')) {
         return json(200, detail(decodeURIComponent(path.slice('/api/posts/slug/'.length))))
@@ -238,7 +240,7 @@ test('写作页：登录后深链接直接打开，外壳底栏与页面自带 h
   // 还没落库 → 没有「查看」入口
   await expect(page.locator('[data-testid="write-view"]')).toHaveCount(0)
 
-  expect(recorder.myCount()).toBe(1)
+  expect(recorder.myCount()).toBe(2)
   expect(errors).toEqual([])
 })
 
@@ -394,7 +396,7 @@ test('写作页：文稿面板按草稿 / 已发布分节，点一篇就装载�
   await expect(page.locator('[data-testid="write-content"]')).toHaveValue('# 草稿\n\n正文还很少。')
 
   // 切面板不该重新拉一遍我的文章
-  expect(recorder.myCount()).toBe(1)
+  expect(recorder.myCount()).toBe(2)
 })
 
 test('写作页：纯键盘 —— Tab 出正文到插入条、Enter 插入记法、N 开面板、方向键选稿', async ({
@@ -1398,7 +1400,7 @@ test('写作页：标题行右侧的「简介」—— 弹窗编辑、写回表�
 
 test('写作页：保存后文稿列表就地更新，不整表重拉 /api/posts/my', async ({ page }) => {
   const recorder = await openWrite(page)
-  expect(recorder.myCount()).toBe(1)
+  expect(recorder.myCount()).toBe(2)
 
   await page.fill('[data-testid="write-title"]', '就地更新的稿子')
   await page.click('[data-testid="write-save"]')
@@ -1407,10 +1409,10 @@ test('写作页：保存后文稿列表就地更新，不整表重拉 /api/posts
     /^已保存 \d{2}:\d{2}:\d{2}$/,
   )
 
-  expect(recorder.myCount()).toBe(1)
+  expect(recorder.myCount()).toBe(2)
   await page.click('[data-testid="write-open-docs"]')
   await expect(page.locator('[data-testid="write-doc-p-new"]')).toBeVisible()
-  expect(recorder.myCount()).toBe(1)
+  expect(recorder.myCount()).toBe(2)
 })
 
 test('写作页：复制文章保留简介', async ({ page }) => {
