@@ -49,6 +49,7 @@ class Post(PostBase):
     group_id: Optional[str] = None
     group_name: Optional[str] = None
     view_count: int = 0
+    like_count: int = Field(default=0, description="点赞数（likes 真实聚合）")
     created_at: datetime
     updated_at: datetime
     published_at: Optional[datetime] = None

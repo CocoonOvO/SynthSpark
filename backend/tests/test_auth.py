@@ -40,10 +40,9 @@ async def _make_user_and_login(client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_register_user_no_data(client: AsyncClient):
-    """测试注册用户但不提供数据"""
+    """未认证调用注册接口：鉴权先于请求体校验返回 401（注册已改为仅超管可用）"""
     response = await client.post("/api/auth/register", json={})
-    # 应该返回422验证错误
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
 
 @pytest.mark.asyncio

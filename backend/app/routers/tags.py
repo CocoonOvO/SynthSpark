@@ -73,6 +73,8 @@ async def list_tags(
         # 数据库故障不降级、不空列表，按 503 向上抛
         raise
     except Exception as e:
+        if is_database_error(e):
+            raise
         # 非数据库故障的统计 SQL 问题（例如旧库缺 post_tags）：退回缓存列，不让列表整页空掉
         logger.warning("[标签列表] 实时统计失败，回退缓存列: %s", redact_secrets(str(e)))
 

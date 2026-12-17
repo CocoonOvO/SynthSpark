@@ -516,16 +516,272 @@ class SQLiteBizAdapter(BaseAdapter):
             )
 
     async def init_schema(self) -> None:
-        """初始化所有业务表并执行幂等迁移与索引补建"""
+        """初始化所有业务表并执行幂等迁移、索引补建、点赞唯一约束与计数对账"""
         for table in self.ALL_TABLES:
             await self.create_table(table)
         await self._migrate_schema()
         await self.ensure_indexes()
+        await self.ensure_likes_unique_constraints()
+        await self.reconcile_like_counts()
+
+    async def ensure_likes_unique_constraints(self) -> None:
+        """
+        幂等保障点赞唯一性：先清理历史重复点赞，再建部分唯一索引
+        （SQLite 支持带 WHERE 的部分唯一索引；可重复执行）
+        """
+        try:
+            async with self.transaction():
+                await self._execute("""
+                    DELETE FROM likes
+                    WHERE user_id IS NOT NULL AND rowid NOT IN (
+                        SELECT MIN(rowid) FROM likes
+                        WHERE user_id IS NOT NULL GROUP BY post_id, user_id
+                    )
+                """)
+                await self._execute("""
+                    DELETE FROM likes
+                    WHERE anonymous_token IS NOT NULL AND rowid NOT IN (
+                        SELECT MIN(rowid) FROM likes
+                        WHERE anonymous_token IS NOT NULL GROUP BY post_id, anonymous_token
+                    )
+                """)
+                await self._execute("""
+                    CREATE UNIQUE INDEX IF NOT EXISTS uq_likes_post_user
+                    ON likes (post_id, user_id) WHERE user_id IS NOT NULL
+                """)
+                await self._execute("""
+                    CREATE UNIQUE INDEX IF NOT EXISTS uq_likes_post_anonymous_token
+                    ON likes (post_id, anonymous_token) WHERE anonymous_token IS NOT NULL
+                """)
+        except Exception as e:
+            logger.warning("[SQLite][点赞唯一约束迁移] 失败: %s", redact_secrets(str(e)))
+
+    async def reconcile_like_counts(self) -> dict[str, Any]:
+        """按 likes 真实聚合对账/重建 posts.like_count 缓存列（仅更新不一致行，幂等）"""
+        async with self.transaction():
+            await self._execute("""
+                UPDATE posts
+                SET like_count = (SELECT COUNT(*) FROM likes WHERE likes.post_id = posts.id)
+                WHERE like_count IS NOT (SELECT COUNT(*) FROM likes WHERE likes.post_id = posts.id)
+            """)
+        return {"success": True}
+
+    async def _recompute_group_count(self, group_id: str) -> None:
+        """按 posts 真实行数重算 groups.post_count（含草稿；事务内调用）"""
+        await self._execute(
+            """
+            UPDATE groups
+            SET post_count = (SELECT COUNT(*) FROM posts WHERE group_id = groups.id)
+            WHERE id = ?
+            """,
+            group_id,
+        )
+
+    async def _real_like_count(self, post_id: str) -> int:
+        """真实点赞数（likes 聚合）"""
+        row = await self._fetchrow(
+            "SELECT COUNT(*) AS count FROM likes WHERE post_id = ?", post_id
+        )
+        return int(row["count"]) if row else 0
+
+    async def _sync_like_count(self, post_id: str) -> Optional[int]:
+        """按 likes 真实数同步 posts.like_count 并返回最新值（文章不存在返回 None）"""
+        await self._execute(
+            """
+            UPDATE posts
+            SET like_count = (SELECT COUNT(*) FROM likes WHERE post_id = ?)
+            WHERE id = ?
+            """,
+            post_id, post_id,
+        )
+        row = await self._fetchrow("SELECT like_count FROM posts WHERE id = ?", post_id)
+        return int(row["like_count"]) if row else None
+
+    async def get_or_create_tag(self, tag_name: str) -> dict[str, Any]:
+        """事务内幂等查找或创建标签（ON CONFLICT DO NOTHING，避免并发创建冲突）"""
+        new_id = str(uuid.uuid4())
+        async with self.transaction():
+            await self._execute(
+                "INSERT INTO tags (id, name, post_count) VALUES (?, ?, 0) ON CONFLICT(name) DO NOTHING",
+                new_id, tag_name,
+            )
+            row = await self._fetchrow("SELECT id FROM tags WHERE name = ?", tag_name)
+        if row is None:
+            raise DatabaseUnavailableError(error="创建标签失败")
+        tag_id = str(row["id"])
+        return {"success": True, "id": tag_id, "created": tag_id == new_id}
+
+    async def create_like_atomic(
+        self,
+        post_id: str,
+        *,
+        user_id: Optional[str] = None,
+        anonymous_token: Optional[str] = None,
+        like_type: str = "user",
+        ip_address: str = "",
+        daily_limit: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """原子点赞：事务串行化 + 幂等去重 + 匿名额限流同事务 + 真实计数同步"""
+        if user_id is None and anonymous_token is None:
+            raise ValueError("user_id 与 anonymous_token 至少提供一个")
+        ip_address = ip_address or "127.0.0.1"
+        try:
+            async with self.transaction():
+                post_row = await self._fetchrow("SELECT id FROM posts WHERE id = ?", post_id)
+                if post_row is None:
+                    return {
+                        "success": True, "created": False, "already_liked": False,
+                        "allowed": True, "like_count": 0, "message": "", "post_missing": True,
+                    }
+                if user_id is not None:
+                    existing = await self._fetchrow(
+                        "SELECT id FROM likes WHERE post_id = ? AND user_id = ? LIMIT 1",
+                        post_id, user_id,
+                    )
+                else:
+                    existing = await self._fetchrow(
+                        "SELECT id FROM likes WHERE post_id = ? AND anonymous_token = ? LIMIT 1",
+                        post_id, anonymous_token,
+                    )
+                if existing is not None:
+                    count = await self._sync_like_count(post_id)
+                    return {
+                        "success": True, "created": False, "already_liked": True,
+                        "allowed": True, "like_count": int(count or 0), "message": "",
+                    }
+                if anonymous_token is not None and daily_limit is not None:
+                    check = await self.check_ip_like_limit(ip_address, daily_limit)
+                    if not check.get("success"):
+                        raise DatabaseUnavailableError(
+                            error=check.get("error") or "匿名点赞限流查询失败"
+                        )
+                    if not check.get("allowed"):
+                        return {
+                            "success": True, "created": False, "already_liked": False,
+                            "allowed": False,
+                            "like_count": await self._real_like_count(post_id),
+                            "message": check.get("message", ""),
+                        }
+                await self.insert(
+                    "likes",
+                    {
+                        "post_id": post_id,
+                        "user_id": user_id,
+                        "anonymous_token": anonymous_token,
+                        "like_type": like_type,
+                        "ip_address": ip_address,
+                        "created_at": datetime.now(timezone.utc),
+                    },
+                )
+                count = await self._sync_like_count(post_id)
+                return {
+                    "success": True, "created": True, "already_liked": False,
+                    "allowed": True, "like_count": int(count or 0), "message": "",
+                }
+        except asyncpg.UniqueViolationError:
+            return {
+                "success": True, "created": False, "already_liked": True,
+                "allowed": True, "like_count": await self._real_like_count(post_id), "message": "",
+            }
+
+    async def remove_like_atomic(
+        self,
+        post_id: str,
+        *,
+        user_id: Optional[str] = None,
+        anonymous_token: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """原子取消点赞：事务内删除匹配点赞并同步真实点赞数（幂等）"""
+        async with self.transaction():
+            if user_id is not None:
+                existing = await self.find(
+                    "likes", filters={"post_id": post_id, "user_id": user_id}, limit=1
+                )
+            else:
+                existing = await self.find(
+                    "likes", filters={"post_id": post_id, "anonymous_token": anonymous_token}, limit=1
+                )
+            if not existing.get("success"):
+                raise DatabaseUnavailableError(error="查询点赞记录失败")
+            removed = False
+            for like_row in existing.get("data", []):
+                del_result = await self.delete("likes", like_row["id"])
+                if del_result.get("success"):
+                    removed = True
+            count = await self._sync_like_count(post_id)
+            if count is None:
+                count = await self._real_like_count(post_id)
+            return {"success": True, "removed": removed, "like_count": int(count)}
+
+    async def create_comment_atomic(
+        self,
+        comment_data: dict,
+        *,
+        anonymous: bool,
+        daily_limit: int = 0,
+        min_interval: int = 0,
+    ) -> dict[str, Any]:
+        """
+        原子创建评论：匿名限流检查与写入在同一事务（BEGIN IMMEDIATE 串行化）；
+        限流查询失败按数据库故障抛 503（不 fail-open）。
+        """
+        comment_payload = dict(comment_data)
+        effective_ip = comment_payload.get("ip_address") or "127.0.0.1"
+        comment_payload["ip_address"] = effective_ip
+        async with self.transaction():
+            if anonymous:
+                check = await self.check_ip_comment_limit(
+                    effective_ip, daily_limit, min_interval
+                )
+                if not check.get("success"):
+                    raise DatabaseUnavailableError(
+                        error=check.get("error") or "匿名评论限流查询失败"
+                    )
+                if not check.get("allowed"):
+                    return {
+                        "success": True,
+                        "created": False,
+                        "message": check.get("message", ""),
+                        "retry_after": check.get("retry_after", 0),
+                    }
+            result = await self.insert("comments", comment_payload)
+            if not result.get("success"):
+                raise DatabaseUnavailableError(error="创建评论失败")
+            return {
+                "success": True,
+                "created": True,
+                "id": result.get("id"),
+                "data": result.get("data"),
+            }
+
+    async def list_user_liked_posts(
+        self, user_id: str, limit: int, offset: int
+    ) -> dict[str, Any]:
+        """当前用户点赞的文章（仅存在且已发布），like_count 以 likes 真实聚合为准"""
+        rows = await self._fetch(
+            """
+            SELECT l.post_id,
+                   (SELECT COUNT(*) FROM likes l2 WHERE l2.post_id = l.post_id) AS like_count
+            FROM likes l
+            JOIN posts p ON p.id = l.post_id
+            WHERE l.user_id = ? AND p.status = 'published'
+            ORDER BY l.created_at DESC, l.id ASC
+            LIMIT ? OFFSET ?
+            """,
+            user_id, limit, offset,
+        )
+        return {
+            "success": True,
+            "data": [
+                {"post_id": str(row["post_id"]), "like_count": int(row["like_count"])}
+                for row in rows
+            ],
+        }
 
     # ========== 通用 CRUD ==========
 
     async def insert(self, table: str, data: Union[BaseModel, dict]) -> dict[str, Any]:
-        """插入数据，返回 {"success", "id", "data"}（与 PG 同形状）"""
+        """插入数据（事务内执行；文章归属分组时同事务重算该组缓存篇数）"""
         self._validate_table(table)
         if isinstance(data, BaseModel):
             data_dict = data.model_dump(exclude_unset=True)
@@ -543,15 +799,17 @@ class SQLiteBizAdapter(BaseAdapter):
         columns = list(data_dict.keys())
         placeholders = ", ".join(["?" for _ in columns])
         query = f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})"
-        try:
-            await self._execute(query, *data_dict.values())
-        except sqlite3.IntegrityError as e:
-            # 唯一约束冲突对齐 PG 异常类型，便于上层（如 slug 冲突处理）统一捕获
-            if "UNIQUE constraint failed" in str(e):
-                raise asyncpg.UniqueViolationError(str(e)) from e
-            raise
-
-        row = await self._fetchrow(f"SELECT * FROM {table} WHERE id = ?", data_dict["id"])
+        async with self.transaction():
+            try:
+                await self._execute(query, *data_dict.values())
+            except sqlite3.IntegrityError as e:
+                # 唯一约束冲突对齐 PG 异常类型，便于上层（如 slug 冲突处理）统一捕获
+                if "UNIQUE constraint failed" in str(e):
+                    raise asyncpg.UniqueViolationError(str(e)) from e
+                raise
+            if table == self.TABLE_POSTS and data_dict.get("group_id"):
+                await self._recompute_group_count(str(data_dict["group_id"]))
+            row = await self._fetchrow(f"SELECT * FROM {table} WHERE id = ?", data_dict["id"])
         if row is None:
             return {"success": False, "error": f"Insert failed in {table}"}
         result = self._row_to_insert_data(row)
@@ -566,7 +824,7 @@ class SQLiteBizAdapter(BaseAdapter):
         return {"success": True, "data": self._normalize_row(row)}
 
     async def update(self, table: str, id: Union[str, int], data: dict) -> dict[str, Any]:
-        """更新数据（自动更新 updated_at 的表与 PG 一致：users/posts/groups）"""
+        """更新数据（事务内执行；posts.group_id 变更/置空时重算旧组与新组缓存篇数）"""
         self._validate_table(table)
         if not data:
             return {"success": False, "error": "No data to update"}
@@ -583,19 +841,95 @@ class SQLiteBizAdapter(BaseAdapter):
         columns = list(data.keys())
         set_clause = ", ".join([f"{col} = ?" for col in columns])
         query = f"UPDATE {table} SET {set_clause} WHERE id = ?"
-        try:
-            row_count = await self._execute(query, *data.values(), id)
-        except sqlite3.IntegrityError as e:
-            if "UNIQUE constraint failed" in str(e):
-                raise asyncpg.UniqueViolationError(str(e)) from e
-            raise
-        if row_count == 0:
-            return {"success": False, "error": f"Record not found in {table}"}
+        async with self.transaction():
+            old_group_id = None
+            if table == self.TABLE_POSTS and "group_id" in data:
+                old_row = await self._fetchrow("SELECT group_id FROM posts WHERE id = ?", id)
+                if old_row is None:
+                    return {"success": False, "error": f"Record not found in {table}"}
+                old_group_id = old_row.get("group_id")
+            try:
+                row_count = await self._execute(query, *data.values(), id)
+            except sqlite3.IntegrityError as e:
+                if "UNIQUE constraint failed" in str(e):
+                    raise asyncpg.UniqueViolationError(str(e)) from e
+                raise
+            if row_count == 0:
+                return {"success": False, "error": f"Record not found in {table}"}
+            if table == self.TABLE_POSTS and "group_id" in data:
+                new_group_id = data.get("group_id")
+                if old_group_id and str(old_group_id) != str(new_group_id):
+                    await self._recompute_group_count(str(old_group_id))
+                if new_group_id:
+                    await self._recompute_group_count(str(new_group_id))
         return {"success": True, "id": str(id)}
 
     async def delete(self, table: str, id: Union[str, int]) -> dict[str, Any]:
-        """删除数据"""
+        """
+        删除数据（事务内执行）
+
+        - posts：同事务按关联递减 tags.post_count（下限 0）并重算所属 groups.post_count
+        - users：同事务清理级联删除影响到的 groups/tags 缓存与其余文章 posts.like_count
+        """
         self._validate_table(table)
+        if table == self.TABLE_POSTS:
+            async with self.transaction():
+                row = await self._fetchrow("SELECT id, group_id FROM posts WHERE id = ?", id)
+                if row is None:
+                    return {"success": False, "error": f"Record not found in {table}"}
+                group_id = row.get("group_id")
+                tag_rows = await self._fetch("SELECT tag_id FROM post_tags WHERE post_id = ?", id)
+                row_count = await self._execute("DELETE FROM posts WHERE id = ?", id)
+                if row_count == 0:
+                    return {"success": False, "error": f"Record not found in {table}"}
+                for tag_row in tag_rows:
+                    await self._execute(
+                        "UPDATE tags SET post_count = MAX(COALESCE(post_count, 0) - 1, 0) WHERE id = ?",
+                        tag_row["tag_id"],
+                    )
+                if group_id:
+                    await self._recompute_group_count(str(group_id))
+            return {"success": True, "message": f"Record deleted from {table}"}
+
+        if table == self.TABLE_USERS:
+            async with self.transaction():
+                user_row = await self._fetchrow("SELECT id FROM users WHERE id = ?", id)
+                if user_row is None:
+                    return {"success": False, "error": f"Record not found in {table}"}
+                post_rows = await self._fetch("SELECT group_id FROM posts WHERE author_id = ?", id)
+                group_ids = sorted(
+                    {str(r["group_id"]) for r in post_rows if r.get("group_id") is not None}
+                )
+                tag_rows = await self._fetch(
+                    """
+                    SELECT DISTINCT pt.tag_id AS tag_id FROM post_tags pt
+                    JOIN posts p ON p.id = pt.post_id
+                    WHERE p.author_id = ?
+                    """,
+                    id,
+                )
+                tag_ids = [str(r["tag_id"]) for r in tag_rows]
+                liked_rows = await self._fetch(
+                    "SELECT DISTINCT post_id FROM likes WHERE user_id = ?", id
+                )
+                liked_post_ids = [str(r["post_id"]) for r in liked_rows]
+                row_count = await self._execute("DELETE FROM users WHERE id = ?", id)
+                if row_count == 0:
+                    return {"success": False, "error": f"Record not found in {table}"}
+                for gid in group_ids:
+                    await self._recompute_group_count(gid)
+                for tid in tag_ids:
+                    await self._execute(
+                        "UPDATE tags SET post_count = (SELECT COUNT(*) FROM post_tags WHERE tag_id = tags.id) WHERE id = ?",
+                        tid,
+                    )
+                for pid in liked_post_ids:
+                    await self._execute(
+                        "UPDATE posts SET like_count = (SELECT COUNT(*) FROM likes WHERE post_id = posts.id) WHERE id = ?",
+                        pid,
+                    )
+            return {"success": True, "message": f"Record deleted from {table}"}
+
         row_count = await self._execute(f"DELETE FROM {table} WHERE id = ?", id)
         if row_count == 0:
             return {"success": False, "error": f"Record not found in {table}"}
@@ -1112,6 +1446,134 @@ class SQLiteBizAdapter(BaseAdapter):
 
     # ========== 搜索 ==========
 
+    SEARCH_TYPES = ("posts", "tags", "users", "groups", "comments")
+
+    async def _search_count(self, search_type: str, search_pattern: str) -> int:
+        """各搜索类型的匹配总数（单条聚合查询）"""
+        if search_type == "posts":
+            query = """
+                SELECT COUNT(*) AS count FROM posts
+                WHERE status = 'published'
+                  AND (title LIKE ? OR introduction LIKE ? OR content LIKE ?)
+            """
+            params = (search_pattern, search_pattern, search_pattern)
+        elif search_type == "tags":
+            query = "SELECT COUNT(*) AS count FROM tags WHERE name LIKE ? OR description LIKE ?"
+            params = (search_pattern, search_pattern)
+        elif search_type == "users":
+            query = """
+                SELECT COUNT(*) AS count FROM users
+                WHERE is_active = 1
+                  AND (username LIKE ? OR display_name LIKE ? OR bio LIKE ?)
+            """
+            params = (search_pattern, search_pattern, search_pattern)
+        elif search_type == "groups":
+            query = "SELECT COUNT(*) AS count FROM groups WHERE name LIKE ? OR description LIKE ?"
+            params = (search_pattern, search_pattern)
+        elif search_type == "comments":
+            query = """
+                SELECT COUNT(*) AS count FROM comments c
+                JOIN posts p ON p.id = c.post_id AND p.status = 'published'
+                WHERE c.is_deleted = 0 AND c.content LIKE ?
+            """
+            params = (search_pattern,)
+        else:
+            raise ValueError(f"无效的搜索类型: {search_type}")
+        row = await self._fetchrow(query, *params)
+        return int(row["count"]) if row else 0
+
+    async def _search_fetch(
+        self, search_type: str, search_pattern: str, limit: int, offset: int
+    ) -> List[dict]:
+        """按类型取一页搜索结果（limit/offset 精确作用于该类型）"""
+        if search_type == "posts":
+            rows = await self._fetch(
+                """
+                SELECT id, title, slug, introduction, cover_image, status,
+                       author_id, group_id, view_count, created_at, updated_at
+                FROM posts
+                WHERE status = 'published'
+                  AND (title LIKE ? OR introduction LIKE ? OR content LIKE ?)
+                ORDER BY
+                    CASE
+                        WHEN title LIKE ? THEN 1
+                        WHEN introduction LIKE ? THEN 2
+                        ELSE 3
+                    END,
+                    created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                search_pattern, search_pattern, search_pattern,
+                search_pattern, search_pattern, limit, offset,
+            )
+            results = []
+            for row in rows:
+                data = self._normalize_row(row)
+                data["slug"] = data.get("slug") or ""
+                data["status"] = data.get("status") or "published"
+                results.append(data)
+            return results
+
+        if search_type == "tags":
+            rows = await self._fetch(
+                """
+                SELECT * FROM tags
+                WHERE name LIKE ? OR description LIKE ?
+                ORDER BY post_count DESC, name ASC
+                LIMIT ? OFFSET ?
+                """,
+                search_pattern, search_pattern, limit, offset,
+            )
+            return [self._normalize_row(row) for row in rows]
+
+        if search_type == "users":
+            rows = await self._fetch(
+                """
+                SELECT id, username, display_name, avatar_url, bio, user_type,
+                       agent_model, agent_provider, created_at
+                FROM users
+                WHERE is_active = 1
+                  AND (username LIKE ? OR display_name LIKE ? OR bio LIKE ?)
+                ORDER BY created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                search_pattern, search_pattern, search_pattern, limit, offset,
+            )
+            return [self._normalize_row(row) for row in rows]
+
+        if search_type == "groups":
+            rows = await self._fetch(
+                """
+                SELECT * FROM groups
+                WHERE name LIKE ? OR description LIKE ?
+                ORDER BY post_count DESC, sort_order ASC
+                LIMIT ? OFFSET ?
+                """,
+                search_pattern, search_pattern, limit, offset,
+            )
+            return [self._normalize_row(row) for row in rows]
+
+        if search_type == "comments":
+            rows = await self._fetch(
+                """
+                SELECT c.id, c.post_id, c.author_id, c.author_email, c.ip_address,
+                       c.content, c.parent_id, c.is_deleted, c.created_at, c.updated_at,
+                       COALESCE(u.username, c.author_name) AS author_name,
+                       u.display_name AS author_display_name,
+                       u.avatar_url AS author_avatar_url
+                FROM comments c
+                JOIN posts p ON p.id = c.post_id AND p.status = 'published'
+                LEFT JOIN users u ON c.author_id = u.id
+                WHERE c.is_deleted = 0 AND c.content LIKE ?
+                ORDER BY c.created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                search_pattern, limit, offset,
+            )
+            return [self._normalize_row(row) for row in rows]
+
+        raise ValueError(f"无效的搜索类型: {search_type}")
+
     async def search(
         self,
         query: str,
@@ -1119,168 +1581,64 @@ class SQLiteBizAdapter(BaseAdapter):
         limit: int = 20,
         offset: int = 0,
     ) -> dict[str, Any]:
-        """搜索（LIKE 实现），返回结构与 PostgresAdapter 一致"""
-        empty = {"posts": [], "tags": [], "users": [], "groups": [], "comments": [], "total": 0}
+        """
+        搜索（LIKE 实现），返回结构与 PostgresAdapter 一致
+
+        - 单类型：limit/offset 精确作用于该类型，total 为该类型匹配总数
+        - type=all：按 posts → tags → users → groups → comments 合并成一个结果流，
+          limit/offset 作用于合并流，total 为各类型匹配总数之和（与合并分页自洽）
+        """
+        empty = {
+            "posts": [], "tags": [], "users": [], "groups": [], "comments": [], "total": 0,
+        }
         if not query or not query.strip():
             return {"success": True, "data": empty}
+        if search_type != "all" and search_type not in self.SEARCH_TYPES:
+            return {"success": True, "data": empty}
 
-        pattern = f"%{query.strip()}%"
-        results = {"posts": [], "tags": [], "users": [], "groups": [], "comments": [], "total": 0}
-        remaining_limit = limit
-
+        search_pattern = f"%{query.strip()}%"
+        results = {
+            "posts": [], "tags": [], "users": [], "groups": [], "comments": [], "total": 0,
+        }
         try:
-            # 搜索文章（仅已发布）
-            if search_type in ["all", "posts"] and remaining_limit > 0:
-                posts_rows = await self._fetch(
-                    """
-                    SELECT id, title, slug, introduction, cover_image, status,
-                           author_id, group_id, view_count, created_at, updated_at
-                    FROM posts
-                    WHERE status = 'published'
-                      AND (title LIKE ? OR introduction LIKE ? OR content LIKE ?)
-                    ORDER BY
-                        CASE
-                            WHEN title LIKE ? THEN 1
-                            WHEN introduction LIKE ? THEN 2
-                            ELSE 3
-                        END,
-                        created_at DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                    pattern, pattern, pattern, pattern, pattern, remaining_limit, offset,
-                )
-                for row in posts_rows:
-                    if search_type == "all" and len(results["posts"]) >= remaining_limit:
-                        break
-                    data = self._normalize_row(row)
-                    data["slug"] = data.get("slug", "")
-                    data["status"] = data.get("status", "published")
-                    results["posts"].append(data)
-                if search_type == "all":
-                    remaining_limit -= len(results["posts"])
-                count_row = await self._fetchrow(
-                    """
-                    SELECT COUNT(*) AS count FROM posts
-                    WHERE status = 'published'
-                      AND (title LIKE ? OR introduction LIKE ? OR content LIKE ?)
-                    """,
-                    pattern, pattern, pattern,
-                )
-                results["total"] += int(count_row["count"]) if count_row else 0
+            if search_type == "all":
+                counts = {}
+                for item_type in self.SEARCH_TYPES:
+                    counts[item_type] = await self._search_count(item_type, search_pattern)
+                results["total"] = sum(counts.values())
+                if limit <= 0:
+                    return {"success": True, "data": results}
 
-            # 搜索标签
-            if search_type in ["all", "tags"] and remaining_limit > 0:
-                tags_rows = await self._fetch(
-                    """
-                    SELECT * FROM tags
-                    WHERE name LIKE ? OR description LIKE ?
-                    ORDER BY post_count DESC, name ASC
-                    LIMIT ? OFFSET ?
-                    """,
-                    pattern, pattern, remaining_limit, offset,
-                )
-                for row in tags_rows:
-                    if search_type == "all" and len(results["tags"]) >= remaining_limit:
+                skip = offset
+                remaining = limit
+                for item_type in self.SEARCH_TYPES:
+                    if remaining <= 0:
                         break
-                    results["tags"].append(self._normalize_row(row))
-                if search_type == "all":
-                    remaining_limit -= len(results["tags"])
-                count_row = await self._fetchrow(
-                    "SELECT COUNT(*) AS count FROM tags WHERE name LIKE ? OR description LIKE ?",
-                    pattern, pattern,
-                )
-                results["total"] += int(count_row["count"]) if count_row else 0
+                    type_total = counts[item_type]
+                    if type_total <= 0:
+                        continue
+                    if skip >= type_total:
+                        skip -= type_total
+                        continue
+                    take = min(remaining, type_total - skip)
+                    if take <= 0:
+                        continue
+                    rows = await self._search_fetch(item_type, search_pattern, take, skip)
+                    results[item_type] = rows[:take]
+                    remaining -= len(results[item_type])
+                    skip = 0
+                return {"success": True, "data": results}
 
-            # 搜索用户
-            if search_type in ["all", "users"] and remaining_limit > 0:
-                users_rows = await self._fetch(
-                    """
-                    SELECT id, username, display_name, avatar_url, bio, user_type,
-                           agent_model, agent_provider, created_at
-                    FROM users
-                    WHERE is_active = 1
-                      AND (username LIKE ? OR display_name LIKE ? OR bio LIKE ?)
-                    ORDER BY created_at DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                    pattern, pattern, pattern, remaining_limit, offset,
+            total = await self._search_count(search_type, search_pattern)
+            results["total"] = total
+            if total > 0 and limit > 0:
+                results[search_type] = await self._search_fetch(
+                    search_type, search_pattern, limit, offset
                 )
-                for row in users_rows:
-                    if search_type == "all" and len(results["users"]) >= remaining_limit:
-                        break
-                    results["users"].append(self._normalize_row(row))
-                if search_type == "all":
-                    remaining_limit -= len(results["users"])
-                count_row = await self._fetchrow(
-                    """
-                    SELECT COUNT(*) AS count FROM users
-                    WHERE is_active = 1
-                      AND (username LIKE ? OR display_name LIKE ? OR bio LIKE ?)
-                    """,
-                    pattern, pattern, pattern,
-                )
-                results["total"] += int(count_row["count"]) if count_row else 0
-
-            # 搜索分组
-            if search_type in ["all", "groups"] and remaining_limit > 0:
-                groups_rows = await self._fetch(
-                    """
-                    SELECT * FROM groups
-                    WHERE name LIKE ? OR description LIKE ?
-                    ORDER BY post_count DESC, sort_order ASC
-                    LIMIT ? OFFSET ?
-                    """,
-                    pattern, pattern, remaining_limit, offset,
-                )
-                for row in groups_rows:
-                    if search_type == "all" and len(results["groups"]) >= remaining_limit:
-                        break
-                    results["groups"].append(self._normalize_row(row))
-                if search_type == "all":
-                    remaining_limit -= len(results["groups"])
-                count_row = await self._fetchrow(
-                    "SELECT COUNT(*) AS count FROM groups WHERE name LIKE ? OR description LIKE ?",
-                    pattern, pattern,
-                )
-                results["total"] += int(count_row["count"]) if count_row else 0
-
-            # 搜索评论（仅已发布文章下的未删除评论；匿名评论回退 author_name）
-            if search_type in ["all", "comments"] and remaining_limit > 0:
-                comments_rows = await self._fetch(
-                    """
-                    SELECT c.id, c.post_id, c.author_id, c.author_email, c.ip_address,
-                           c.content, c.parent_id, c.is_deleted, c.created_at, c.updated_at,
-                           COALESCE(u.username, c.author_name) AS author_name,
-                           u.display_name AS author_display_name,
-                           u.avatar_url AS author_avatar_url
-                    FROM comments c
-                    JOIN posts p ON p.id = c.post_id AND p.status = 'published'
-                    LEFT JOIN users u ON c.author_id = u.id
-                    WHERE c.is_deleted = 0 AND c.content LIKE ?
-                    ORDER BY c.created_at DESC
-                    LIMIT ? OFFSET ?
-                    """,
-                    pattern, remaining_limit, offset,
-                )
-                for row in comments_rows:
-                    if search_type == "all" and len(results["comments"]) >= remaining_limit:
-                        break
-                    results["comments"].append(self._normalize_row(row))
-                if search_type == "all":
-                    remaining_limit -= len(results["comments"])
-                count_row = await self._fetchrow(
-                    """
-                    SELECT COUNT(*) AS count FROM comments c
-                    JOIN posts p ON p.id = c.post_id AND p.status = 'published'
-                    WHERE c.is_deleted = 0 AND c.content LIKE ?
-                    """,
-                    pattern,
-                )
-                results["total"] += int(count_row["count"]) if count_row else 0
-
             return {"success": True, "data": results}
         except Exception as e:
-            return {"success": False, "error": f"搜索失败: {str(e)}"}
+            logger.warning("[SQLite][搜索] 失败: %s", redact_secrets(str(e)))
+            return {"success": False, "error": f"搜索失败: {redact_secrets(str(e))}"}
 
     async def get_search_suggestions(
         self, search_pattern: str, limit: int = 10
@@ -1353,9 +1711,9 @@ class SQLiteBizAdapter(BaseAdapter):
             row = await self._fetchrow(
                 """
                 SELECT
-                    (SELECT COUNT(*) FROM users WHERE user_type = 'agent') AS agent_count,
-                    (SELECT COUNT(*) FROM posts) AS post_count,
-                    (SELECT COALESCE(SUM(view_count), 0) FROM posts) AS total_views
+                    (SELECT COUNT(*) FROM users WHERE user_type = 'agent' AND is_active = 1) AS agent_count,
+                    (SELECT COUNT(*) FROM posts WHERE status = 'published') AS post_count,
+                    (SELECT COALESCE(SUM(view_count), 0) FROM posts WHERE status = 'published') AS total_views
                 """
             )
             return {
@@ -1367,7 +1725,8 @@ class SQLiteBizAdapter(BaseAdapter):
                 },
             }
         except Exception as e:
-            return {"success": False, "error": f"获取统计数据失败: {str(e)}"}
+            logger.warning("[统计] 获取摘要失败: %s", redact_secrets(str(e)))
+            return {"success": False, "error": f"获取统计数据失败: {redact_secrets(str(e))}"}
 
     @staticmethod
     def _adapt_sql_params(query: str, params: tuple) -> tuple:

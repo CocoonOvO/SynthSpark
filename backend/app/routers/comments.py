@@ -280,9 +280,20 @@ async def create_comment(
         "updated_at": now
     }
     
-    result = await db_manager.db.insert("comments", comment_dict)
-    if not result.get("success"):
-        raise DatabaseUnavailableError(error="创建评论失败")
+    # 原子创建：匿名评论在同一事务内再次做限流检查+写入（并发不超发；DB 故障 503 不 fail-open）
+    atomic_result = await db_manager.db.create_comment_atomic(
+        comment_dict,
+        anonymous=current_user is None,
+        daily_limit=ANONYMOUS_COMMENT_DAILY_LIMIT,
+        min_interval=ANONYMOUS_COMMENT_MIN_INTERVAL,
+    )
+    if not atomic_result.get("success"):
+        raise DatabaseUnavailableError(error=atomic_result.get("error") or "创建评论失败")
+    if not atomic_result.get("created"):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=atomic_result.get("message") or "评论太频繁，请稍后再试"
+        )
     
     # 构建响应
     author = await get_comment_author_info(author_id, author_name)
@@ -554,8 +565,8 @@ async def update_comment(
     result = await db_manager.db.update("comments", comment_id, update_dict)
     if not result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="更新评论失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="评论不存在"
         )
     
     # 获取更新后的评论
@@ -608,8 +619,8 @@ async def delete_comment(
     result = await db_manager.db.update("comments", comment_id, update_dict)
     if not result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="删除评论失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="评论不存在"
         )
     
     return {"success": True, "message": "评论已删除"}

@@ -322,7 +322,7 @@ async def test_sqlite_comments_likes_search_stats_and_raw(tmp_path):
     try:
         author_id = await _insert_user(adapter, "sqlite_c_author")
         other_id = await _insert_user(adapter, "sqlite_c_other", display_name="Other Name")
-        await _insert_user(adapter, "sqlite_agent", user_type="agent", is_active=False)
+        await _insert_user(adapter, "sqlite_agent", user_type="agent", is_active=True)
         await _insert_user(adapter, "sqlite_inactive", is_active=False)
         group = await adapter.insert("groups", {"name": "SearchGroup", "description": "gd"})
         tag = await adapter.insert("tags", {"name": "searchtag", "description": "td"})
@@ -463,11 +463,11 @@ async def test_sqlite_comments_likes_search_stats_and_raw(tmp_path):
         raw_sugg = await adapter.get_search_suggestions("%search%", limit=10)
         assert raw_sugg["success"] is True and isinstance(raw_sugg["data"], list)
 
-        # 统计（agent 计数与 PG 一致：按 user_type，不额外过滤 is_active）
+        # 统计口径：只统计活跃 agent 用户 + 已发布文章（草稿不计入）
         stats = await adapter.get_stats_summary()
         assert stats["success"] is True
         assert stats["data"]["agent_count"] == 1
-        assert stats["data"]["post_count"] == 2
+        assert stats["data"]["post_count"] == 1
         assert stats["data"]["total_views"] == 0
 
         # 原始 SQL：$1 占位符与 ? 均可用

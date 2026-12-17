@@ -495,11 +495,31 @@ async def create_post(
     if post_data.get("status") == "published":
         post_data["published_at"] = now
 
-    # 创建文章（并发下唯一约束冲突兜底：显式 slug 保持 400，自动 slug 重新生成重试）
-    result = None
+    # 事务内原子创建：文章 + 标签关联 + 分组计数；任一失败整体回滚（不留半成品）
+    # 并发 slug 唯一冲突：显式 slug 保持 400，自动 slug 重新生成重试
+    tag_names = list(dict.fromkeys(post.tags or []))
     for attempt in range(5):
         try:
-            result = await db_manager.db.insert("posts", post_data)
+            async with db_manager.db.transaction():
+                insert_result = await db_manager.db.insert("posts", post_data)
+                if not insert_result or not insert_result.get("success"):
+                    raise DatabaseUnavailableError(error="创建文章失败")
+
+                # 添加标签关联（查找或创建标签 + 关联 + 计数同事务）
+                for tag_name in tag_names:
+                    tag_result = await db_manager.db.get_or_create_tag(tag_name)
+                    if not tag_result.get("success"):
+                        raise DatabaseUnavailableError(error="创建标签失败")
+                    add_result = await db_manager.db.add_post_tag(
+                        post_data["id"], tag_result["id"]
+                    )
+                    if (
+                        not add_result.get("success")
+                        and add_result.get("error") != "Tag already added to post"
+                    ):
+                        raise DatabaseUnavailableError(
+                            error=add_result.get("error") or "添加文章标签失败"
+                        )
             break
         except asyncpg.UniqueViolationError:
             if explicit_slug:
@@ -514,50 +534,10 @@ async def create_post(
                 )
             post_data["slug"] = await _generate_unique_slug(post_data["title"])
 
-    if not result or not result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="创建文章失败"
-        )
-    
-    # 添加标签关联
-    if post.tags:
-        for tag_name in post.tags:
-            # 查找或创建标签
-            tag_result = await db_manager.db.find(
-                "tags",
-                filters={"name": tag_name},
-                limit=1
-            )
-
-            if tag_result.get("data") and len(tag_result["data"]) > 0:
-                tag_id = tag_result["data"][0]["id"]
-            else:
-                # 创建新标签
-                tag_id = str(uuid4())
-                await db_manager.db.insert("tags", {
-                    "id": tag_id,
-                    "name": tag_name,
-                    "post_count": 0,
-                    "created_at": datetime.now(timezone.utc)
-                })
-
-            # 添加文章-标签关联
-            await db_manager.db.add_post_tag(post_data["id"], tag_id)
-
-    # 更新分组使用计数
-    if post_data.get("group_id"):
-        group_count = await db_manager.db.count("posts", filters={"group_id": post_data["group_id"]})
-        await db_manager.db.update(
-            "groups",
-            post_data["group_id"],
-            # count() 返回 {"success", "count"}：不能把这个 dict 直接写进 int 列
-            # （postgres 会 500，sqlite 只是默默存下垃圾）
-            {"post_count": group_count.get("count", 0) if isinstance(group_count, dict) else group_count},
-        )
-
     # 返回创建的文章
     created_post = await get_post_with_details(post_data["id"])
+    if not created_post:
+        raise DatabaseUnavailableError(error="创建文章失败")
     return created_post
 
 
@@ -626,84 +606,69 @@ async def update_post(
     if update_data.get("status") == "published" and post_data.get("status") == "draft":
         update_data["published_at"] = now
 
-    update_result = None
+    # 事务内原子更新：文章 + 标签替换（含关联与计数） + 分组计数（旧组/新组/置空）；
+    # 任一失败整体回滚，避免“文章改了但标签/计数只改一半”
+    tags_to_set = None if post_update.tags is None else list(dict.fromkeys(post_update.tags))
     for attempt in range(2):
         try:
-            update_result = await db_manager.db.update("posts", post_id, update_data)
+            async with db_manager.db.transaction():
+                update_result = await db_manager.db.update("posts", post_id, update_data)
+                if not update_result or not update_result.get("success"):
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="文章不存在"
+                    )
+
+                if tags_to_set is not None:
+                    current_tags_result = await db_manager.db.get_post_tags(post_id)
+                    if not current_tags_result.get("success"):
+                        raise DatabaseUnavailableError(error="获取文章标签失败")
+                    current_tags = {
+                        tag["name"]: tag["id"] for tag in current_tags_result["data"]
+                    }
+
+                    # 删除旧标签关联（逐个递减计数，与既有缓存维护口径一致）
+                    for _, tag_id in current_tags.items():
+                        remove_result = await db_manager.db.remove_post_tag(post_id, tag_id)
+                        if not remove_result.get("success"):
+                            raise DatabaseUnavailableError(
+                                error=remove_result.get("error") or "移除文章标签失败"
+                            )
+
+                    # 添加新标签关联（查找或创建标签同事务）
+                    for tag_name in tags_to_set:
+                        tag_result = await db_manager.db.get_or_create_tag(tag_name)
+                        if not tag_result.get("success"):
+                            raise DatabaseUnavailableError(error="创建标签失败")
+                        add_result = await db_manager.db.add_post_tag(
+                            post_id, tag_result["id"]
+                        )
+                        if (
+                            not add_result.get("success")
+                            and add_result.get("error") != "Tag already added to post"
+                        ):
+                            raise DatabaseUnavailableError(
+                                error=add_result.get("error") or "添加文章标签失败"
+                            )
             break
         except asyncpg.UniqueViolationError:
             if slug_auto_generated and attempt == 0:
-                update_data["slug"] = await _generate_unique_slug(update_data["title"], exclude_id=post_id)
+                update_data["slug"] = await _generate_unique_slug(
+                    update_data["title"], exclude_id=post_id
+                )
                 continue
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"slug '{update_data.get('slug')}' 已存在"
             )
 
-    if not update_result or not update_result.get("success"):
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="更新文章失败"
-        )
-    
-    # 更新标签
-    if post_update.tags is not None:
-        # 获取当前标签
-        current_tags_result = await db_manager.db.get_post_tags(post_id)
-        current_tags = {}
-        if current_tags_result.get("success"):
-            current_tags = {tag["name"]: tag["id"] for tag in current_tags_result["data"]}
-        
-        # 删除旧标签关联
-        for tag_name, tag_id in current_tags.items():
-            await db_manager.db.remove_post_tag(post_id, tag_id)
-        
-        # 添加新标签关联
-        for tag_name in post_update.tags:
-            # 查找或创建标签
-            tag_result = await db_manager.db.find(
-                "tags",
-                filters={"name": tag_name},
-                limit=1
-            )
-            
-            if tag_result.get("data") and len(tag_result["data"]) > 0:
-                tag_id = tag_result["data"][0]["id"]
-            else:
-                # 创建新标签
-                tag_id = str(uuid4())
-                await db_manager.db.insert("tags", {
-                    "id": tag_id,
-                    "name": tag_name,
-                    "created_at": datetime.now(timezone.utc)
-                })
-            
-            # 添加文章-标签关联
-            await db_manager.db.add_post_tag(post_id, tag_id)
-
-    # 处理分组变更
-    old_group_id = post_data.get("group_id")
-    new_group_id = update_data.get("group_id")
-    if new_group_id is not None and new_group_id != old_group_id:
-        # 旧分组计数减1
-        if old_group_id:
-            old_count = await db_manager.db.count("posts", filters={"group_id": old_group_id})
-            await db_manager.db.update(
-                "groups",
-                old_group_id,
-                {"post_count": old_count.get("count", 0) if isinstance(old_count, dict) else old_count}
-            )
-        # 新分组计数加1
-        if new_group_id:
-            new_count = await db_manager.db.count("posts", filters={"group_id": new_group_id})
-            await db_manager.db.update(
-                "groups",
-                new_group_id,
-                {"post_count": new_count.get("count", 0) if isinstance(new_count, dict) else new_count}
-            )
-
     # 返回更新后的文章
     updated_post = await get_post_with_details(post_id)
+    if not updated_post:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文章不存在"
+        )
     return updated_post
 
 
@@ -745,8 +710,8 @@ async def unpublish_post(
 
     if not update_result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="下架文章失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文章不存在"
         )
 
     # 返回更新后的文章
@@ -781,33 +746,14 @@ async def delete_post(
             detail="权限不足，只能删除自己的文章"
         )
 
-    # 记录分组ID用于后续更新计数
-    group_id = post_data.get("group_id")
-
-    # 先解除标签关联，让 tags.post_count 跟着减回去。
-    # post_tags 对 posts 是 ON DELETE CASCADE：直接删 posts 只会清关联表，
-    # 不会触发任何计数维护，标签篇数会越删越高（历史脏数据就是这么来的）。
-    tags_result = await db_manager.db.get_post_tags(post_id)
-    if tags_result.get("success"):
-        for tag in tags_result["data"]:
-            await db_manager.db.remove_post_tag(post_id, tag["id"])
-
-    # 删除文章（剩余关联由外键级联清理）
+    # 事务内原子删除：适配器在同事务内递减 tags.post_count（下限 0）、
+    # 重算所属 groups.post_count 并删除文章（关联由外键级联清理）
     delete_result = await db_manager.db.delete("posts", post_id)
 
     if not delete_result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="删除文章失败"
-        )
-
-    # 更新分组使用计数
-    if group_id:
-        group_count = await db_manager.db.count("posts", filters={"group_id": group_id})
-        await db_manager.db.update(
-            "groups",
-            group_id,
-            {"post_count": group_count.get("count", 0) if isinstance(group_count, dict) else group_count},
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文章不存在"
         )
 
     return {"success": True, "message": "文章已删除"}
@@ -855,8 +801,8 @@ async def publish_post(
     
     if not update_result.get("success"):
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="发布文章失败"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文章不存在"
         )
     
     # 返回更新后的文章

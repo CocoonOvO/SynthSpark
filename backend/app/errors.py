@@ -177,9 +177,7 @@ def log_exception(exc: Exception, status_code: int, prefix: str = "") -> None:
     text = redact_secrets(str(exc))
     label = f"{prefix} " if prefix else ""
     if status_code >= 500:
-        if isinstance(exc, AppError) or is_database_error(exc):
-            logger.error("%s[%s] %s: %s", label, status_code, type(exc).__name__, text)
-        else:
-            logger.exception("%s[%s] 未处理的异常: %s", label, status_code, text)
+        # 不输出原始 traceback（异常消息可能夹带口令/连接串），只记录脱敏后的摘要
+        logger.error("%s[%s] %s: %s", label, status_code, type(exc).__name__, text)
     else:
         logger.warning("%s[%s] %s: %s", label, status_code, type(exc).__name__, text)
