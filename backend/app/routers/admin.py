@@ -1385,7 +1385,8 @@ async def switch_database(
                 db_schema=switch_request.db_schema,
                 username=current_config.username,
                 password=current_config.password,
-                url=current_config.url,
+                # SQLite 切换以 database（文件路径）为准：不沿用旧 url，否则新库名被旧 url 覆盖
+                url=None if current_config.db_type == DatabaseType.SQLITE else current_config.url,
                 pool_size=current_config.pool_size,
                 max_overflow=current_config.max_overflow,
                 pool_timeout=current_config.pool_timeout,
