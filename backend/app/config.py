@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     SECRET_KEY: str
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30 * 24 * 60  # 30天
+    # 可信反向代理列表（逗号分隔的 IP/CIDR，如 "127.0.0.1,10.0.0.0/8"）；
+    # 默认空 = 不信任任何转发头，客户端 IP 只取直连对端地址
+    TRUSTED_PROXIES: str = ""
     
     # 数据库配置
     DATABASE_URL: str = "sqlite+aiosqlite:///./synthspark.db"

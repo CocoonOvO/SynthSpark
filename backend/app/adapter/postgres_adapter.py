@@ -300,6 +300,7 @@ class PostgresAdapter(BaseAdapter):
                     agent_config JSONB,
                     is_active BOOLEAN DEFAULT TRUE,
                     is_superuser BOOLEAN DEFAULT FALSE,
+                    token_version INTEGER NOT NULL DEFAULT 0,
                     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
                 )
@@ -1087,6 +1088,8 @@ class PostgresAdapter(BaseAdapter):
         await self.create_table(self.TABLE_EXTERNAL_LINKS)
         # 对已存在的旧表执行幂等迁移（匿名评论支持 + 点赞/评论 IP 落库）
         await self.ensure_anonymous_features()
+        # 迁移 users.token_version（旧库默认 0；旧 token 无版本声明按 0 处理）
+        await self.ensure_token_version()
         # 幂等补建高频查询索引
         await self.ensure_indexes()
 
@@ -1144,6 +1147,20 @@ class PostgresAdapter(BaseAdapter):
         except Exception as e:
             # 迁移失败不阻塞启动，打印警告后降级（表操作由后续请求触发时再次尝试）
             logger.warning(f"[匿名评论迁移] 表结构升级失败: {e}")
+
+    async def ensure_token_version(self) -> None:
+        """
+        幂等迁移：users 表补 token_version 列（旧库默认 0）
+
+        令牌版本用于登出/改密后让旧 access/refresh 立即失效；
+        旧 token 不含版本声明时按 0 处理，与迁移后的历史行（默认 0）兼容。
+        """
+        try:
+            await self._ensure_column(
+                self.TABLE_USERS, "token_version", "token_version INTEGER NOT NULL DEFAULT 0"
+            )
+        except Exception as e:
+            logger.warning(f"[令牌版本迁移] 表结构升级失败: {e}")
     
     # ========== 业务特有方法 ==========
     
@@ -1161,6 +1178,60 @@ class PostgresAdapter(BaseAdapter):
         data["id"] = str(data["id"])
         
         return {"success": True, "data": data}
+
+    async def increment_token_version(self, user_id: str) -> dict[str, Any]:
+        """递增用户 token_version（登出时让旧 access/refresh 立即失效）"""
+        full_users = self._get_table_name(self.TABLE_USERS)
+        row = await self._fetchrow(
+            f"""
+            UPDATE {full_users}
+            SET token_version = COALESCE(token_version, 0) + 1
+            WHERE id = $1
+            RETURNING token_version
+            """,
+            user_id,
+        )
+        if row is None:
+            return {"success": False, "error": "User not found"}
+        return {"success": True, "token_version": int(row["token_version"])}
+
+    async def update_password_hash(self, user_id: str, hashed_password: str) -> dict[str, Any]:
+        """仅更新密码哈希（旧版哈希登录后透明升级为 bcrypt，不递增 token_version）"""
+        full_users = self._get_table_name(self.TABLE_USERS)
+        row = await self._fetchrow(
+            f"""
+            UPDATE {full_users}
+            SET hashed_password = $2
+            WHERE id = $1
+            RETURNING id
+            """,
+            user_id,
+            hashed_password,
+        )
+        if row is None:
+            return {"success": False, "error": "User not found"}
+        return {"success": True}
+
+    async def update_password_and_bump_token_version(
+        self, user_id: str, hashed_password: str
+    ) -> dict[str, Any]:
+        """修改密码并递增 token_version（旧 access/refresh 全部失效）"""
+        full_users = self._get_table_name(self.TABLE_USERS)
+        row = await self._fetchrow(
+            f"""
+            UPDATE {full_users}
+            SET hashed_password = $2,
+                token_version = COALESCE(token_version, 0) + 1,
+                updated_at = NOW()
+            WHERE id = $1
+            RETURNING token_version
+            """,
+            user_id,
+            hashed_password,
+        )
+        if row is None:
+            return {"success": False, "error": "User not found"}
+        return {"success": True, "token_version": int(row["token_version"])}
     
     async def get_posts_by_author(self, author_id: str, **kwargs) -> dict[str, Any]:
         """获取指定作者的文章列表"""

@@ -16,9 +16,10 @@ import uuid
 
 import pytest
 from fastapi import status
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 
 from app.db_manager import db_manager
+from app.main import app
 from app.utils.security import get_password_hash
 
 PASSWORD = "be_core_pass_1234"
@@ -32,6 +33,11 @@ def _unique_ip() -> str:
     """每次调用生成唯一 IPv6 地址，避免既有匿名限流（按 IP/24h）跨运行累积干扰"""
     h = uuid.uuid4().hex
     return f"2001:db8:{h[0:4]}:{h[4:8]}:{h[8:12]}:{h[12:16]}:{h[16:20]}:{h[20:24]}"
+
+
+def _client_with_ip(ip: str) -> AsyncClient:
+    """按直连对端 IP 构造客户端（默认不信任 XFF，匿名限流按直连 IP 计）"""
+    return AsyncClient(transport=ASGITransport(app=app, client=(ip, 4321)), base_url="http://test")
 
 
 async def _create_account(client: AsyncClient, *, is_superuser: bool = False, prefix: str = "be_core"):
@@ -113,11 +119,11 @@ async def test_search_anonymous_comment_returns_200(client: AsyncClient):
         assert post.status_code == status.HTTP_201_CREATED, post.text
         post_id = post.json()["id"]
         word = f"zqy{uuid.uuid4().hex[:10]}"
-        created = await client.post(
-            "/api/comments",
-            headers={"X-Forwarded-For": _unique_ip()},
-            json={"post_id": post_id, "content": f"匿名评论 {word}", "author_name": "匿名访客"},
-        )
+        async with _client_with_ip(_unique_ip()) as anon_client:
+            created = await anon_client.post(
+                "/api/comments",
+                json={"post_id": post_id, "content": f"匿名评论 {word}", "author_name": "匿名访客"},
+            )
         assert created.status_code == status.HTTP_201_CREATED, created.text
 
         r = await client.get("/api/search/", params={"q": word, "type": "comments"})
@@ -278,7 +284,8 @@ async def test_db_writes_use_aware_utc(client: AsyncClient):
 
         # likes.created_at + 点赞限流滚动 24h 窗口
         ip_recent = _unique_ip()
-        liked = await client.post(f"/api/likes/{post_id}", headers={"X-Forwarded-For": ip_recent})
+        async with _client_with_ip(ip_recent) as anon_client:
+            liked = await anon_client.post(f"/api/likes/{post_id}")
         assert liked.status_code == status.HTTP_201_CREATED, liked.text
         like_row = await db_manager.db._fetchrow(
             "SELECT id FROM public.likes WHERE post_id = $1 ORDER BY created_at DESC LIMIT 1", post_id
@@ -337,11 +344,11 @@ async def test_unpublished_post_comments_hidden_and_restored(client: AsyncClient
         assert post.status_code == status.HTTP_201_CREATED, post.text
         post_id = post.json()["id"]
         word = f"zqvis{uuid.uuid4().hex[:8]}"
-        anon = await client.post(
-            "/api/comments",
-            headers={"X-Forwarded-For": _unique_ip()},
-            json={"post_id": post_id, "content": f"匿名 {word}", "author_name": "匿名访客"},
-        )
+        async with _client_with_ip(_unique_ip()) as anon_client:
+            anon = await anon_client.post(
+                "/api/comments",
+                json={"post_id": post_id, "content": f"匿名 {word}", "author_name": "匿名访客"},
+            )
         assert anon.status_code == status.HTTP_201_CREATED, anon.text
         anon_id = anon.json()["id"]
         logged = await client.post(
