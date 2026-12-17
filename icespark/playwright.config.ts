@@ -21,7 +21,7 @@ export default defineConfig({
   },
   projects: [
     {
-      // dev 服务器上的全套用例（26 个 spec）：开发期跑得最快、迭代最舒服
+      // dev 服务器上的全套用例（除 production.spec.ts 外的全部 spec）：开发期跑得最快、迭代最舒服
       name: 'chromium',
       testIgnore: /production\.spec\.ts/,
       use: { ...devices['Desktop Chrome'] },
