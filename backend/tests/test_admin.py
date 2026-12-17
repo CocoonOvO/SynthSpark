@@ -285,7 +285,7 @@ async def test_database_test_rejects_non_postgresql_db_type(admin_client, monkey
     monkeypatch.setattr("app.adapter.postgres_adapter.PostgresAdapter", _Adapter)
     headers = await _admin_headers(admin_client)
 
-    for db_type in ("mysql", "sqlite", "oracle"):
+    for db_type in ("sqlite", "oracle"):
         response = await admin_client.post(
             _DATABASE_TEST_URL, json=_payload(db_type=db_type), headers=headers
         )
@@ -298,7 +298,7 @@ async def test_database_test_rejects_non_postgresql_db_type(admin_client, monkey
 @pytest.mark.parametrize(
     "url",
     [
-        "mysql://synthspark:secret@db.internal:3306/synthspark",
+        "mongodb://synthspark:secret@db.internal:27017/synthspark",
         "sqlite:///./synthspark.db",
         "http://127.0.0.1:8002/api/admin/setup-status",
         "file:///etc/passwd",

@@ -27,9 +27,8 @@ class ConfigAdmin(BaseModel):
 
 
 class DatabaseType(str, Enum):
-    """数据库类型枚举"""
+    """数据库类型枚举（支持矩阵：PostgreSQL + SQLite）"""
     POSTGRESQL = "postgresql"
-    MYSQL = "mysql"
     SQLITE = "sqlite"
 
 
@@ -79,8 +78,6 @@ class DatabaseConfig(BaseModel):
         
         if self.db_type == DatabaseType.POSTGRESQL:
             return f"postgresql+asyncpg://{self.username}:{self.password}@{self.host}:{self.port}/{self.database}"
-        elif self.db_type == DatabaseType.MYSQL:
-            return f"mysql+aiomysql://{self.username}:{self.password}@{self.host}:{self.port}/{self.database}"
         elif self.db_type == DatabaseType.SQLITE:
             return f"sqlite+aiosqlite:///{self.database}"
         else:
@@ -104,8 +101,6 @@ class DatabaseConfig(BaseModel):
             return url
         if self.db_type == DatabaseType.POSTGRESQL:
             return f"postgresql://{self.username}:{self.password}@{self.host}:{self.port}/{self.database}"
-        elif self.db_type == DatabaseType.MYSQL:
-            return f"mysql://{self.username}:{self.password}@{self.host}:{self.port}/{self.database}"
         elif self.db_type == DatabaseType.SQLITE:
             return f"sqlite:///{self.database}"
         else:

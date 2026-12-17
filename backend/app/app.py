@@ -64,14 +64,6 @@ async def lifespan(app: FastAPI):
                     db_config.id, is_connected=True
                 )
                 
-                # 3. 初始化SEO表结构
-                try:
-                    from .seo.factory import init_seo_tables
-                    await init_seo_tables(db_manager.db)
-                    logger.info("SEO表结构初始化完成")
-                except Exception as e:
-                    logger.warning(f"SEO表结构初始化失败: {e}")
-                
                 logger.info("业务数据库连接成功")
         except Exception as e:
             logger.warning(f"业务数据库连接失败: {e}")
@@ -117,14 +109,6 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-
-    # 配置SEO中间件（在CORS之后，限流之前）
-    from .seo.middleware import SEOInterceptor
-    from .seo.config import get_seo_settings
-    seo_settings = get_seo_settings()
-    if seo_settings.SEO_ENABLED:
-        app.add_middleware(SEOInterceptor)
-        logger.info("SEO中间件已启用")
 
     # 配置限流
     app.state.limiter = limiter

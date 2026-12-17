@@ -1,6 +1,6 @@
 """
 数据库管理器
-统一管理配置库(SQLite)和业务库(PostgreSQL/SQLite/MySQL等)
+统一管理配置库(SQLite)和业务库(PostgreSQL/SQLite)
 """
 import warnings
 from typing import Optional
@@ -20,13 +20,11 @@ def create_biz_adapter(dsn: str, **kwargs) -> BaseAdapter:
     Returns:
         BaseAdapter: 数据库适配器实例
 
-    支持的数据库类型：
-    - postgresql://... → PostgresAdapter
-    - sqlite://... → SQLiteBizAdapter
-    - mysql://... → MySQLAdapter (未来扩展)
-    - mongodb://... → MongoAdapter (未来扩展)
+    支持的数据库类型（数据库支持矩阵：PostgreSQL + SQLite）：
+    - postgresql:// / postgres:// / postgresql+asyncpg:// / postgres+asyncpg:// → PostgresAdapter
+    - sqlite:// / sqlite+aiosqlite:// → SQLiteBizAdapter
     """
-    dsn_lower = dsn.lower()
+    dsn_lower = (dsn or "").strip().lower()
 
     # 支持 postgresql:// 和 postgresql+asyncpg:// 格式
     if dsn_lower.startswith(("postgresql://", "postgres://", "postgresql+asyncpg://", "postgres+asyncpg://")):
@@ -34,73 +32,13 @@ def create_biz_adapter(dsn: str, **kwargs) -> BaseAdapter:
         schema = kwargs.get("schema", "public")
         return PostgresAdapter(dsn, schema=schema)
 
-    elif dsn_lower.startswith("sqlite://"):
+    elif dsn_lower.startswith(("sqlite://", "sqlite+aiosqlite://")):
         from .adapter.sqlite_biz import SQLiteBizAdapter
         return SQLiteBizAdapter(dsn)
 
     else:
-        raise ValueError(f"Unsupported database DSN: {dsn}")
-
-
-class SEOAdapterWrapper:
-    """
-    SEO适配器包装器
-
-    为SEO模块提供统一的数据库访问接口，自动将表名添加seo schema前缀。
-    这样SEO模块可以通过 db_manager.seo_db 访问seo schema下的表，
-    而无需创建独立的适配器连接。
-    """
-
-    SEO_TABLES = {"metadata", "redirects"}
-
-    def __init__(self, adapter: BaseAdapter):
-        self._adapter = adapter
-
-    def _add_schema_prefix(self, table: str) -> str:
-        """为SEO表添加schema前缀"""
-        if table in self.SEO_TABLES and not table.startswith("seo."):
-            return f"seo.{table}"
-        return table
-
-    @property
-    def schema(self) -> str:
-        """返回业务库的schema（用于兼容）"""
-        return self._adapter.schema
-
-    async def find(self, table: str, filters=None, limit=100, offset=0, order_by=None, sort_desc=False):
-        """查询数据"""
-        return await self._adapter.find(
-            self._add_schema_prefix(table),
-            filters=filters,
-            limit=limit,
-            offset=offset,
-            order_by=order_by,
-            sort_desc=sort_desc
-        )
-
-    async def get(self, table: str, id: str):
-        """根据ID获取数据"""
-        return await self._adapter.get(self._add_schema_prefix(table), id)
-
-    async def insert(self, table: str, data: dict):
-        """插入数据"""
-        return await self._adapter.insert(self._add_schema_prefix(table), data)
-
-    async def update(self, table: str, id: str, data: dict):
-        """更新数据"""
-        return await self._adapter.update(self._add_schema_prefix(table), id, data)
-
-    async def delete(self, table: str, id: str):
-        """删除数据"""
-        return await self._adapter.delete(self._add_schema_prefix(table), id)
-
-    async def count(self, table: str, filters=None):
-        """统计数据"""
-        return await self._adapter.count(self._add_schema_prefix(table), filters=filters)
-
-    async def create_table(self, table: str):
-        """创建表"""
-        return await self._adapter.create_table(self._add_schema_prefix(table))
+        # 不把 DSN 拼进异常信息，避免连接串口令进入日志/错误响应
+        raise ValueError("Unsupported database DSN（仅支持 PostgreSQL 与 SQLite）")
 
 
 class DatabaseManager:
@@ -190,22 +128,6 @@ class DatabaseManager:
         if self._biz_adapter is None:
             raise RuntimeError("Business database not initialized. Call init_biz_db() first.")
         return self._biz_adapter
-
-    @property
-    def seo_db(self) -> 'SEOAdapterWrapper':
-        """
-        获取SEO数据库访问接口
-
-        返回一个包装器，自动将表名添加seo schema前缀。
-        SEO模块应使用此属性访问seo schema下的表，避免创建独立连接。
-
-        Usage:
-            result = await db_manager.seo_db.find("metadata", {"slug": "test"})
-            result = await db_manager.seo_db.insert("redirects", {...})
-        """
-        if self._biz_adapter is None:
-            raise RuntimeError("Business database not initialized. Call init_biz_db() first.")
-        return SEOAdapterWrapper(self._biz_adapter)
 
     # 向后兼容（标记为废弃）
     @property

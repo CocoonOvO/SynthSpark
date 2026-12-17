@@ -76,12 +76,6 @@ class DatabaseInitializer:
                 f"postgresql://{self.config.username}:{self.config.password}"
                 f"@{self.config.host}:{self.config.port}/postgres"
             )
-        elif self.config.db_type == DatabaseType.MYSQL:
-            # MySQL使用不同方式
-            return (
-                f"mysql://{self.config.username}:{self.config.password}"
-                f"@{self.config.host}:{self.config.port}/"
-            )
         else:
             # SQLite不需要创建数据库
             return self.config.get_raw_connection_string()
@@ -104,9 +98,6 @@ class DatabaseInitializer:
         if self.config.db_type == DatabaseType.POSTGRESQL:
             return await self._check_postgres_database()
         
-        if self.config.db_type == DatabaseType.MYSQL:
-            return await self._check_mysql_database()
-        
         raise RuntimeError(f"Unsupported database type: {self.config.db_type}")
     
     async def _check_postgres_database(self) -> bool:
@@ -121,29 +112,6 @@ class DatabaseInitializer:
                 return result is not None
             finally:
                 await conn.close()
-        except Exception as e:
-            raise RuntimeError(f"Failed to check database: {e}")
-    
-    async def _check_mysql_database(self) -> bool:
-        """检查MySQL数据库是否存在"""
-        try:
-            import aiomysql
-            conn = await aiomysql.connect(
-                host=self.config.host,
-                port=self.config.port,
-                user=self.config.username,
-                password=self.config.password
-            )
-            try:
-                async with conn.cursor() as cur:
-                    await cur.execute(
-                        "SELECT 1 FROM information_schema.schemata WHERE schema_name = %s",
-                        (self.config.database,)
-                    )
-                    result = await cur.fetchone()
-                    return result is not None
-            finally:
-                conn.close()
         except Exception as e:
             raise RuntimeError(f"Failed to check database: {e}")
     
@@ -163,9 +131,6 @@ class DatabaseInitializer:
         
         if self.config.db_type == DatabaseType.POSTGRESQL:
             return await self._create_postgres_database()
-        
-        if self.config.db_type == DatabaseType.MYSQL:
-            return await self._create_mysql_database()
         
         raise RuntimeError(f"Unsupported database type: {self.config.db_type}")
     
@@ -199,47 +164,6 @@ class DatabaseInitializer:
                 }
             finally:
                 await conn.close()
-        except Exception as e:
-            raise RuntimeError(f"Failed to create database: {e}")
-    
-    async def _create_mysql_database(self) -> Dict[str, Any]:
-        """创建MySQL数据库"""
-        try:
-            import aiomysql
-            conn = await aiomysql.connect(
-                host=self.config.host,
-                port=self.config.port,
-                user=self.config.username,
-                password=self.config.password
-            )
-            try:
-                async with conn.cursor() as cur:
-                    # 检查数据库是否已存在
-                    await cur.execute(
-                        "SELECT 1 FROM information_schema.schemata WHERE schema_name = %s",
-                        (self.config.database,)
-                    )
-                    exists = await cur.fetchone()
-                    
-                    if exists:
-                        return {
-                            "success": True,
-                            "message": f"Database '{self.config.database}' already exists",
-                            "created": False
-                        }
-                    
-                    # 创建数据库
-                    safe_db_name = self._escape_identifier(self.config.database)
-                    await cur.execute(f"CREATE DATABASE {safe_db_name}")
-                    await conn.commit()
-                    
-                    return {
-                        "success": True,
-                        "message": f"Database '{self.config.database}' created successfully",
-                        "created": True
-                    }
-            finally:
-                conn.close()
         except Exception as e:
             raise RuntimeError(f"Failed to create database: {e}")
     
@@ -330,7 +254,7 @@ class DatabaseInitializer:
         for char in dangerous_chars:
             identifier = identifier.replace(char, "")
         
-        # PostgreSQL和MySQL都使用双引号包裹标识符
+        # PostgreSQL 使用双引号包裹标识符
         return f'"{identifier}"'
     
     async def check_tables_exist(self) -> Dict[str, bool]:
@@ -345,9 +269,6 @@ class DatabaseInitializer:
         
         if self.config.db_type == DatabaseType.POSTGRESQL:
             return await self._check_postgres_tables()
-        
-        if self.config.db_type == DatabaseType.MYSQL:
-            return await self._check_mysql_tables()
         
         raise RuntimeError(f"Unsupported database type: {self.config.db_type}")
     
@@ -389,36 +310,6 @@ class DatabaseInitializer:
                 return result
             finally:
                 await conn.close()
-        except Exception as e:
-            raise RuntimeError(f"Failed to check tables: {e}")
-    
-    async def _check_mysql_tables(self) -> Dict[str, bool]:
-        """检查MySQL表是否存在"""
-        try:
-            import aiomysql
-            conn = await aiomysql.connect(
-                host=self.config.host,
-                port=self.config.port,
-                user=self.config.username,
-                password=self.config.password,
-                db=self.config.database
-            )
-            try:
-                result = {}
-                async with conn.cursor() as cur:
-                    for table in REQUIRED_TABLES:
-                        await cur.execute(
-                            """
-                            SELECT 1 FROM information_schema.tables 
-                            WHERE table_schema = %s AND table_name = %s
-                            """,
-                            (self.config.database, table)
-                        )
-                        row = await cur.fetchone()
-                        result[table] = row is not None
-                return result
-            finally:
-                conn.close()
         except Exception as e:
             raise RuntimeError(f"Failed to check tables: {e}")
     
