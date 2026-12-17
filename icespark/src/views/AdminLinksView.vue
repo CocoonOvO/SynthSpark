@@ -23,8 +23,8 @@
  *      挂载时先看一眼缓存、再 `watch` 一次 —— 深链接 + 冷缓存时页面会在校验完成后自己打开。
  *
  * 3. **就地更新，不整页刷新**：写入接口返回整份对象，直接 upsert 进本地列表并按
- *    `sort_order` 重排（小的在前）。`fetchLinks()` 只在进页面时跑一次 —— 这也是 e2e 里
- *    「写完之后 GET 次数没变」那条断言的由来。
+ *    `sort_order` 重排（小的在前）。`linksResource.load(true)` 只在进页面时跑一次并把结果
+ *    写回共享缓存；写操作后同步缓存 —— 这也是 e2e 里「写完之后 GET 次数没变」那条断言的由来。
  *
  * 4. **四态显式**：loading / ready / empty / error，失败把后端 `detail` 原文（`ApiError.message`）
  *    显示出来，不吞异常、不白屏、不弹 `alert`。列表与表单分开降级：列表读挂了，表单还在，
@@ -61,7 +61,8 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
 import { ApiError } from '@/api/client'
-import { createLink, deleteLink, fetchLinks, updateLink, type LinkPayload } from '@/api/links'
+import { createLink, deleteLink, updateLink, type LinkPayload } from '@/api/links'
+import { linksResource } from '@/api/resources'
 import { uploadImage } from '@/api/upload'
 import type { Link } from '@/api/types'
 import { spatialIndex, useFocusGroup } from '@/input/focus'
@@ -109,10 +110,12 @@ async function load(): Promise<void> {
   listState.value = 'loading'
   listError.value = ''
   try {
-    const list = await fetchLinks()
+    const list = await linksResource.load(true)
     links.value = sortLinks(list ?? [])
+    linksResource.set(links.value)
     listState.value = links.value.length ? 'ready' : 'empty'
   } catch (err) {
+    linksResource.invalidate()
     listError.value = detailOf(err)
     listState.value = 'error'
   }
@@ -259,18 +262,21 @@ async function submitForm(): Promise<void> {
       // 后端照约定回整份对象；真回了个空壳就退回重新读一遍，别让列表和库里说的不一样
       if (saved?.id) upsert(saved)
       else await load()
+      linksResource.set(links.value)
       formNote.value = `已保存「${payload.name}」`
       focusCard(id)
     } else {
       const created = await createLink(payload)
       if (created?.id) {
         upsert(created)
+        linksResource.set(links.value)
         // 保存完顺手切到「编辑这条」：再改一次不用重新去列表里找
         editingId.value = created.id
         formNote.value = `已新建「${payload.name}」`
         focusCard(created.id)
       } else {
         await load()
+        linksResource.set(links.value)
         formNote.value = `已新建「${payload.name}」`
       }
     }
@@ -319,6 +325,7 @@ async function confirmDelete(): Promise<void> {
   try {
     await deleteLink(target.id)
     links.value = links.value.filter((x) => x.id !== target.id)
+    linksResource.set(links.value)
     listState.value = links.value.length ? 'ready' : 'empty'
     // 正在编辑的就是被删掉的那条 → 表单退回新建模式，别留着一份已消失的记录
     if (editingId.value === target.id) blankForm()

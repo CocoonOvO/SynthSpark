@@ -47,9 +47,9 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { ApiError } from '@/api/client'
 import { postKey, shortDate } from '@/api/format'
-import { createGroup, fetchGroups } from '@/api/groups'
+import { createGroup } from '@/api/groups'
 import { createPost, deletePost, fetchMyPosts, fetchPost, updatePost } from '@/api/posts'
-import { fetchTags } from '@/api/tags'
+import { groupsResource, statsResource, tagsResource } from '@/api/resources'
 import type { Group, Post, PostListItem } from '@/api/types'
 import { isImageFile, MAX_IMAGE_BYTES, uploadImage } from '@/api/upload'
 import { focusShellRoot } from '@/input'
@@ -308,13 +308,19 @@ function detailOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-async function loadGroups(): Promise<void> {
+async function loadGroups(force = false): Promise<void> {
   groupNote.value = ''
   try {
-    groups.value = (await fetchGroups()) ?? []
+    groups.value = (await groupsResource.load(force)) ?? []
   } catch (err) {
     groupNote.value = `分组没读到：${detailOf(err)}`
   }
+}
+
+function invalidatePostCaches(): void {
+  statsResource.invalidate()
+  groupsResource.invalidate()
+  tagsResource.invalidate()
 }
 
 let docsSeq = 0
@@ -551,6 +557,7 @@ async function doSave(next: 'draft' | 'published', opts: { auto?: boolean } = {}
     // 新建之后地址栏要变成这一篇（旧版口径：能直接分享 / 刷新回来还在原稿）
     syncUrl()
     await syncSavedPost(saved, creating)
+    invalidatePostCaches()
   } catch (err) {
     saveError.value = detailOf(err)
   } finally {
@@ -619,7 +626,7 @@ const tagCursor = ref(-1)
 async function loadTags(): Promise<void> {
   if (allTags.value.length) return
   try {
-    const list = await fetchTags()
+    const list = await tagsResource.load()
     allTags.value = (list ?? [])
       .map((t) => ({ name: t.name, post_count: t.post_count ?? 0 }))
       .sort((a, b) => b.post_count - a.post_count)
@@ -757,6 +764,7 @@ async function duplicateDoc(): Promise<void> {
       group_id: postGroupId.value,
     })
     await syncSavedPost(created, true)
+    invalidatePostCaches()
     closePanel()
     playSfx('confirm')
     postSlug.value = created.slug ?? null
@@ -787,6 +795,7 @@ async function runDelete(): Promise<void> {
   saving.value = true
   try {
     await deletePost(id)
+    invalidatePostCaches()
     await loadDocs()
     postSlug.value = null
     resetForm()
@@ -811,7 +820,7 @@ async function runCreateGroup(): Promise<void> {
     const created = await createGroup(name)
     newGroupName.value = ''
     newGroupOpen.value = false
-    await loadGroups()
+    await loadGroups(true)
     activeGroupId.value = created.id
     postGroupId.value = created.id
     if (!postId.value) snapshot.value = fingerprint()

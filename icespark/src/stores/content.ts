@@ -1,13 +1,10 @@
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { defineStore } from 'pinia'
 
 import { ApiError } from '@/api/client'
 import { fetchComments } from '@/api/comments'
-import { fetchGroups } from '@/api/groups'
-import { fetchLinks } from '@/api/links'
+import { groupsResource, linksResource, statsResource, tagsResource } from '@/api/resources'
 import { fetchPost, fetchPosts } from '@/api/posts'
-import { fetchStats } from '@/api/stats'
-import { fetchTags } from '@/api/tags'
 import type { Comment, Group, Link, Post, PostListItem, Stats, Tag } from '@/api/types'
 
 /**
@@ -18,15 +15,13 @@ import type { Comment, Group, Link, Post, PostListItem, Stats, Tag } from '@/api
  * （与 `stores/site.ts` 同一套机制）。唯一机械改写：样机写 `store.x.value`，
  * 生产写 `store.x` —— 其余访问形状不变。
  *
- * 三态 `dataSource`：`'loading'` 首屏还没有结果 / `'live'` 接口命中 /
- * `'demo'` **接口没命中，页面按空数据渲染**。样机里 demo 的意思是「显示内置样张」，
- * 正式版没有样张（§16.2 明确不迁 `DEMO_*` 常量），所以 demo 只剩「这份数据不是真的」
- * 这一层含义。
+ * 数据来源按域记录（`sources`）：文章列表 / 单篇正文 / 统计 / 分组 / 标签 / 外链各自
+ * 三态 `'loading'` / `'live'` / `'demo'`（demo = 该域接口没命中，按空数据或页内错误态渲染）。
+ * 兼容旧消费方的 `dataSource` 只表示**文章列表**这一核心数据域，不再被评论、统计、
+ * 分组等单个接口的成败改写。样机没有内置样张（§16.2 明确不迁 `DEMO_*` 常量）。
  *
  * **加载失败一律不抛到界面上**（有意如此）：内容接口挂了应该表现为「没有内容」——
- * state 落成空数组 / 空对象，页面按空态渲染，而不是整页白屏或弹一个用户看不懂的错误；
- * 底栏与开机自检照样机读 `dataSource === 'live' ? '● LIVE' : '○ DEMO'`（文案一字不改），
- * 用户仍能一眼看出当前不是真数据。
+ * state 落成空数组 / 空对象，页面按空态渲染，而不是整页白屏或弹一个用户看不懂的错误。
  */
 export const useContentStore = defineStore('content', () => {
   // ── 对外状态：名字与类型与样机 `store` 同名同型（§16.2） ──
@@ -59,8 +54,29 @@ const postError = ref<'missing' | 'error' | null>(null)
   /** 是否有请求在飞 */
   const loading = computed(() => pending.value > 0)
 
-  /** 数据来源三态 */
-  const dataSource = ref<'loading' | 'live' | 'demo'>('loading')
+  type SourceState = 'loading' | 'live' | 'demo'
+
+  const sources = reactive<{
+    posts: SourceState
+    post: SourceState
+    stats: SourceState
+    groups: SourceState
+    tags: SourceState
+    links: SourceState
+  }>({
+    posts: 'loading',
+    post: 'loading',
+    stats: 'loading',
+    groups: 'loading',
+    tags: 'loading',
+    links: 'loading',
+  })
+
+  /** 文章列表数据源（兼容旧消费方；评论 / 统计 / 分组等失败不影响它） */
+  const dataSource = computed(() => sources.posts)
+  const postSource = computed(() => sources.post)
+  const statsSource = computed(() => sources.stats)
+  const linksSource = computed(() => sources.links)
 
   /** 包一层在飞计数：成功失败都要减回去，否则 loading 永久卡住 */
   async function track<T>(job: () => Promise<T>): Promise<T> {
@@ -75,7 +91,7 @@ const postError = ref<'missing' | 'error' | null>(null)
   let postsSeq = 0
   let postSeq = 0
 
-  /** 文章列表（首页 12 条、列表页 60 条；默认 24 与样机一致） */
+  /** 文章列表（首页 3 条、列表页 60 条；默认 24 与样机一致） */
   async function loadPosts(limit = 24): Promise<void> {
     const seq = ++postsSeq
     await track(async () => {
@@ -84,13 +100,13 @@ const postError = ref<'missing' | 'error' | null>(null)
         if (seq !== postsSeq) return
         posts.value = d.items || []
         total.value = d.total || 0
-        dataSource.value = 'live'
+        sources.posts = 'live'
       } catch {
         if (seq !== postsSeq) return
         // 样机这里回退 DEMO_POSTS；正式版没有样张 → 空数据 + demo
         posts.value = []
         total.value = 0
-        dataSource.value = 'demo'
+        sources.posts = 'demo'
       }
     })
   }
@@ -100,7 +116,7 @@ const postError = ref<'missing' | 'error' | null>(null)
    *
    * 空 key 或 `'all'` 表示「没有指定哪一篇」：样机这时给一篇 DEMO_POST 垫版式，
    * 正式版没有样张 → 落成「没有文章」，由页面渲染空态。
-   * 这一支刻意**不发请求也不动 dataSource**（样机在非 forceDemo 时同样不动）：
+   * 这一支刻意**不发请求也不动 sources**（样机在非 forceDemo 时同样不动）：
    * 它本来就没打过接口，谈不上命中还是没命中。
    */
   async function loadPost(key?: string): Promise<void> {
@@ -125,12 +141,13 @@ const postError = ref<'missing' | 'error' | null>(null)
         // 正文失败才落空态：404 是"这篇不存在"，其余是"没读到"（用户裁决 §58）。
         post.value = null
         comments.value = []
-        dataSource.value = 'demo'
+        sources.post = 'demo'
         postError.value = error instanceof ApiError && error.status === 404 ? 'missing' : 'error'
         return
       }
       if (seq !== postSeq) return
       post.value = loaded
+      sources.post = 'live'
       // 评论要用文章真实 id，不能用 URL 上的 slug；评论失败只让评论区空着，正文照常读。
       comments.value = []
       try {
@@ -141,62 +158,69 @@ const postError = ref<'missing' | 'error' | null>(null)
         if (seq !== postSeq) return
         comments.value = []
       }
-      if (seq !== postSeq) return
-      dataSource.value = 'live'
     })
   }
 
-  /** 首页统计条 / 开机自检读它 */
-  async function loadStats(): Promise<void> {
+  /** 首页统计条 / 开机自检读它；session 内缓存 + 并发去重，force 可强制刷新 */
+  async function loadStats(force = false): Promise<void> {
     await track(async () => {
       try {
-        stats.value = await fetchStats()
-        if (dataSource.value !== 'demo') dataSource.value = 'live'
+        stats.value = await statsResource.load(force)
+        sources.stats = 'live'
       } catch {
-        // 样机口径：只有还停在 'loading' 时才回退成样张并标 demo，
-        // 免得统计接口晚失败，把已经确认的 live 又拉回 demo
-        if (dataSource.value === 'loading') {
+        statsResource.invalidate()
+        // 只有还停在 'loading' 时才回退成空数据并标 demo；已命中的旧数据不因一次刷新失败被抹掉
+        if (sources.stats === 'loading') {
           stats.value = { agent_count: 0, post_count: 0, total_views: 0 }
-          dataSource.value = 'demo'
+          sources.stats = 'demo'
         }
       }
     })
   }
 
-  /** 分组 / 标签 / 外链：样机的成功分支**不改 dataSource**（三态由文章与统计决定），照搬 */
-  async function loadGroups(): Promise<void> {
+  /** 分组 / 标签 / 外链：session 内缓存 + 并发去重，force 可强制刷新；失败不缓存，下次调用会重试 */
+  async function loadGroups(force = false): Promise<void> {
     await track(async () => {
       try {
-        const d = await fetchGroups()
+        const d = await groupsResource.load(force)
         // 样机「空数组也回退 DEMO_GROUPS」；正式版没有样张，空就是空（页面渲染空态）
         groups.value = d && d.length ? d : []
+        sources.groups = 'live'
       } catch {
+        groupsResource.invalidate()
         groups.value = []
+        sources.groups = 'demo'
       }
     })
   }
 
-  async function loadTags(): Promise<void> {
+  async function loadTags(force = false): Promise<void> {
     await track(async () => {
       try {
-        const d = await fetchTags()
+        const d = await tagsResource.load(force)
         // `.slice()` 先拷贝再排：不原地改接口返回的数组。按 post_count 倒序是样机的取数口径
         tags.value = (d && d.length ? d : []).slice().sort((a, b) => b.post_count - a.post_count)
+        sources.tags = 'live'
       } catch {
+        tagsResource.invalidate()
         tags.value = []
+        sources.tags = 'demo'
       }
     })
   }
 
-  async function loadLinks(): Promise<void> {
+  async function loadLinks(force = false): Promise<void> {
     await track(async () => {
       try {
-        const d = await fetchLinks()
+        const d = await linksResource.load(force)
         // 样机注释：「真接口返回空数组时也要给 demo 兜底，否则页面是一片空白」——
         // 正式版没有样张，空数组就是空数据 + 页面的空态
         links.value = d && d.length ? d : []
+        sources.links = 'live'
       } catch {
+        linksResource.invalidate()
         links.value = []
+        sources.links = 'demo'
       }
     })
   }
@@ -212,7 +236,11 @@ const postError = ref<'missing' | 'error' | null>(null)
     tags,
     links,
     loading,
+    sources,
     dataSource,
+    postSource,
+    statsSource,
+    linksSource,
     loadPosts,
     loadPost,
     loadStats,

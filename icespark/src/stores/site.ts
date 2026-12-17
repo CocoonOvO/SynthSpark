@@ -34,18 +34,31 @@ export const useSiteStore = defineStore('site', () => {
   /** 页脚状态行的完整文字（断言与将来的 meta 用） */
   const footerText = computed(() => footerLineText(config.value))
 
+  let inFlight: Promise<void> | null = null
+
   /**
-   * 拉取并合并三级配置。重复调用直接返回（除非 force）。
+   * 拉取并合并三级配置。重复调用直接返回（除非 force），并发调用共用一次在飞请求。
    * 不抛错：每层的失败都在 config/site.ts 里被安静跳过了。
+   * force 刷新失败（后台层没命中）时保留上一次已生效的后台配置，不静默退回默认/文件层。
    */
   async function load(force = false): Promise<void> {
+    if (inFlight) return inFlight
     if (loaded.value && !force) return
 
-    const result = await loadSiteConfig()
-    config.value = result.config
-    sources.value = result.sources
-    live.value = result.live
-    loaded.value = true
+    const task = (async () => {
+      const result = await loadSiteConfig()
+      if (force && !result.live && live.value) return
+      config.value = result.config
+      sources.value = result.sources
+      live.value = result.live
+      loaded.value = true
+    })()
+    inFlight = task
+    try {
+      await task
+    } finally {
+      if (inFlight === task) inFlight = null
+    }
   }
 
   return { config, loaded, sources, live, footerParts, footerText, load }

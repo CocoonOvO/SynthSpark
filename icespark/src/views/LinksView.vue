@@ -119,8 +119,8 @@ function plate(i: number) {
 <template>
   <div class="links">
     <SceneHead title="关联 · LINKS" :clock="clock">
-      <span :class="content.dataSource">{{
-        content.dataSource === 'live' ? '● LIVE' : '○ DEMO'
+      <span :class="content.linksSource">{{
+        content.linksSource === 'live' ? '● LIVE' : '○ DEMO'
       }}</span>
     </SceneHead>
 

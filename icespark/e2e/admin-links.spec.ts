@@ -184,7 +184,7 @@ test('外链管理：超管深链接直接打开，两条外链都渲染出来',
   // 超管看得到真内容，就不是「仅超管可见」那一态
   await expect(page.locator('[data-testid="admin-links-denied"]')).toHaveCount(0)
 
-  // 进页面读一次（这一页不缓存，也不走 stores/content）
+  // 进页面读一次（管理页强制刷新共享的 links 资源缓存；保存后就地写回缓存）
   expect(recorder.getCount()).toBe(1)
   expect(errors).toEqual([])
 })
