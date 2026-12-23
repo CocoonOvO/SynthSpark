@@ -28,7 +28,7 @@ import { canGoBack, canGoForward, goBack, goForward } from '@/scene/nav'
 import { currentScene, sceneSeq } from '@/scene/presenter'
 import { SCENES, sceneDef } from '@/scene/scenes'
 import { screenScroller, scrollScreenTop } from '@/scene/screen'
-import { blurTabs, cycleTab, onTabScene } from '@/scene/tabs'
+import { blurTabs, cycleTab, onTabScene, setSuperuserTabs } from '@/scene/tabs'
 import { isTransitioning, transitionKind, transitionSeq } from '@/scene/transition'
 import { useAuthStore } from '@/stores/auth'
 import { useAvatarStore } from '@/stores/avatars'
@@ -158,6 +158,7 @@ const SELF_TITLED_SCENES = [
   'admin-site',
   'admin-links',
   'admin-audit',
+  'tasks',
   // P6 写作页：页面自带可见的一级标题（「写作台」），外壳不再发隐藏 h1（否则同页两个 h1）
   'write',
   // FE-06 搜索页：页面自带可见的一级标题「搜索」
@@ -206,6 +207,12 @@ watch(viewKey, () => scrollScreenTop())
 watch(onTabScene, (value) => {
   if (!value) blurTabs()
 })
+
+watch(
+  () => auth.isSuperuser,
+  (superuser) => setSuperuserTabs(superuser),
+  { immediate: true },
+)
 
 /**
  * 首次用户手势 → 询问音效。
