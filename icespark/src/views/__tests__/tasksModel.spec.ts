@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { ApiError } from '@/api/client'
 import type { Task, TaskSchedule } from '@/api/tasks'
 import {
+  adaptivePageSize,
   buildSchedulePayload,
   buildTaskPayload,
   detailOf,
@@ -11,12 +12,19 @@ import {
   formFromTask,
   formatDateTime,
   isoToLocalInput,
+  jumpPageTarget,
   localInputToIso,
   normalizeTagList,
   parseCountText,
   parseIntervalText,
+  parseTaskListQuery,
   scheduleResultLabel,
   scheduleTogglePayload,
+  TASK_CARD_HEIGHT,
+  TASK_GRID_GAP,
+  taskListPageCount,
+  taskListQueryParams,
+  taskListStatusFor,
 } from '@/views/tasksModel'
 
 function task(over: Partial<Task> = {}): Task {
@@ -448,5 +456,177 @@ describe('detailOf', () => {
     ).toBe('任务已不是待接取状态')
     expect(detailOf(new Error('网络错误'))).toBe('网络错误')
     expect(detailOf('boom')).toBe('boom')
+  })
+})
+
+describe('adaptivePageSize', () => {
+  it('默认两列：按可用高度算整行数（行长 + 行距恰好填满）', () => {
+    expect(adaptivePageSize(TASK_CARD_HEIGHT, 2)).toBe(2)
+    expect(adaptivePageSize(TASK_CARD_HEIGHT * 2 + TASK_GRID_GAP, 2)).toBe(4)
+    expect(adaptivePageSize(TASK_CARD_HEIGHT * 3 + TASK_GRID_GAP * 2, 2)).toBe(6)
+    expect(adaptivePageSize(TASK_CARD_HEIGHT * 3 + TASK_GRID_GAP * 2 - 1, 2)).toBe(4)
+  })
+
+  it('窄屏 1 列：行数不变但每页条数减半', () => {
+    const height = TASK_CARD_HEIGHT * 3 + TASK_GRID_GAP * 2
+    expect(adaptivePageSize(height, 1)).toBe(3)
+    expect(adaptivePageSize(height, 2)).toBe(6)
+  })
+
+  it('高度不足一行时至少 1 行；异常输入回落到列数', () => {
+    expect(adaptivePageSize(1, 2)).toBe(2)
+    expect(adaptivePageSize(0, 2)).toBe(2)
+    expect(adaptivePageSize(Number.NaN, 2)).toBe(2)
+    expect(adaptivePageSize(1000, 0)).toBe(6)
+    expect(adaptivePageSize(100000, 2)).toBe(100)
+  })
+})
+
+describe('taskListPageCount', () => {
+  it('总数 / 每页条数向上取整，空数据与非法值至少 1 页', () => {
+    expect(taskListPageCount(0, 4)).toBe(1)
+    expect(taskListPageCount(-5, 4)).toBe(1)
+    expect(taskListPageCount(4, 4)).toBe(1)
+    expect(taskListPageCount(5, 4)).toBe(2)
+    expect(taskListPageCount(12, 4)).toBe(3)
+    expect(taskListPageCount(Number.NaN, 4)).toBe(1)
+    expect(taskListPageCount(10, 0)).toBe(1)
+  })
+})
+
+describe('parseTaskListQuery / taskListQueryParams', () => {
+  it('默认值：cat=tasks / status=all / page=1，且不需要归一', () => {
+    expect(parseTaskListQuery({})).toEqual({
+      cat: 'tasks',
+      status: 'all',
+      page: 1,
+      needsNormalize: false,
+    })
+  })
+
+  it('合法组合原样解析且不需要归一', () => {
+    expect(parseTaskListQuery({ cat: 'once', status: 'enabled', page: '3' })).toEqual({
+      cat: 'once',
+      status: 'enabled',
+      page: 3,
+      needsNormalize: false,
+    })
+    expect(parseTaskListQuery({ status: 'in_progress' })).toEqual({
+      cat: 'tasks',
+      status: 'in_progress',
+      page: 1,
+      needsNormalize: false,
+    })
+    expect(parseTaskListQuery({ cat: 'periodic' })).toEqual({
+      cat: 'periodic',
+      status: 'all',
+      page: 1,
+      needsNormalize: false,
+    })
+  })
+
+  it('显式默认值需要归一（URL 里不写 cat=tasks / status=all / page=1）', () => {
+    expect(parseTaskListQuery({ cat: 'tasks' })).toMatchObject({
+      cat: 'tasks',
+      needsNormalize: true,
+    })
+    expect(parseTaskListQuery({ status: 'all' })).toMatchObject({
+      status: 'all',
+      needsNormalize: true,
+    })
+    expect(parseTaskListQuery({ page: '1' })).toMatchObject({ page: 1, needsNormalize: true })
+    expect(parseTaskListQuery({ cat: 'tasks', status: 'all', page: '1' }).needsNormalize).toBe(true)
+  })
+
+  it('非法 cat / page 归一；非规范数字写法也要归一', () => {
+    expect(parseTaskListQuery({ cat: 'bogus' })).toEqual({
+      cat: 'tasks',
+      status: 'all',
+      page: 1,
+      needsNormalize: true,
+    })
+    expect(parseTaskListQuery({ cat: ['once'] })).toMatchObject({ cat: 'tasks', needsNormalize: true })
+    expect(parseTaskListQuery({ page: 'abc' })).toMatchObject({ page: 1, needsNormalize: true })
+    expect(parseTaskListQuery({ page: '0' })).toMatchObject({ page: 1, needsNormalize: true })
+    expect(parseTaskListQuery({ page: '-2' })).toMatchObject({ page: 1, needsNormalize: true })
+    expect(parseTaskListQuery({ page: '1.5' })).toMatchObject({ page: 1, needsNormalize: true })
+    expect(parseTaskListQuery({ page: '2.0' })).toMatchObject({ page: 2, needsNormalize: true })
+    expect(parseTaskListQuery({ page: '02' })).toMatchObject({ page: 2, needsNormalize: true })
+    expect(parseTaskListQuery({ page: '99' })).toEqual({
+      cat: 'tasks',
+      status: 'all',
+      page: 99,
+      needsNormalize: false,
+    })
+  })
+
+  it('status 不适用于当前分类 → 归一为 all 并标记需要归一', () => {
+    expect(parseTaskListQuery({ cat: 'once', status: 'open' })).toEqual({
+      cat: 'once',
+      status: 'all',
+      page: 1,
+      needsNormalize: true,
+    })
+    expect(parseTaskListQuery({ cat: 'periodic', status: 'in_progress' })).toMatchObject({
+      cat: 'periodic',
+      status: 'all',
+      needsNormalize: true,
+    })
+    expect(parseTaskListQuery({ cat: 'tasks', status: 'enabled' })).toMatchObject({
+      cat: 'tasks',
+      status: 'all',
+      needsNormalize: true,
+    })
+    expect(parseTaskListQuery({ cat: 'tasks', status: 'bogus' })).toMatchObject({
+      status: 'all',
+      needsNormalize: true,
+    })
+  })
+
+  it('规范查询参数：默认值省略，不适用 status 丢弃，非法 page 省略', () => {
+    expect(taskListQueryParams('tasks', 'all', 1)).toEqual({})
+    expect(taskListQueryParams('tasks', 'open', 1)).toEqual({ status: 'open' })
+    expect(taskListQueryParams('tasks', 'in_progress', 2)).toEqual({
+      status: 'in_progress',
+      page: '2',
+    })
+    expect(taskListQueryParams('once', 'all', 1)).toEqual({ cat: 'once' })
+    expect(taskListQueryParams('periodic', 'disabled', 3)).toEqual({
+      cat: 'periodic',
+      status: 'disabled',
+      page: '3',
+    })
+    expect(taskListQueryParams('periodic', 'open', 1)).toEqual({ cat: 'periodic' })
+    expect(taskListQueryParams('tasks', 'all', 0)).toEqual({})
+    expect(taskListQueryParams('tasks', 'all', 2.5)).toEqual({})
+    expect(parseTaskListQuery(taskListQueryParams('periodic', 'enabled', 4))).toEqual({
+      cat: 'periodic',
+      status: 'enabled',
+      page: 4,
+      needsNormalize: false,
+    })
+  })
+
+  it('taskListStatusFor 只认当前分类的取值', () => {
+    expect(taskListStatusFor('tasks', 'completed')).toBe('completed')
+    expect(taskListStatusFor('tasks', 'enabled')).toBe('all')
+    expect(taskListStatusFor('once', 'enabled')).toBe('enabled')
+    expect(taskListStatusFor('once', 'completed')).toBe('all')
+    expect(taskListStatusFor('periodic', 123)).toBe('all')
+  })
+})
+
+describe('jumpPageTarget', () => {
+  it('非数字或小于 1 视为无效；大于末页收敛到末页；小数截断', () => {
+    expect(jumpPageTarget('2', 3)).toBe(2)
+    expect(jumpPageTarget('99', 3)).toBe(3)
+    expect(jumpPageTarget('3', 3)).toBe(3)
+    expect(jumpPageTarget('2.9', 5)).toBe(2)
+    expect(jumpPageTarget(' 1 ', 5)).toBe(1)
+    expect(jumpPageTarget('0', 5)).toBeNull()
+    expect(jumpPageTarget('-3', 5)).toBeNull()
+    expect(jumpPageTarget('abc', 5)).toBeNull()
+    expect(jumpPageTarget('', 5)).toBeNull()
+    expect(jumpPageTarget('2', 0)).toBe(1)
   })
 })

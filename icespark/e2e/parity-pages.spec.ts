@@ -639,11 +639,11 @@ test('纯鼠标：任务板点分类、点开表单并发布（零键盘）', as
   await page.goto('/tasks')
   await booted(page)
 
-  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(5)
+  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(4)
   await page.click('[data-testid="tasks-cat-periodic"]')
   await expect(page.locator('[data-testid="schedule-card"]')).toHaveCount(2)
   await page.click('[data-testid="tasks-cat-tasks"]')
-  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(5)
+  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(4)
 
   await page.click('[data-testid="tasks-new"]')
   await expect(page.locator('[data-testid="task-form-dialog"]')).toBeVisible()
@@ -652,11 +652,16 @@ test('纯鼠标：任务板点分类、点开表单并发布（零键盘）', as
   await page.check('[data-testid="task-tag"][data-tag="像素"]')
   await page.click('[data-testid="task-form-submit"]')
   await expect(page.locator('[data-testid="task-form-dialog"]')).toHaveCount(0)
-  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(6)
+  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(4)
   await expect(page.locator('[data-testid="task-card"] h2').first()).toHaveText('鼠标发布任务')
   expect(state.writes).toHaveLength(1)
 
-  await page.locator('[data-testid="task-card"]').nth(1).locator('[data-testid="task-cancel"]').click()
+  await page.locator('[data-testid="task-card"]').first().click()
+  await expect(page.locator('[data-testid="task-detail-dialog"]')).toBeVisible()
+  await page.click('[data-testid="task-detail-close"]')
+  await expect(page.locator('[data-testid="task-detail-dialog"]')).toHaveCount(0)
+
+  await page.locator('[data-testid="task-card"]').first().locator('[data-testid="task-cancel"]').click()
   await expect(page.locator('[data-testid="task-confirm-dialog"]')).toBeVisible()
   await page.click('[data-testid="task-confirm-cancel"]')
   await expect(page.locator('[data-testid="task-confirm-dialog"]')).toHaveCount(0)
