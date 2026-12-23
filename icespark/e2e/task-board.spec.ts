@@ -5,6 +5,10 @@ import { scanViolations } from './a11y-known'
 import { booted, press } from './helpers'
 import { localInputAfter, makeTask, stubTaskBoard } from './task-board-fixtures'
 
+test.beforeEach(async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+})
+
 test('超管：标签栏多出第 5 个页签「任务板」，Tab 循环覆盖 5 枚', async ({ page }) => {
   await stubTaskBoard(page, { role: 'superuser' })
   await page.goto('/about')
@@ -134,9 +138,10 @@ test('三分类与筛选：任务 / 定时任务 / 周期任务各自请求与�
   await expect(page.locator('[data-testid="schedule-card"] h2')).toHaveText('周报（唯一）')
 })
 
-test('分页与筛选联动：每页 10 条走 offset；在「待接取」筛选下取消后从列表移出', async ({
+test('分页与筛选联动：自适应每页 4 条走 offset；在「待接取」筛选下取消后从列表移出', async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
   const many = Array.from({ length: 12 }, (_, index) =>
     makeTask({
       id: `t-page-${index + 1}`,
@@ -149,28 +154,34 @@ test('分页与筛选联动：每页 10 条走 offset；在「待接取」筛选
   await page.goto('/tasks')
   await booted(page)
 
-  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(10)
-  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 1 / 2')
-  await expect(page.locator('[data-testid="tasks-page-prev"]')).toHaveCount(0)
-  await page.click('[data-testid="tasks-page-next"]')
-  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(2)
-  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 2 / 2')
+  await expect(page.locator('[data-testid="tasks-list-area"]')).toHaveAttribute('data-page-size', '4')
+  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(4)
+  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 1 / 3')
+  await expect(page.locator('[data-testid="pager-prev"]')).toBeDisabled()
+  await expect(page.locator('[data-testid="pager-next"]')).toBeEnabled()
+  await page.click('[data-testid="pager-next"]')
+  await expect(page).toHaveURL(/[?&]page=2/)
+  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(4)
+  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 2 / 3')
   const secondPageGet = state.requests
     .filter((item) => item.method === 'GET' && item.path === '/api/tasks')
     .slice(-1)[0]
-  expect(secondPageGet?.search).toContain('offset=10')
+  expect(secondPageGet?.search).toContain('offset=4')
 
-  await page.click('[data-testid="tasks-page-prev"]')
-  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(10)
-  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 1 / 2')
+  await page.click('[data-testid="page-dot-3"]')
+  await expect(page).toHaveURL(/[?&]page=3/)
+  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 3 / 3')
+  await expect(page.locator('[data-testid="pager-next"]')).toBeDisabled()
 
   await page.click('[data-testid="filter-open"]')
-  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(10)
+  await expect(page).toHaveURL((url) => !url.searchParams.has('page'))
+  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(4)
+  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 1 / 3')
   await page.locator('[data-testid="task-card"]').first().locator('[data-testid="task-cancel"]').click()
   await page.click('[data-testid="task-confirm-ok"]')
   await expect(page.locator('[data-testid="task-confirm-dialog"]')).toHaveCount(0)
-  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(9)
-  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 1 / 2')
+  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(3)
+  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 1 / 3')
   expect(state.tasks.length).toBe(12)
 })
 
@@ -674,29 +685,49 @@ test('校验与错误原文：本地校验拦住，后端 400 原文留在弹窗
   await page.click('[data-testid="task-form-cancel"]')
 })
 
-test('纯键盘：方向键/WASD 选动作，回车看详情、开表单、二次确认，ESC 基础态起菜单', async ({
+test('纯键盘：方向键/WASD 栅格走位，回车开详情与详情动作，二次确认与 ESC 菜单', async ({
   page,
 }) => {
   const state = await stubTaskBoard(page)
   await page.goto('/tasks')
   await booted(page)
 
-  await press(page, 'ArrowDown')
-  await expect(page.locator('[data-testid="tasks-cat-tasks"]')).toHaveClass(/is-focused/)
+  const cards = page.locator('[data-testid="task-card"]')
+  await expect(cards.first()).toHaveClass(/is-focused/)
+
+  // 2 列栅格：→ 同列下一张，s/down 换行同列，a/left 回同行前一列，w/up 回上一行
+  await press(page, 'ArrowRight')
+  await expect(cards.nth(1)).toHaveClass(/is-focused/)
   await press(page, 's')
-  await expect(page.locator('[data-testid="filter-all"]')).toHaveClass(/is-focused/)
-  await press(page, 'ArrowDown')
-  await expect(page.locator('[data-testid="task-card"]').first().locator('[data-testid="task-view"]')).toHaveClass(/is-focused/)
+  await expect(cards.nth(3)).toHaveClass(/is-focused/)
+  await press(page, 'a')
+  await expect(cards.nth(2)).toHaveClass(/is-focused/)
+  await press(page, 'ArrowUp')
+  await expect(cards.nth(0)).toHaveClass(/is-focused/)
 
   await press(page, 'Enter')
   await expect(page.locator('[data-testid="task-detail-dialog"]')).toBeVisible()
   await expect(page.locator('[data-testid="task-detail-close"]')).toBeFocused()
   await press(page, 'Escape')
   await expect(page.locator('[data-testid="task-detail-dialog"]')).toHaveCount(0)
-  await expect(page.locator('[data-testid="task-view"]').first()).toHaveClass(/is-focused/)
+  await expect(cards.nth(0)).toHaveClass(/is-focused/)
 
-  await press(page, 'd')
-  await expect(page.locator('[data-testid="task-edit"]').first()).toHaveClass(/is-focused/)
+  // ↑ 从栅格首行到筛选行 → 切到「待接取」筛选（URL 同步、回到第 1 页）
+  await press(page, 'ArrowUp')
+  await expect(page.locator('[data-testid="filter-all"]')).toHaveClass(/is-focused/)
+  await press(page, 'ArrowRight')
+  await expect(page.locator('[data-testid="filter-open"]')).toHaveClass(/is-focused/)
+  await press(page, 'Enter')
+  await expect(page).toHaveURL(/[?&]status=open/)
+  await expect(cards).toHaveCount(2)
+  await press(page, 'ArrowDown')
+  await expect(cards.nth(0)).toHaveClass(/is-focused/)
+
+  // 详情弹窗里 Tab 到动作按钮：编辑
+  await press(page, 'Enter')
+  await expect(page.locator('[data-testid="task-detail-dialog"]')).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(page.locator('[data-testid="task-detail-edit"]')).toBeFocused()
   await press(page, 'Enter')
   await expect(page.locator('[data-testid="task-form-dialog"]')).toBeVisible()
   await expect(page.locator('[data-testid="task-form-title"]')).toBeFocused()
@@ -704,10 +735,14 @@ test('纯键盘：方向键/WASD 选动作，回车看详情、开表单、二�
   await expect(page.locator('[data-testid="task-form-dialog"]')).toBeVisible()
   await press(page, 'Escape')
   await expect(page.locator('[data-testid="task-form-dialog"]')).toHaveCount(0)
-  await expect(page.locator('[data-testid="task-edit"]').first()).toHaveClass(/is-focused/)
+  await expect(cards.nth(0)).toHaveClass(/is-focused/)
 
-  await press(page, 'ArrowRight')
-  await expect(page.locator('[data-testid="task-cancel"]').first()).toHaveClass(/is-focused/)
+  // 详情弹窗里 Tab 到「取消」→ 二次确认 → ESC 取消 → 再确认
+  await press(page, 'Enter')
+  await expect(page.locator('[data-testid="task-detail-dialog"]')).toBeVisible()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await expect(page.locator('[data-testid="task-detail-cancel"]')).toBeFocused()
   await press(page, 'Enter')
   await expect(page.locator('[data-testid="task-confirm-dialog"]')).toBeVisible()
   await expect(page.locator('[data-testid="task-confirm-cancel"]')).toBeFocused()
@@ -715,8 +750,13 @@ test('纯键盘：方向键/WASD 选动作，回车看详情、开表单、二�
   await expect(page.locator('[data-testid="task-confirm-ok"]')).toHaveClass(/is-focused/)
   await press(page, 'Escape')
   await expect(page.locator('[data-testid="task-confirm-dialog"]')).toHaveCount(0)
-  await expect(page.locator('[data-testid="task-cancel"]').first()).toHaveClass(/is-focused/)
+  await expect(cards.nth(0)).toHaveClass(/is-focused/)
 
+  await press(page, 'Enter')
+  await expect(page.locator('[data-testid="task-detail-dialog"]')).toBeVisible()
+  await page.keyboard.press('Tab')
+  await page.keyboard.press('Tab')
+  await expect(page.locator('[data-testid="task-detail-cancel"]')).toBeFocused()
   await press(page, 'Enter')
   await expect(page.locator('[data-testid="task-confirm-dialog"]')).toBeVisible()
   await press(page, 'ArrowRight')
@@ -724,7 +764,10 @@ test('纯键盘：方向键/WASD 选动作，回车看详情、开表单、二�
   await expect(page.locator('[data-testid="task-confirm-dialog"]')).toHaveCount(0)
   expect(state.writes).toHaveLength(1)
   expect(state.writes[0]).toMatchObject({ method: 'POST', path: '/api/admin/tasks/t-open/cancel' })
-  await expect(page.locator('[data-testid="task-status"]').first()).toHaveText('已取消')
+  await expect(page.locator('[data-testid="tasks-action-note"]')).toContainText('已取消任务「写一篇像素文章」')
+  await expect(cards).toHaveCount(1)
+  await expect(cards.nth(0)).toHaveClass(/is-focused/)
+  expect(state.tasks.find((item) => item.id === 't-open')?.status).toBe('cancelled')
 
   await press(page, 'Escape')
   await expect(page.locator('[data-testid="pause"]')).toBeVisible()
@@ -737,8 +780,7 @@ test('纯键盘：Tab 进模态循环跑完表单并回车提交，焦点回位�
   await page.goto('/tasks')
   await booted(page)
 
-  await press(page, 'ArrowDown')
-  await press(page, 'ArrowDown')
+  await press(page, 'ArrowUp')
   for (let i = 0; i < 5; i += 1) await press(page, 'ArrowRight')
   await expect(page.locator('[data-testid="tasks-new"]')).toHaveClass(/is-focused/)
   await press(page, 'Enter')
