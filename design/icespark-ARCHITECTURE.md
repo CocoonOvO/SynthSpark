@@ -4969,3 +4969,53 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
 - 后端：分支 `feat/task-board-backend`，HEAD `1431b6cbdc00a106c301e8aa7bacd58c04825a5a`（3 提交：`781a73f2`、`85ef9a5e`、`1431b6cb`）
 - 前端：分支 `feat/task-board-frontend`，HEAD `7289d0e1b078d431ff348c92e4f19929805757d6`（3 提交：`8d214e9e`、`6f6cd41f`、`7289d0e1`）
 - 文档：分支 `docs/task-board-docs`（本工作项，基于同一基线只改 `AGENTS.md`、`SKILL.md`、`design/icespark-ARCHITECTURE.md`、`README.md`）
+
+### 72.6 交互迭代：文章列表同款分页（2026-12-23 晚）
+
+> 用户验收后反馈：首版 `/tasks` 的「滚动 + 每页 10 条全宽卡片」与任务板不适配。确认改为**文章列表同款**（`CONTRACT.md` §8，§72.1–§72.5 为迭代前基线/历史语境，当前基线以本节为准）；仅改 icespark 前端，后端/OpenAPI/`schema.d.ts` 不变；已独立验证 PASS 并合入集成 `integration/task-board`。
+
+- **用户确认口径**：
+  - 三分类列表（任务 / 定时任务 / 周期任务）统一为文章列表同款：2 列紧凑卡片栅格（窄屏按文章列表惯例降 1 列）+ 底部固定翻页条；分类按钮、筛选、新建按钮保留。
+  - 每页数量按视口可用高度自适应（2 列 × 整行数；窄屏 1 列 × 行数），保证列表页整体**不出现纵向滚动**（标题区/分类/筛选/工具栏/卡片栅格/翻页条全在一屏内）；加载/错误/空态同样无纵向滚动；resize 时重算每页数量并收敛页码与焦点。
+  - 紧凑卡片固定高度、只展示关键信息，长描述不撑高卡片；任务与排程均可点卡片本体或「查看」打开完整详情弹窗（弹窗内可滚动）；既有动作、确认框、表单弹窗、错误原文与四态不回归。
+  - 翻页条对齐文章列表：上一页 / 下一页、页码点、`PAGE x / y`、跳页输入（`J` 打开、回车提交、越界收敛末页）、`PgUp` / `PgDn`、边界禁用；固定可见，底部快捷键提示同步。
+  - 键盘与焦点对齐文章列表：栅格按视觉位置用方向键/WASD 移动；PgUp/PgDn、J、Enter 查看/触发；分类/筛选/新建/卡片动作/弹窗/跳页纯键盘可完成；ESC 基础态归外壳菜单、模态关闭、跳页框只关框；输入框原生焦点、焦点回位、无 hover-only，既有 a11y/ESC 规则不回归。
+  - URL 为唯一真相：`/tasks?cat=tasks|once|periodic&status=...&page=N`。默认值省略（`cat=tasks`、`status=all`、`page=1` 不写进 URL）；非法 `cat/status/page` 与显式默认值 replace 归一（不叠历史，保留未知查询参数）；用户切分类/筛选/翻页走 push（可前进后退）；切分类/筛选回第 1 页；页码越界收敛末页（replace）；刷新/前进后退/分享保持；`status` 按分类取值：任务 `all|open|in_progress|completed|cancelled`、定时/周期 `all|enabled|disabled`，不适用于当前分类的 status 视为非法并归一 `all`；非超管直访仍只显示「仅超管可见」、零任务请求、不归一 URL；未登录走既有守卫；超管/非超管页签可见性不变。
+- **实现落点**（`feat/task-board-frontend`，`7289d0e1..9d61224b` 共 7 文件，均在 `icespark/**`）：
+  - `icespark/src/views/TasksView.vue`：三分类统一紧凑卡片栅格 + 固定翻页条（`pager-prev`/`pager-next`/页码点/`PAGE x / y`/`jump-input`/`jump-go`/`pager-jump`），`SceneHead` 显示 `共 x-y / total`；`.tasks-view` 定高无纵向滚动，`ResizeObserver` + window `resize`（80ms 防抖 + `.app` 高度与视口一致保护）；resize/数据变化时页码与焦点收敛；任务与排程完整详情弹窗（可滚动）及按状态提供的底部动作（任务：编辑/取消/删除；排程：编辑/启停/删除）；键盘栅格模型（`spatialIndex`）、模态 Tab 循环与焦点回位；URL push/replace 驱动。
+  - `icespark/src/views/tasksModel.ts`：新增常量与纯函数 `TASK_CARD_HEIGHT=150`、`TASK_GRID_GAP=10`、`adaptivePageSize(availableHeight, columns)`（`columns × floor((可用高度+间距)/(卡片高+间距))`，钳制 1–100）、`taskListPageCount`、`parseTaskListQuery`、`taskListQueryParams`、`taskListStatusFor`、`jumpPageTarget`；既有表单校验/payload 逻辑未改。
+  - 测试：`e2e/task-board-layout.spec.ts` 新增 15 条；`e2e/task-board.spec.ts`（19 条）与 `parity-pages.spec.ts`/`parity-pages-keyboard.spec.ts` 适配新栅格与详情路径；`src/views/__tests__/tasksModel.spec.ts` 22→34（+12），`src/api/__tests__/tasks.spec.ts` 12 条不变。
+  - 未改：`schema.d.ts`、OpenAPI 快照（sha256 `692f3dfa1ba42035…`，mtime 19:38）、后端、文档/契约（文档由本工作项同步）。
+- **门禁与实测数字**（独立验证实测，`NODE_ENV=production`，离线快照）：
+  - 八段门禁 exit 0：独立性门 9 条 PASS、`tokens:check` PASS、`test:unit` **27 个测试文件 / 289 条**（tasksModel 34 + api/tasks 12；较迭代前 +12）、oxlint 0 warnings / 0 errors、eslint 0 errors、`api:check` 无漂移、`vue-tsc` PASS、`check:budget` 五项在回归线内：入口 JS 60.25/72 kB、入口 CSS 4.33/8 kB、最大懒加载块 55.48/72 kB（`MarkdownBody`；`TasksView` 块 56.05 kB raw / 16.35 kB gzip）、像素字体 738.23/800 kB、dist 总量 1524.18/2048 kB（77 个懒加载块）。
+  - OpenAPI 不变：**70 paths / 94 operations / 61 schemas**，契约指纹 `sha256:273b4fde292a2de3`；后端默认门仍为 **532 passed / 38 deselected / 0 failed / 0 skipped**。
+  - E2E：`test:e2e:dev` **317 passed / 0 failed / 0 skipped（2.6m）**（39 个 dev spec = 基线 37 + `task-board.spec.ts` 19 条 + 新增 `task-board-layout.spec.ts` 15 条；无 `test.skip/only/fixme` 实际调用）；`test:e2e:preview` **7 passed（19.4s）**。
+  - 独立验收探针（27 任务 / 23 定时 / 21 周期 + 长描述；不依赖实现者夹具）：layout 24/24、url 24/24、pager-kb 21/21、cards-detail 15/15、regression 25/25，合计 **109/109 断言 PASS**；全部 `pageerrors=[]`、8002 直连 0、未定义接口 0。
+  - 自适应实测（列表 `screen-inner.scrollHeight == clientHeight`，文档无滚动；卡片定高 150px；翻页条固定可见）：
+
+    | 视口 | 列数 | 每页 | 翻页条 bottom / vh |
+    |---|---|---|---|
+    | 1280×800 | 2 | 4 | 749 / 800 |
+    | 1440×900 | 2 | 6 | 849 / 900 |
+    | 1920×1080 | 2 | 8 | 1029 / 1080 |
+    | 1280×720 | 2 | 4 | 669 / 720 |
+    | 720×800 | 1 | 2 | 751 / 800 |
+
+  - 长描述卡（`it2-task-02`）：描述单行 `ellipsis`（`nowrap/overflow:hidden`，高 17px、`scrollWidth 3288 > clientWidth 572`），卡片仍 150px、无溢出；详情弹窗完整显示 248 字。
+  - resize：1280×800 第 7 页（`PAGE 7/7`、3 卡）→ 1920×1080（8 条/页、4 页）→ URL replace `?page=4`、`PAGE 4/4`、3 卡、history 2→2；1440×900 焦点卡 6 → 720×800 夹回 `it2-task-02`；重拉请求 limit 4→8、offset 0。
+  - URL 归一示例：`?cat=bogus&status=weird&page=abc`→`/tasks`（仅 1 次规范请求、history=2）；`?cat=once&status=in_progress&page=3`→`?cat=once&page=3`；`?status=disabled`→`/tasks`；`?page=02`→`?page=2`；`?cat=once&page=999`→`?cat=once&page=6`；`?cat=once&status=disabled&page=99`→`?cat=once&status=disabled&page=2`。
+- **提交指针**：
+  - 前端（`feat/task-board-frontend`，在 `7289d0e1` 上追加 2 提交、无 merge）：`c4ff52bdae20627d07c1ab5c1b45c06e6b5ccb50`（`feat: 任务板列表改为文章列表同款交互（task-10）`）、`9d61224bc350700fcd7d68ae1fd3b219b1df01e8`（`test: 补充任务板自适应分页、URL 状态与键盘栅格测试（task-10）`）；后端 `1431b6cb` 不变。
+  - 集成（`integration/task-board`）：`6ca1cac3af9b6363945403ddb89fc8a0bdf1e862`（`merge: 集成任务板交互迭代（task-10）`；父 `48824503` + `9d61224b`）。
+  - 文档（`docs/task-board-docs`）：在 task-5 `54256f3a` 上追加本迭代文档提交（只改 `AGENTS.md`、`design/icespark-ARCHITECTURE.md`、`README.md`；`SKILL.md` 为远端 Agent HTTP 用法，未涉及 UI/数字，不改）。
+- **残余边界**（来自独立验证报告）：
+  - **满页原地删除/取消不补下一页**：满页删除或取消（条目移出当前筛选）后本地移除并更新 total/页数，但不立即从下一页补 1 条进当前页（例：4 条满页删 1 后显示 3 卡，PAGE 正确）；刷新/翻页后恢复。属迭代前既有就地更新行为，非 §8 新增要求。
+  - **越界页码首次请求**：直接访问 `?page=999` 会先按原始页码发一次大 offset 请求，拿到 total 后 replace 到末页并重拉；最终 URL/结果正确，仅多一次无害请求。
+  - **非超管带参直访不归一 URL**：只渲染「仅超管可见」、零任务请求、保留原 URL（与 §8.6 一致）。
+  - **卡片常量与 CSS 联动**：`TASK_CARD_HEIGHT=150` / `TASK_GRID_GAP=10` 必须与 `TasksView.vue` 的 `grid-auto-rows:150px` / `gap:10px` 保持一致；后续改卡片高度需同步两处。
+  - **键盘动作入口**：栅格光标为卡片级（对齐文章列表）；卡片内联动作按钮仍供鼠标直接点击，键盘通过 Enter 进详情后 Tab 到弹窗底部动作按钮完成编辑/取消/删除/启停。
+  - **页码点极多时**：窄屏/页数很大时页码点由翻页条 `overflow:hidden` 裁剪（不产生纵向滚动，PgUp/PgDn/J 仍可用）；本次 27 任务（窄屏最多 14 点）全部可见可点。
+  - **鼠标关闭模态后的共享焦点**：鼠标点击确认框「取消」后，指针可能停在遮罩下某张卡片上，遮罩移除后 hover 共享焦点落到该卡（icespark 既有「hover 即共享焦点」模型，非 bug）；键盘路径（ESC/Enter）焦点精确回位原卡。
+  - **resize 结算**：resize 采用 80ms 防抖 + `.app` 高度与视口一致保护，约 0.1–0.2s 内稳定并重拉，期间可能短暂显示 loading。
+  - **操作提示条**：`tasks-action-note/error` 固定 34px 单行槽，超长后端错误可在槽内纵向滚动（不影响列表页整体无滚动）。
+  - 其余既有边界（仅超管管理页无 Agent UI、调度器进程内轮询、SQLite 单写者/多实例行锁、AboutView `TAB_IDS` 边缘等）沿用 §72.3。
