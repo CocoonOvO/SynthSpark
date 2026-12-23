@@ -22,7 +22,7 @@ from .db_manager import create_biz_adapter
 # 必需的表列表（与适配器 init_schema 创建的实现表对齐）
 REQUIRED_TABLES = [
     "users", "posts", "tags", "groups", "post_tags", "external_links",
-    "comments", "likes", "user_api_tokens",
+    "comments", "likes", "user_api_tokens", "task_schedules", "tasks",
 ]
 
 
