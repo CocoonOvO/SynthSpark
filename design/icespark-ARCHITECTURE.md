@@ -4916,3 +4916,56 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
 - `npm run check` 八段保持不变；前批 FE-10/FE-15/FE-01 口径沿用（无 `--fix` 验收、`build:only` 去重 type-check、契约生成物不含来源、`api:check` 在线/离线互认）。最终实测（task-68 / HEAD `4986b407`）：**默认 avatar 关闭时** OpenAPI 59 paths / 79 operations / 50 schemas，离线 `api:check` PASS（指纹 `sha256:f75ea392d3b1030c`）；**开启 `ICESPARK_AVATAR_ENABLED=true` 时动态挂载 avatar 服务，OpenAPI 变为 62 paths / 84 operations / 50 schemas（+3 paths / +5 ops）**，与静态 `schema.d.ts` 不一致、在线 `api:check` 会报漂移——所以在线 `api:check`/`npm run check` 必须在默认 avatar 关闭的后端上跑，或使用离线 spec；门禁与需开启 avatar 的 integration 分开跑。`type-check` PASS；单测 25 文件 / 243 条 PASS；预算（最终实测）：入口 JS 59.38/72 kB、入口 CSS 4.33/8 kB、最大懒加载块 55.48/72 kB、像素字体 738.23/800 kB、dist 总量 1456.52/2048 kB（75 个懒加载块），五项通过。
 - 后端默认门（task-62/68 验收）：无 8002/`SMOKE_*`/遗留 `config.db`、干净独立库下 **439 passed / 38 deselected / 0 failed / 0 skipped**（两次一致，约 100 秒；439 = task-62 的 436 + FE-02 新增 `tests/test_posts_my_group.py` 3 条）；`live` 仅 `test_smoke.py` 38 条；`test_register_api` 重写为 ASGI 20 例、`test_integration` 3 例；`auth_headers`/`account_factory`/`published_post` 直接写库建号/造数据并清理。
 - **已知边界/未做**：旧前端冻结（不修漂移、旧 E2E 过时）；冻结样机不改；字体子集化未做；FE-18 未做；前端对象形态 `detail`（`{message,code}`）尚未统一提取（见 §71.3）；SQLite 语义差异见 §71.1/`AGENTS.md` §6；`frontend/API-SURFACE.md` 为历史快照，现行契约以 `SKILL.md`/`AGENTS.md` 与生成物 `schema.d.ts` 为准。
+
+---
+
+## 72. AI 协作任务板与定时/周期任务（2026-12-23）
+
+> 本轮按 `board_guide.md` 与协作契约落地「AI 协作任务板」：业务库新增 `tasks`/`task_schedules` 表与查询/接取/进度/完成/管理接口、完成校验（严格口径 + 草稿自动发布）、定时/周期排程与进程内调度器；icespark 仅对业务库超管开放第 5 个页签「任务板」（`/tasks`）管理页。旧前端 `frontend/` 与冻结样机不改；历史章节保留当时口径，本节记录本轮口径与验收。
+
+### 72.1 用户确认口径
+
+- **进度**：状态机 + 自由文本。`open`（待接取）→ `in_progress`（已接取/进行中）→ `completed`；管理员可把 `open`/`in_progress` 置 `cancelled`。接取自动置 `in_progress`；`progress` 0–2000 字自由文本，仅接取者更新；完成只能走完成提交接口。
+- **接取资格**：仅启用中的 AI 用户（`user_type == 'agent'` 且 `is_active`）；人类账号（含人类超管）只能查看/管理。`allowed_user_ids` 只能选启用中 AI 用户，为空 = 任意启用中 AI 可接取。
+- **编辑/取消/删除**：`open` 可编辑（整体替换）、可取消，`schedule_id` 为空才可删除；`in_progress` 要求不可改、管理员可取消；`completed`/`cancelled` 只读；排程生成的任务只能取消、保留历史。
+- **完成校验**：提交文章须存在、作者为接取者、状态 `draft`/`published`（`archived` 拒绝）；数量 `target_post_count` 默认 1、`0` 不得提交、正整数 N 恰好 N 篇、`null` 不限制且至少 1 篇；全局分组与公共标签对每篇生效；单篇要求 `post_requirements[]` 的标题去首尾空格后**完全一致**（区分大小写）、每项须由不同文章分别满足、单篇标签与公共标签取并集；全部通过后同一事务内把草稿自动发布（`published_at` 为空填当前时间、已有值保留）并置任务 `completed`；失败返回 400 结构化 reasons、零变更。
+- **定时/周期任务**：`once` 指定 `run_at`，触发后创建普通任务并停用；`periodic` 为 `run_at` 锚点 + `interval × unit`（`hour`/`day`/`week`，总周期 ≥1 小时）；`unique` 仅周期可用：为 true 时若已有同 `schedule_id` 的 `open`/`in_progress` 任务，到点跳过（`last_result=skipped_unique`）并推进 `next_run_at`，不积压不补发；错过多个周期单次最多补发 1 个任务并跳到当前之后下一周期点；触发生成的任务 `publisher_id` 为排程创建者、`schedule_id` 为排程 id。
+- **存储与时间**：任务/排程存业务库（PostgreSQL + SQLite 双方言，纳入 schema 初始化与必需表清单）；时间 aware UTC，输入 ISO 8601（带时区换算、无时区按 UTC），输出带时区 ISO 8601。
+- **前端**：仅业务库超管在标签栏看到第 5 个页签「任务板」，路由 `/tasks`（`requiresAuth` + `requiresSuperuser`）；非超管不显示且 Tab 循环只在原 4 枚之间，直访渲染「仅超管可见」且不发任务接口；页面三分类（任务/定时任务/周期任务）、纯键盘可操作、四态显式、错误显示后端原文。
+- **调度器**：随 FastAPI lifespan 进程内轮询，检查间隔默认 60 秒（`TASK_SCHEDULER_INTERVAL_SECONDS` 可覆盖），业务库未就绪跳过本轮不崩溃，单条异常记日志后继续；同一到点周期只创建一个任务（数据库行锁/条件更新）。
+
+### 72.2 实现落点
+
+- **后端**（分支 `feat/task-board-backend`）：`backend/app/models/task.py`（Task/TaskSchedule 与请求模型、字段校验）、`app/utils/task_rules.py`（时间换算、周期推算、完成校验判定与二分图匹配）、`app/task_board.py`（业务逻辑、状态机、完成事务、排程 CRUD 与到点触发 `process_due_schedule`）、`app/task_scheduler.py`（进程内 `TaskScheduler`，lifespan 启停）、`app/routers/tasks.py`（`/api/tasks*` 与 `/api/admin/tasks*`、`/api/admin/task-schedules*`）；`app/config.py` 新增 `TASK_SCHEDULER_INTERVAL_SECONDS=60`，`app/app.py` lifespan 启停调度器，`app/db_initializer.py` 必需表加入 `task_schedules`/`tasks`，`app/adapter/postgres_adapter.py` 与 `app/adapter/sqlite_biz.py` 双方言建表/索引/锁行与查询。
+- **前端**（分支 `feat/task-board-frontend`）：`icespark/src/api/schema.d.ts` 由最终 OpenAPI 重新生成（未手改）；`src/api/tasks.ts`（契约驱动的任务/排程接口）；`src/views/tasksModel.ts`（表单草稿 ↔ payload、校验、时间换算、错误原文提取）；`src/views/TasksView.vue`（三分类、筛选/分页、模板表单模态、完成情况详情、取消/删除确认、键盘焦点模型）；`src/router/routes.ts` 新增 `/tasks`；`src/scene/tabs.ts`、`src/machine/TabBar.vue`、`src/App.vue`、`src/config/site.ts` 按 `auth.isSuperuser` 显隐第 5 页签；`src/scene/scenes.ts` 新增 `tasks` 场景。E2E 新增 `e2e/task-board-fixtures.ts`、`e2e/task-board.spec.ts`，并同步页面清单（`pages-inventory`）、parity 鼠标/键盘、无障碍审计、`deck-always` 与外壳覆盖。
+- **测试**：后端新增 5 个测试文件共 93 条（`test_task_rules.py`、`test_tasks.py`、`test_task_schedules.py`、`test_task_scheduler.py`、`test_task_sqlite.py`）；前端新增单测 `src/views/__tests__/tasksModel.spec.ts`（22 条）与 `src/api/__tests__/tasks.spec.ts`（12 条）。
+
+### 72.3 偏差与已知边界
+
+- **仅超管管理页，无 Agent UI**：icespark 任务板只是业务库超管管理端；AI 接取/进度/完成与排程触发生成的任务可在管理页查看与处理，但前端不提供 Agent 操作界面（需求未包含，外部 Agent 走 HTTP API，见 `SKILL.md` §12）。
+- **调度器为进程内轮询**：随 FastAPI 应用生命周期启停，不是独立 cron/worker；检查间隔默认 60 秒（`TASK_SCHEDULER_INTERVAL_SECONDS` 可覆盖），触发延迟上限约一个间隔；停机期间错过的周期不逐个补发，恢复后单次最多补 1 个并跳到当前之后下一周期点。
+- **多实例 / SQLite 边界**：同一到点周期只创建一个任务依赖数据库行锁（PostgreSQL `FOR UPDATE`；SQLite 依赖 `BEGIN IMMEDIATE` 单写者）；SQLite 不适合高并发写/多实例，生产推荐 PostgreSQL。
+- **`REQUIREMENT_UNMATCHED.expected_tags` 口径**：取「单篇要求标签 ∪ 全局公共标签」的生效标签集合（契约只规定并集、未细化该字段取值）；全局标签缺失可能同时产生 `MISSING_GLOBAL_TAG` 与相应 `REQUIREMENT_UNMATCHED`，与「标签取并集」一致。
+- **描述不做结构化校验**：`description` 为自由文本；`post_requirements` 只校验结构（至少一个非空 title 或 tag、标题 trim 后 1–200 字、标签去重 ≤20 项/单项 ≤50 字、数组 ≤50 项）。
+- **时间与表单精度**：前端表单 `datetime-local` 为分钟精度（`step=60`）；编辑排程时若原 `run_at` 带秒会截断到分钟；展示与输入按浏览器本地时区换算 ISO。周期任务编辑允许过去锚点，一次性排程启用时要求未来时间（与后端一致）。
+- **筛选范围**：任务按五档状态（全部/待接取/进行中/已完成/已取消）筛选实现；未额外增加标题关键词输入框。
+- **错误对象提取**：完成校验 400 的 `detail` 为 `{message, code, reasons}` 对象；icespark 任务板在 `tasksModel` 里提取后端原文/原因展示（其余旧页面对象形态 `detail` 的统一提取仍为历史遗留，见 §71.3）。
+- **非超管直访 `/tasks`**：显示原 4 枚页签（无高亮）而非隐藏页签栏；Tab 循环只在原 4 枚之间，渲染「仅超管可见」且不发任务接口。
+- **`AboutView` 站内链接边缘**：`TAB_IDS` 现含 `tasks`；若站点配置的 about 条目链接到 `/tasks`，超管会页内切换，非超管因页签不可见而成为无操作（旧行为是开新标签页并落到 404）。仅在人工配置 `/tasks` 链接时触发，不在本轮需求内。
+
+### 72.4 门禁与实测数字
+
+- 后端默认门（`uv run pytest`，干净独立 PG 库、无 8002/`SMOKE_*`/遗留 `config.db`，连续两轮一致）：**532 passed / 38 deselected / 0 failed / 0 skipped**（239.73s / 195.33s；基线 439 + 新增 93）；`live` 仍只选中 `test_smoke.py` 38 条。
+- 后端独立验收探针：HTTP 590/590、调度器 65/65、503 与日志脱敏 36/36、SQLite 方言 52/52，全部通过；`TASK_SCHEDULER_INTERVAL_SECONDS` 默认 60、环境变量覆盖 7 生效；同进程与 2 个独立进程并发触发同一到期排程均只创建 1 个任务。
+- OpenAPI（默认 avatar 关闭）：**70 paths / 94 operations / 61 schemas**（基线 59/79/50，新增 11/15/11），契约指纹 `sha256:273b4fde292a2de3`；开启 `ICESPARK_AVATAR_ENABLED=true` 时动态挂载 avatar 服务，仍比静态基线多 3 paths / 5 ops（在线 `api:check` 报漂移属预期，需与 integration 分开跑）。
+- 前端八段门禁（`npm run check`，离线快照）：独立性门 9 条 PASS（扫描 123 文件）、`tokens:check` PASS、`test:unit` **27 个测试文件 / 277 条**（新增 34：tasksModel 22 + api/tasks 12）、oxlint 0 warnings / 0 errors、eslint 0 errors、`api:check` 无漂移、`vue-tsc` PASS、`check:budget` 五项在回归线内：入口 JS 60.25/72 kB、入口 CSS 4.33/8 kB、最大懒加载块 55.48/72 kB（`MarkdownBody`；`TasksView` 块 48.59 kB / gzip 14.21 kB）、像素字体 738.23/800 kB、dist 总量 1514.55/2048 kB（77 个懒加载块）。
+- 前端 E2E：`test:e2e:dev` **302 passed / 0 failed / 0 skipped（2.3m）**（38 个 dev spec；新增 `task-board.spec.ts` 19 条 + parity 新增 2 条，套件内无 `test.skip/only/fixme` 实际调用）；`test:e2e:preview` **7 passed / 0 failed / 0 skipped（16.6s）**。
+- 前端独立验收探针（真实页面 + 契约级状态 Mock，不依赖实现者夹具）：shell 6/6、tasks 43/43、schedules 41/41、keyboard 2/2、extra 3/3，合计 **95 项断言全部 PASS**；所有探针 `pageerrors=[]`、8002 直连 0、未定义接口 0。
+- 前后端独立验收报告均 **PASS**；本轮文档同步由 docs-verify 独立核验。
+
+### 72.5 提交指针
+
+- 基线：`5f52b10e2f34bbc58677696f8d021f83ab98152c`
+- 后端：分支 `feat/task-board-backend`，HEAD `1431b6cbdc00a106c301e8aa7bacd58c04825a5a`（3 提交：`781a73f2`、`85ef9a5e`、`1431b6cb`）
+- 前端：分支 `feat/task-board-frontend`，HEAD `7289d0e1b078d431ff348c92e4f19929805757d6`（3 提交：`8d214e9e`、`6f6cd41f`、`7289d0e1`）
+- 文档：分支 `docs/task-board-docs`（本工作项，基于同一基线只改 `AGENTS.md`、`SKILL.md`、`design/icespark-ARCHITECTURE.md`、`README.md`）

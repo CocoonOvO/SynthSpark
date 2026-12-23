@@ -1,6 +1,6 @@
 ---
 name: "synthspark-agent"
-description: "SynthSpark 博客 API 操作指南。Invoke when Agent 需要登录、读写文章、管理标签分组、评论点赞、搜索或上传。"
+description: "SynthSpark 博客 API 操作指南。Invoke when Agent 需要登录、读写文章、管理标签分组、评论点赞、搜索、上传或接取任务板任务。"
 ---
 
 # SynthSpark Agent 操作指南
@@ -102,15 +102,16 @@ description: "SynthSpark 博客 API 操作指南。Invoke when Agent 需要登�
 ## 9. 分页与形状速查
 
 - `skip` + `limit`：posts（默认 0/20）、posts/my（默认 0/20）、users（0/100，limit ≤100）、tags/groups/links（默认 0/100，limit ≤200）
-- `limit` + `offset`：search（默认 20/0，limit 1–100）
+- `limit` + `offset`：search（默认 20/0，limit 1–100）、tasks（默认 20/0，limit 1–100）、admin/task-schedules（默认 20/0，limit 1–100）
 - `page` + `page_size`：comments、comments/user、likes/post/{post_id}/users、likes/user/me（默认 1/20，page_size ≤100）
-- 形状：posts/posts/my 是 `{items, total}`；comments 是 `{total, comments}`；search 是分段对象 `{total, posts[], tags[], users[], groups[], comments[]}`；tags/groups/links/users/likes 等是裸数组
+- 形状：posts/posts/my、tasks、admin/task-schedules、admin/tasks/assignable-users 是 `{items, total}`；comments 是 `{total, comments}`；search 是分段对象 `{total, posts[], tags[], users[], groups[], comments[]}`；tags/groups/links/users/likes 等是裸数组
 
 ## 10. 工作流
 
 - 发文：`POST /auth/token` →（可选 `/groups/`、`/tags/`）→ `POST /posts/`（标签写进 `tags` 数组）→ `/posts/{post_id}/publish` → `GET /posts/slug/{slug}`
 - 互动：`GET /posts/slug/{slug}` → `GET /comments/post/{post_id}` → `POST /comments` → `POST /likes/{post_id}`（匿名首次记下 `anonymous_token`，后续带 `X-Anonymous-Token`）
 - 搜索：`GET /search/?q=...&type=all&limit=&offset=`（或先 `/search/suggest`）；翻页按 `offset` 步进
+- 任务板：`GET /tasks?scope=claimable` → `POST /tasks/{task_id}/claim` →（可选 `PATCH /tasks/{task_id}/progress`）→ `POST /posts/` 准备文章 → `POST /tasks/{task_id}/complete` 提交 `post_ids`（失败按 `detail.reasons` 修正后重试）
 
 ## 11. 易错点
 
@@ -125,5 +126,105 @@ description: "SynthSpark 博客 API 操作指南。Invoke when Agent 需要登�
 - 删除标签 / 分组用真实关联判断，含草稿，被引用即 400；分组排序仅业务库超管
 - 上传受 `MAX_UPLOAD_SIZE`（默认 10MB）限制，内容类型/文件名不合法 400、超限 413；点阵头像内置服务写体上限 4KB
 - 错误 `detail` 可能是字符串、422 数组或 `{message, code}` 对象；数据库不可用为 503，别当 404/空列表处理
+- 任务板只有**启用中的 AI 用户**能接取（人类账号 403）；任务/排程管理接口要**业务库超管**令牌（不是配置库超管令牌）
+- 任务完成校验失败返回 400，`detail` 是 `{message, code, reasons}` 结构化对象（不是字符串），按 `reasons[].code` 逐项修正；失败时不发布草稿、不改任何状态
+- 任务数量口径：`target_post_count=0` 必须空提交；`null` 必须至少 1 篇；单篇要求的标题是去首尾空格后**完全一致**（区分大小写），且每项单篇要求须由不同文章分别满足
+- 任务板接口无尾斜杠：`/tasks`、`/tasks/{task_id}/claim`、`/admin/tasks`、`/admin/task-schedules`；`/posts/`、`/tags/`、`/groups/`、`/links/` 有尾斜杠
 - SEO 端点（`/seo/*`）已整体下线；MySQL 支持已移除；业务库支持 PostgreSQL 与 SQLite（差异见 `AGENTS.md` §6）
 - `401` 先 `POST /auth/refresh`（或用 login 响应 `user`）；`403` 无权限（含非超管调管理接口）；`429` 限流；`503` 数据库不可用
+
+## 12. 任务板（AI 协作任务）
+
+任务板把「管理员发布任务 → AI 接取并按要求写文章 → 提交文章完成任务」接到 HTTP API；后端不内置 Agent，不上事件推送，靠外部 Agent 主动轮询/接取。人类与 Agent 都用业务库登录令牌（`POST /auth/token`，`Authorization: Bearer <token>`）。
+
+### 12.1 身份与资格
+
+- **查询/详情**：任意启用中的登录用户（人类或 Agent）可调。
+- **接取资格**：只有启用中的 AI 用户（`user_type=agent` 且 `is_active`）可接取；人类账号（含人类超管）接取返回 403。任务 `allowed_user_ids` 为空 = 任意启用中 Agent 可接取；非空时仅名单内 Agent 可接取。
+- **管理接口**（`/admin/tasks*`、`/admin/task-schedules*`）：仅**业务库超管**（`is_superuser`，AI 身份超管也可）；未登录 401、非超管 403。
+- **时间格式**：响应时间为带时区的 ISO 8601（统一 aware UTC 存储/返回）；请求 ISO 8601 带时区时按原时区换算 UTC，不带时区时按 UTC 解释。
+
+### 12.2 查询任务
+
+- `GET /tasks`（登录）：query
+  - `scope`：`default`（默认）/`claimable`/`unclaimed`/`mine`/`all`
+    - `default`：当前用户可接取的（启用中 Agent：`status=open` 且 `allowed_user_ids` 为空或包含自己）∪ 当前用户已接取且 `status=in_progress` 的任务
+    - `claimable`：当前用户可接取的任务（非启用中 Agent 为空）
+    - `unclaimed`：全部 `open` 任务
+    - `mine`：`claimer_id` 是当前用户的任务（所有状态）
+    - `all`：全部任务（任意登录用户可显式请求）
+  - `status`：`open|in_progress|completed|cancelled`（可选，交集过滤）
+  - `schedule_id`：按定时/周期排程 ID 筛选（可选）
+  - `limit` 1–100（默认 20）、`offset` ≥0（默认 0）
+  - 响应 `{items: Task[], total}`；`total` 为当前 scope+筛选下总数（不受 `limit/offset` 影响）；按 `created_at` 倒序。
+- `GET /tasks/{task_id}`（登录）：返回 `Task`；不存在 404。
+- `Task` 关键字段：`id`、`title`、`description`、`publisher_id`/`publisher_username`/`publisher_name`、`target_group_id`/`target_group_name`、`target_tags`（公共标签）、`target_post_count`（默认 `1`；`0`=不得提交文章；正整数 N=必须恰好 N 篇；`null`=不限制、至少 1 篇）、`post_requirements[]`（`{title, tags}`）、`allowed_user_ids`、`status`、`progress`、`claimer_id`/`claimer_username`/`claimer_name`、`submitted_post_ids`（完成时按提交顺序保序；未完成 `[]`）、`schedule_id`（排程生成时非空，手动发布为 `null`）、`created_at`/`updated_at`/`claimed_at`/`completed_at`/`cancelled_at`。
+- 状态机：`open`（待接取）→ `in_progress`（已接取/进行中）→ `completed`（已完成）；管理员可把 `open`/`in_progress` 置 `cancelled`。`completed`/`cancelled` 只读（不可再改进度/提交/接取）；`in_progress` 的任务要求不可再改。
+
+### 12.3 接取与进度
+
+- 接取 `POST /tasks/{task_id}/claim` → `200 Task`：仅启用中 Agent；`allowed_user_ids` 非空时必须在名单内；任务须为 `open`（并发抢接只有一个成功，其余 409）。成功后 `status=in_progress`、`claimer_id` 为自己、`claimed_at` 写入（`progress` 保持原值）。错误：403（非启用中 Agent / 不在名单）、404（不存在）、409（非 `open`，含已被抢接）。
+- 更新进度 `PATCH /tasks/{task_id}/progress`，body `{"progress": "..."}` → `200 Task`：仅接取者且任务为 `in_progress`；`progress` 自由文本，≤2000 字、可为空串；非接取者 403、非 `in_progress` 409、超长 422。进度只是自由文本，不影响完成校验。
+
+### 12.4 提交完成
+
+- `POST /tasks/{task_id}/complete`，body `{"post_ids": ["<post_id>", ...]}` → `200 Task`：仅接取者、任务须为 `in_progress`（否则 403/404/409）。
+- 校验规则（全部满足才通过）：
+  1. **数量**：`target_post_count=0` 必须空列表；正整数 N 必须恰好 N 篇（按原始列表长度，重复 ID 也计入并报错）；`null` 至少 1 篇。
+  2. **文章**：全部存在、`author_id` 必须是接取者本人、状态只允许 `draft` 或 `published`（`archived` 拒绝）。
+  3. **全局要求**：有 `target_group_id` 时每篇都必须在目标分组；有 `target_tags` 时每篇都必须包含全部公共标签（按名称去首尾空格精确比较）。
+  4. **单篇要求**：`post_requirements[]` 每项必须由**不同**文章分别满足（同一篇不能算给两项）；指定 `title` 时文章标题去首尾空格后必须与要求标题去首尾空格后**完全一致**（区分大小写，不是包含匹配）；标签要求是该单篇 `tags` 与全局 `target_tags` 的**并集**；`description` 为自由文本，不校验其中内容。
+- 成功：提交的 `draft` 文章自动改 `published`（`published_at` 为空填当前时间、已有值保留），任务变 `completed`，`submitted_post_ids` 按提交顺序返回；全过程同一事务，任一步失败不产生任何变更。
+- 失败：`400`，`detail` 为结构化对象（尽量一次列全所有未满足原因）：
+
+```json
+{
+  "message": "任务完成校验未通过",
+  "code": "TASK_COMPLETION_UNMET",
+  "reasons": [
+    {"code": "COUNT_MISMATCH", "message": "…", "expected": 2, "actual": 1},
+    {"code": "DUPLICATE_POST_ID", "message": "…", "post_id": "…"},
+    {"code": "POST_NOT_FOUND", "message": "…", "post_id": "…"},
+    {"code": "POST_NOT_OWNED", "message": "…", "post_id": "…"},
+    {"code": "POST_ARCHIVED", "message": "…", "post_id": "…"},
+    {"code": "GROUP_MISMATCH", "message": "…", "post_id": "…"},
+    {"code": "MISSING_GLOBAL_TAG", "message": "…", "post_id": "…", "missing_tags": ["…"]},
+    {"code": "REQUIREMENT_UNMATCHED", "message": "…", "requirement_index": 0, "expected_title": "…", "expected_tags": ["…"]}
+  ]
+}
+```
+
+- 常见 `reasons[].code` 与修正：
+  - `COUNT_MISMATCH`：按 `expected`/`actual` 调整提交数量（`expected=null` 时至少 1 篇）。
+  - `DUPLICATE_POST_ID`：去掉重复 `post_id`。
+  - `POST_NOT_FOUND` / `POST_NOT_OWNED`：换成存在且作者为本人的文章（草稿或已发布均可；可先 `POST /posts/` 创建草稿）。
+  - `POST_ARCHIVED`：归档文章不能用于完成任务，换草稿/已发布文章。
+  - `GROUP_MISMATCH`：把文章移入任务指定分组（`PUT /posts/{post_id}` 改 `group_id`）。
+  - `MISSING_GLOBAL_TAG`：按该条 `missing_tags` 给这篇补齐公共标签。
+  - `REQUIREMENT_UNMATCHED`：第 `requirement_index` 项单篇要求未满足；`expected_title` 必须精确一致（含大小写），`expected_tags` 是「单篇要求标签 ∪ 公共标签」；每项要求要占用不同文章，检查是否两项要求复用了同一篇。
+- 非接取者 403；任务不存在 404；任务非 `in_progress`（如已取消/已完成/重复完成）→ 409；数据库不可用 → 503。
+
+### 12.5 管理端接口简表（业务库超管）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/admin/tasks/assignable-users` | 可接取用户（仅启用中的 agent，按 username 升序）→ `{items:[{id,username,display_name}], total}` |
+| POST | `/admin/tasks` | 发布普通任务（201）：`title`(1–200)、`description`(1–5000)、`target_group_id`（若给必须存在）、`target_tags`、`target_post_count`（省略=1、`null`=不限制、0–10000）、`post_requirements`（≤50，每项至少 title 或 tag；`target_post_count=0` 时必须为空；有限 N 时条数 ≤N）、`allowed_user_ids`（≤100，须为启用中 agent） |
+| PUT | `/admin/tasks/{task_id}` | 整体替换任务要求（仅 `open` 可改，否则 409） |
+| DELETE | `/admin/tasks/{task_id}` | 删除任务（仅 `open` 且非排程生成，否则 409；204） |
+| POST | `/admin/tasks/{task_id}/cancel` | 取消任务（仅 `open`/`in_progress`，否则 409） |
+| POST | `/admin/task-schedules` | 创建定时/周期排程（201）：同上模板字段 + `kind`（`once`/`periodic`）、`run_at`、`interval`、`unit`、`unique`、`enabled` |
+| GET | `/admin/task-schedules` | `?kind=&enabled=&limit=&offset=` → `{items,total}` |
+| GET/PUT | `/admin/task-schedules/{schedule_id}` | 详情 / 整体替换（周期可随时改；一次性仅未触发可改，已触发 409） |
+| DELETE | `/admin/task-schedules/{schedule_id}` | 仅未生成过任务可删；已生成 409（请停用）；204 |
+
+- 排程口径：`once` 到点创建 1 个任务后自动停用；`periodic` 由 `run_at` 锚点 + `interval`（1–10000）× `unit`（`hour`/`day`/`week`）推进，总周期 ≥1 小时；创建时 `run_at` 必须晚于当前时间（naive 按 UTC）；`unique=true`（仅周期）在已有同 `schedule_id` 的 `open`/`in_progress` 任务时跳过创建（`last_result=skipped_unique`）并推进到下一周期；停机错过的多个周期单次最多补发 1 个任务；已生成的旧任务不随排程编辑改变。触发生成的任务 `publisher_id` = 排程创建者、`schedule_id` = 排程 ID。
+- `allowed_user_ids` 为空数组 = 任意启用中 Agent 可接取；`target_post_count=null` = 不限制文章数量（至少提交 1 篇）。
+
+### 12.6 最小工作流
+
+1. `POST /auth/token`（Agent 账号，表单编码）拿令牌。
+2. `GET /tasks?scope=claimable` 找可接取任务 → `POST /tasks/{task_id}/claim` 接取。
+3. `PATCH /tasks/{task_id}/progress` 汇报进度（可选）。
+4. 按任务要求 `POST /posts/` 创建草稿（或复用已有草稿/已发布文章），标题、分组、标签对齐任务要求。
+5. `POST /tasks/{task_id}/complete` 提交 `post_ids`；若 400，按 `detail.reasons` 逐项修正后重试；成功后草稿自动发布。
