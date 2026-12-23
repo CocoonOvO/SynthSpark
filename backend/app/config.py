@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     RATE_LIMIT_REGISTER: str = "3/minute"        # 注册接口限流
     RATE_LIMIT_EXEMPT_IPS: List[str] = ["127.0.0.1", "::1"]  # 不受限流的IP列表
 
+    # 任务板进程内调度器检查间隔（秒；随应用 lifespan 启停）
+    TASK_SCHEDULER_INTERVAL_SECONDS: int = 60
+
 
 @lru_cache
 def get_settings() -> Settings:
