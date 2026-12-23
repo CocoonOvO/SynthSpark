@@ -23,7 +23,7 @@
 | `frontend/e2e/` | 旧前端的 Playwright 用例（不作默认验收门）；`frontend/public/` 放站点配置与静态资源 |
 | `icespark/` | **新前端（独立 app，零 import 旧前端）**：Vue3 + Vite，`src/` 按 M/F/S 三层分层，`e2e/` 是它的 Playwright 用例，`scripts/` 放各道门 |
 | `design/icespark-prototype/` | **冻结的交互样机**（`dev` 5173）。它是交互定稿：新前端照它 1:1 落地，不重新设计 |
-| `design/icespark-ARCHITECTURE.md` | 新前端的**设计与决策记录**（不是第二份 Agent 文档）：每轮口径、偏差记账、门与验收都在里面，动手前先查相关章节（最新轮见 §71） |
+| `design/icespark-ARCHITECTURE.md` | 新前端的**设计与决策记录**（不是第二份 Agent 文档）：每轮口径、偏差记账、门与验收都在里面，动手前先查相关章节（最新轮见 §72） |
 
 ## 3. 启动与端口
 
@@ -83,11 +83,13 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 | `RATE_LIMIT_LOGIN` | `5/minute` | `/auth/token`、`/admin/login`、`/admin/database/test` 限流档（豁免范围不同，见下） |
 | `RATE_LIMIT_REGISTER` | `3/minute` | `/auth/register` 限流档 |
 | `RATE_LIMIT_EXEMPT_IPS` | `["127.0.0.1","::1"]` | 直连 IP 命中时对 `/auth/token`、`/auth/register`、`/admin/login` 不限流（本机开发/测试）；`/admin/database/test` 用独立 limiter、**不豁免** |
+| `TASK_SCHEDULER_INTERVAL_SECONDS` | `60` | 任务板进程内调度器检查间隔（秒，代码最小钳制 1）；随 FastAPI lifespan 启停，业务库未就绪时跳过本轮；见 §7.10 |
 
 - **限流器口径**：slowapi 只按端点 `@limiter.limit` 限流，无全局默认档（`Settings` 中不存在对应配置项）；`/auth/token`、`/auth/register`、`/admin/login` 共用 `auth.limiter`（`get_exempt_key`，`RATE_LIMIT_EXEMPT_IPS` 内直连 IP 豁免），`/admin/database/test` 用独立 `database_test_limiter`（`get_remote_address`，**不豁免**，本机同样计数）。
 - **配置真相**：进程级配置（DEBUG/CORS/上传/限流/JWT/可信代理/日志级别）只由 `Settings` 提供；运行期内容配置只有配置库 `system_configs` 的两项——`site_config`（站点配置，按需保存）与 `jwt_secret_key`（配置库超管 JWT 密钥，首次初始化自动生成、敏感）。旧 `system_configs` 键（如 `allowed_upload_types`、`upload_dir`、`debug_mode` 等）即使残留也不生效；上传类型白名单写死在 `app/routers/upload.py` + `app/utils/files.py`。
 - **业务库启动口径**：只有配置库 `database_configs` 存在激活行时，`app.py` 的 lifespan 才连接业务库；没有时只打印提示、不连接，**不回退**任何环境变量。业务库支持 **PostgreSQL 与 SQLite**（MySQL 已移除；见 §6/§7/§8）。
 - **上传白名单（代码固定）**：图片 jpg/png/gif/webp；附件另允许 pdf / markdown / txt；需通过 magic-byte/内容嗅探与扩展名一致性校验（见 §5）。
+- **任务板调度器**：随 FastAPI lifespan 启停的进程内轮询（`TASK_SCHEDULER_INTERVAL_SECONDS` 默认 60 秒），不是独立 cron/worker；业务库未就绪时跳过本轮不报错，单条排程异常记日志（脱敏）后继续；到点触发在单事务内锁排程行，同一到点周期只创建一个任务（见 §7.10）。
 
 ### 4.3 前端环境变量（`frontend/.env`，旧前端）
 
@@ -123,20 +125,20 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 
 ## 6. 测试
 
-- **后端默认门（0 failed，可重复）**：`cd backend && uv run pytest`。在**无 8002、`SMOKE_*` 为空、干净独立库、无遗留 `config.db`** 下已验收基线与连续两次复跑一致：**439 passed / 38 deselected / 0 failed / 0 skipped（约 100 秒；439 = task-62 的 436 + FE-02 新增 `tests/test_posts_my_group.py` 3 条）**。默认**不需要 8002 活服务、不需要 `SMOKE_*`、不依赖遗留 `config.db` 或外部数据状态**；要求 `TEST_DATABASE_URL` 指向**干净独立库**（见 §6.1；不要写共享库）。`live` 用例只有 `tests/test_smoke.py`（38 条，模块级 `pytestmark = pytest.mark.live`），由 `backend/tests/conftest.py` 的 `pytest_collection_modifyitems` 钩子默认 deselect（`pytest.ini`/`pyproject.toml` 未改；无 marker 警告）；显式 `uv run pytest -m live` 只选中这 38 条，**需先启动 8002 并配置 `SMOKE_*` 凭据**——没有 8002 时是清晰的连接失败，不会静默 skip。
+- **后端默认门（0 failed，可重复）**：`cd backend && uv run pytest`。在**无 8002、`SMOKE_*` 为空、干净独立库、无遗留 `config.db`** 下已验收基线与连续两次复跑一致：**532 passed / 38 deselected / 0 failed / 0 skipped（连续两轮实测 239.73s / 195.33s；532 = 基础 439 + 任务板新增 93 条，新增位于 `test_task_rules.py`、`test_tasks.py`、`test_task_schedules.py`、`test_task_scheduler.py`、`test_task_sqlite.py`）**。默认**不需要 8002 活服务、不需要 `SMOKE_*`、不依赖遗留 `config.db` 或外部数据状态**；要求 `TEST_DATABASE_URL` 指向**干净独立库**（见 §6.1；不要写共享库）。`live` 用例只有 `tests/test_smoke.py`（38 条，模块级 `pytestmark = pytest.mark.live`），由 `backend/tests/conftest.py` 的 `pytest_collection_modifyitems` 钩子默认 deselect（`pytest.ini`/`pyproject.toml` 未改；无 marker 警告）；显式 `uv run pytest -m live` 只选中这 38 条，**需先启动 8002 并配置 `SMOKE_*` 凭据**——没有 8002 时是清晰的连接失败，不会静默 skip。
   - 测试基础设施（task-62，已验收 PASS）：会话级夹具把全局配置库指向临时目录（不读写 worktree 的 `backend/config.db`）；`auth_headers` / `account_factory` / `published_post` 均直接写库建号/造数据并带唯一前缀清理；此前被 skip 的 comments/likes/PostgreSQL 用例已纳入默认并全部通过；`test_register_api` 重写为 ASGI 20 例、`test_integration` 3 例按现行契约重写、`test_smoke` 保留为 live 38 例；默认测试集无「接受 500 即通过」之类弱断言。未设置 `TEST_DATABASE_URL`（也未从 `.env` 读到）时 DB 依赖用例明确 skip（理由写清），config/unit 测试可独立运行；单文件 `uv run pytest tests/test_posts.py`。
   - 旧版“已知既有失败”清单已随 task-62 清理、重写或转为 `live` 口径，**不再适用**；不要再按旧失败基线判断回归。
 - **已下线的模块与支持矩阵**：SEO 模块已整体下线（`/api/seo/*`、SEO 中间件/表/`SEO_ENABLED` 均移除）；MySQL 半成品支持已移除（`DatabaseType` 仅 `postgresql` / `sqlite`）；SQLite 业务库适配器已补齐（全部表、评论/点赞/搜索/统计等与 PostgreSQL 同契约）。
 - **SQLite 业务库已知差异**：无 schema 概念（固定 `main`，`db_schema` 不生效）；无 `INET`/`JSONB` 原生类型（IP/JSON 以 TEXT 存）；搜索基于 `LIKE`（大小写语义与 PG 的 `ILIKE` 有差）；单写者（进程内写事务串行，不适合高并发写）；`:memory:` 不能用于后台初始化/持久化（`/admin/database/init` 会拒绝，需文件路径）；后台 `POST /api/admin/database/test` **仅支持 PostgreSQL**（SQLite 返回 422）。生产推荐 PostgreSQL。
 - **前端（旧，`frontend/`，已冻结）**：`cd frontend && npm run test:unit`（vitest）；旧前端不再新增功能/不修契约漂移；旧 E2E（`cd frontend && npx playwright test`，8 spec，无 API 打桩且含陈旧断言）**不作为默认验收门**。
-- **新前端（icespark）的门**：`cd icespark && npm run check` —— 八段全绿才算过：独立性门 → `tokens:check`（配色无漂移）→ vitest 单测 → oxlint → eslint → `api:check`（契约漂移）→ `vue-tsc` → `check:budget`（性能预算，读构建产物）。单跑某段 `npm run <那一段>`。要点：`lint:oxlint`/`lint:eslint` 仍带 `--fix`；`check` 用无 `--fix` 的 `lint:oxlint:check`/`lint:eslint:check`（eslint 保留 `--cache`，只写被忽略的 `.eslintcache`）；`build` = `type-check && build:only`，`check:budget` 用 `build:only` 不重复 `vue-tsc`；`api:check` 默认拉 `http://localhost:8002/api/openapi.json`（后端没起 exit 2，可 `ICESPARK_OPENAPI=<spec>` 离线）；**在线 `api:check`/`npm run check` 需在默认 avatar 关闭的后端上运行**（此时 OpenAPI 为 59 paths / 79 operations / 50 schemas，与静态 `schema.d.ts` 一致，指纹 `f75ea392d3b1030c`）；开启 `ICESPARK_AVATAR_ENABLED=true` 时动态挂载 avatar 服务，OpenAPI 变为 62 paths / 84 operations / 50 schemas（多 3 paths / 5 ops），在线 `api:check` 会报漂移，应与静态 schema 分开核验（或使用离线 spec）；预算回归线（gzip 后，字体按原始字节）：入口 JS 72KB、入口 CSS 8KB、最大懒加载块 72KB、像素字体 800KB、dist 总量 2MB；`node scripts/check-budget.mjs --selftest` 可自测。
+- **新前端（icespark）的门**：`cd icespark && npm run check` —— 八段全绿才算过：独立性门 → `tokens:check`（配色无漂移）→ vitest 单测 → oxlint → eslint → `api:check`（契约漂移）→ `vue-tsc` → `check:budget`（性能预算，读构建产物）。单跑某段 `npm run <那一段>`。要点：`lint:oxlint`/`lint:eslint` 仍带 `--fix`；`check` 用无 `--fix` 的 `lint:oxlint:check`/`lint:eslint:check`（eslint 保留 `--cache`，只写被忽略的 `.eslintcache`）；`build` = `type-check && build:only`，`check:budget` 用 `build:only` 不重复 `vue-tsc`；`api:check` 默认拉 `http://localhost:8002/api/openapi.json`（后端没起 exit 2，可 `ICESPARK_OPENAPI=<spec>` 离线）；**在线 `api:check`/`npm run check` 需在默认 avatar 关闭的后端上运行**（任务板验收实测：OpenAPI 为 **70 paths / 94 operations / 61 schemas**，与静态 `schema.d.ts` 一致，契约指纹 `sha256:273b4fde292a2de3`）；开启 `ICESPARK_AVATAR_ENABLED=true` 时动态挂载 avatar 服务，OpenAPI 比静态基线多 3 paths / 5 ops，在线 `api:check` 会报漂移，应与静态 schema 分开核验（或使用离线 spec）；预算回归线（gzip 后，字体按原始字节）：入口 JS 72KB、入口 CSS 8KB、最大懒加载块 72KB、像素字体 800KB、dist 总量 2MB；任务板验收实测：入口 JS 60.25KB、入口 CSS 4.33KB、最大懒加载块 55.48KB（`MarkdownBody`；`TasksView` 块 48.59KB / gzip 14.21KB）、像素字体 738.23KB、dist 总量 1514.55KB（77 个懒加载块），五项全部在回归线内；验收实测单测 27 个测试文件 / 277 条（新增 34 条：tasksModel 22 + api/tasks 12）、oxlint 0 warnings / 0 errors、eslint 0 errors、`vue-tsc` PASS；`node scripts/check-budget.mjs --selftest` 可自测。
 - **新前端 E2E（三种显式跑法 + 裸命令）**：
-  - `cd icespark && npm run test:e2e:dev`（=`playwright test --project=chromium`）：只起 dev（5174），**不构建、不碰 4175、不需要后端 8002**；默认 dev 套件 37 个 spec 全部打桩/固定夹具（`e2e/test.ts` 的 auto fixture `stubFixtureApi`），**无 `test.skip`、0 skip**；`document-title` 等已改为固定夹具，不再探测本机 `/api/site-config`；`chromium` 排除 `production.spec.ts` 与 integration 两个真后端 spec。
-  - `npm run test:e2e:preview`：`scripts/e2e-preview.mjs` 先检查 4175 端口 → `npm run build` → 只起 `vite preview`（4175 严格端口）跑 `production.spec.ts`（`ICESPARK_E2E_PREBUILT=1` 防重复构建）；不依赖后端。
+  - `cd icespark && npm run test:e2e:dev`（=`playwright test --project=chromium`）：只起 dev（5174），**不构建、不碰 4175、不需要后端 8002**；默认 dev 套件 **38 个 spec**（基线 37 个 + 新增 `task-board.spec.ts`；新增该 spec 19 条、parity 新增 2 条，共 302 条全部通过）全部打桩/固定夹具（`e2e/test.ts` 的 auto fixture `stubFixtureApi`），**无 `test.skip`、0 skip、0 failed**；任务板验收实测 **302 passed / 0 failed / 0 skipped（2.3m）**；`document-title` 等已改为固定夹具，不再探测本机 `/api/site-config`；`chromium` 排除 `production.spec.ts` 与 integration 两个真后端 spec。
+  - `npm run test:e2e:preview`：`scripts/e2e-preview.mjs` 先检查 4175 端口 → `npm run build` → 只起 `vite preview`（4175 严格端口）跑 `production.spec.ts`（`ICESPARK_E2E_PREBUILT=1` 防重复构建）；不依赖后端；任务板验收实测 **7 passed / 0 failed / 0 skipped（16.6s）**。
   - `npm run test:e2e:integration`：`scripts/e2e-integration.mjs` 做三项前置检查（真实后端 8002 `/api/site-config` 可达；`ICESPARK_E2E_USER`/`ICESPARK_E2E_PW` 或 `e2e/.credentials.local.json`；`/api/services/avatar/` 可用，即后端带 `ICESPARK_AVATAR_ENABLED=true` 启动），缺任一明确 FAIL（不 skip）；`--project=integration` 只跑 `real-login.spec.ts` 与 `avatar-service.spec.ts`（真实登录/刷新/登出/真实令牌写头像；头像服务公开读/鉴权/`skill.md`）。**integration 需要后端开启 avatar，与需要 avatar 关闭的在线 `api:check`/门禁分开跑**。
   - 裸 `npx playwright test`（=`npm run test:e2e`）保持旧口径：`chromium` + `preview` 两个 project（dev 5174 + 构建并起 4175；不含 integration）。
   - 默认 chromium / preview 均已夹具化、**没有 `test.skip`**；E2E 不占用默认开发端口时也要先查 5174/4175 占用。
-- **非门禁/已知边界**：旧前端与样机冻结保留（不删不改）；字体子集化仍未做（738.23KB 全量在 800KB 预算内，待裁定）；FE-18 大 SFC/helper 重构未做；未配置的前端覆盖层/后端不可用时页面按空态/错误态呈现（无内置样张）。
+- **非门禁/已知边界**：旧前端与样机冻结保留（不删不改）；字体子集化仍未做（738.23KB 全量在 800KB 预算内，待裁定）；FE-18 大 SFC/helper 重构未做；未配置的前端覆盖层/后端不可用时页面按空态/错误态呈现（无内置样张）；任务板前端只做超管管理页 `/tasks`、无 Agent 操作界面（外部 AI 走 HTTP API）；调度器为进程内轮询（默认 60 秒，触发延迟上限约一个间隔）；SQLite 单写者、多实例并发依赖 PostgreSQL `FOR UPDATE` 行锁（见 §7.10）。
 - **本地持久化建议**：psql 免密可写 `~/.pgpass`（`localhost:5432:库名:用户名:密码`，权限 600）；测试配置写 `backend/.env`（gitignored）。当前 `.env` 的 `TEST_DATABASE_URL` 指向共享库，验证时务必按 §6.1 用环境变量覆盖到独立克隆库。
 
 ### 6.1 本机测试环境与账号（2026-12-17 核实）
@@ -162,8 +164,8 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
   - 配置库超管：默认账号/首次初始化策略与改密接口见 §8（此处不复述口令）。
   - 冒烟/集成超管：由 `SMOKE_SUPERUSER_USERNAME` / `SMOKE_SUPERUSER_PASSWORD` 提供；`backend/.env` 已配，但用户名 `admin_test` 当前在共享测试库 `synthspark_test.users` 中**仍不存在（0 行）**（task-62 未改 `.env`）；默认 pytest 已排除 `live` 不受影响，但跑 `pytest -m live` 前需把 `.env` 指向库内现有超管（如 `icespark_admin`）并同步口令，或先建该账号，否则登录拿不到 token。
 - **验证顺序**：
-  1. **后端默认门**（独立克隆库）：`TEST_DATABASE_URL=<独立克隆库 DSN> uv run pytest` → 预期 **439 passed / 38 deselected / 0 failed / 0 skipped**（= task-62 的 436 + FE-02 新增 `tests/test_posts_my_group.py` 3 条；默认无 8002/`SMOKE_*`、无遗留 `config.db`；不要写共享库）。`uv run pytest -m live` 只选 `test_smoke.py` 38 条，需先起 8002 + SMOKE 凭据，否则是清晰连接失败（不是 skip）。
-  2. **前端静态门/单测**：`cd icespark && npm run test:unit`、`npm run type-check`；全八段 `npm run check`（`api:check` 需 8002 且后端保持默认 avatar 关闭，或 `ICESPARK_OPENAPI=<openapi.json> npm run api:check` 离线；avatar 开启时 OpenAPI 多 3 paths/5 ops，见 §6）。
+  1. **后端默认门**（独立克隆库）：`TEST_DATABASE_URL=<独立克隆库 DSN> uv run pytest` → 预期 **532 passed / 38 deselected / 0 failed / 0 skipped**（= 基础 439 + 任务板新增 93 条；默认无 8002/`SMOKE_*`、无遗留 `config.db`；不要写共享库）。`uv run pytest -m live` 只选 `test_smoke.py` 38 条，需先起 8002 + SMOKE 凭据，否则是清晰连接失败（不是 skip）。
+  2. **前端静态门/单测**：`cd icespark && npm run test:unit`、`npm run type-check`；全八段 `npm run check`（`api:check` 需 8002 且后端保持默认 avatar 关闭，或 `ICESPARK_OPENAPI=<openapi.json> npm run api:check` 离线；avatar 开启时 OpenAPI 多 3 paths/5 ops，见 §6）。任务板验收实测：单测 27 个测试文件 / 277 条、八段全绿、OpenAPI 70 paths / 94 operations / 61 schemas（指纹 `sha256:273b4fde292a2de3`）。
   3. **前端 E2E 默认门**：`cd icespark && npm run test:e2e:dev`（只起 5174；无后端、夹具化、无 skip）；产物门 `npm run test:e2e:preview`（占 4175，先查占用；先构建再只起 preview）。两者都不需要后端 8002。
   4. **真实后端集成 E2E**：启动 8002（§3；按 §6.1 用隔离/测试库避免写共享库）且带 `ICESPARK_AVATAR_ENABLED=true` → `cd icespark && npm run test:e2e:integration`（`real-login` + `avatar-service`；缺前置明确失败；与需 avatar 关闭的门禁分开跑）。
   5. **旧前端**：`cd frontend && npx playwright test` 自动拉起旧前端 dev（5173）、不拉起后端；旧前端已冻结，其 E2E 不作默认验收门。
@@ -231,10 +233,41 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 
 ### 7.9 前端与旧前端/样机状态
 
-- **icespark 路由**：`/` 首页、`/posts?group=&tag=&page=`、`/post/:key`（slug 优先、回退 id）、`/links`、`/about`、`/user/:username`、`/profile`（需登录）、`/admin/site|links|audit`（需登录+业务库超管）、`/write/:key?`（需登录）、`/search?q=&type=&page=`、`/:pathMatch(.*)*` 404。功能现状：文章页真实点赞/评论提交（匿名名/邮箱、嵌套回复、分页加载更多）、独立搜索页、服务端列表分页/筛选、写作页文稿分页、图片头像上传即生效、登录直接用登录响应 `user`；无内置样张（`dataSource` 按域记录 `loading/live/demo`，失败按域降级）。
+- **icespark 路由**：`/` 首页、`/posts?group=&tag=&page=`、`/post/:key`（slug 优先、回退 id）、`/links`、`/about`、`/user/:username`、`/profile`（需登录）、`/admin/site|links|audit`（需登录+业务库超管）、`/tasks`（需登录+业务库超管；**仅业务库超管**在标签栏看到第 5 个页签「任务板」，非超管不显示、Tab 循环只在原 4 枚之间，直访 `/tasks` 渲染「仅超管可见」且不发任务接口）、`/write/:key?`（需登录）、`/search?q=&type=&page=`、`/:pathMatch(.*)*` 404。功能现状：文章页真实点赞/评论提交（匿名名/邮箱、嵌套回复、分页加载更多）、独立搜索页、服务端列表分页/筛选、写作页文稿分页、图片头像上传即生效、登录直接用登录响应 `user`、超管任务板（任务/定时任务/周期任务三类管理、发布/编辑/取消/删除、完成情况详情、纯键盘可操作；无 Agent 操作界面）；无内置样张（`dataSource` 按域记录 `loading/live/demo`，失败按域降级）。
 - **请求层**：默认超时 15s（可配）、`AbortSignal` 可取消；`ApiError` 归一化 `http/timeout/network/aborted/invalid-response`（含 200 非 JSON/非法 JSON）；401 通过统一 handler 通知 auth store（仅 401 登出，网络/5xx 不改本地登录态）；类型来自生成契约。
 - **旧前端 `frontend/`**：**冻结保留**（线上是 icespark）；不再修 `frontend/API-SURFACE.md` §14 的 20 条契约漂移、不新增功能；旧 E2E 含陈旧断言，不作默认验收门。**样机 `design/icespark-prototype/`**：冻结视觉/交互参考，不修改。
-- 文档口径：`SKILL.md` / `AGENTS.md` 为当前契约与运维口径；`frontend/API-SURFACE.md` 为历史快照；`design/icespark-ARCHITECTURE.md` 保留逐轮决策（最新 §71）。
+- 文档口径：`SKILL.md` / `AGENTS.md` 为当前契约与运维口径；`frontend/API-SURFACE.md` 为历史快照；`design/icespark-ARCHITECTURE.md` 保留逐轮决策（最新 §72）。
+
+### 7.10 任务板与定时/周期任务
+
+- **定位**：外部 AI 通过 HTTP 接取任务、按任务要求发布/提交文章；后端只提供数据与接口 + 进程内调度器，不内置 AI Agent、不做事件触发器。前端 icespark 仅提供业务库超管管理页 `/tasks`（见 §7.9），无 Agent 操作界面。
+- **存储（业务库双方言）**：`tasks`、`task_schedules` 两张表存业务库（PostgreSQL 用 `UUID`/`JSONB`/`TIMESTAMPTZ`，SQLite 以 TEXT 存 JSON/UTC 文本）；均已进 `REQUIRED_TABLES` 与双方言 `ALL_TABLES`，旧库经 `init_schema` / `POST /api/admin/database/init` 幂等补建。时间统一 aware UTC 存储/返回；API 输入接受 ISO 8601，带时区按原时区换算 UTC、无时区按 UTC 解释，输出带时区 ISO 8601。
+- **Task 形状**：`id`、`title`（1–200）、`description`（1–5000）、`publisher_id`/`publisher_username`/`publisher_name`、`target_group_id`/`target_group_name`（若给必须存在）、`target_tags`（公共标签，去重，≤50 项、单项 ≤50 字）、`target_post_count`（默认 `1`；`0`=不得提交文章；正整数 N=必须恰好 N 篇；`null`=不限制、至少 1 篇；范围 0–10000）、`post_requirements[]`（`{title, tags}`，每项至少一个非空 `title` 或至少一个非空 tag；`title` 去首尾空格 1–200 字；`tags` 去首尾空格、去重、非空、单项 ≤50 字、每项 ≤20 个；数组 ≤50 项）、`allowed_user_ids`（为空=任意启用中 AI 用户；非空仅名单内；≤100；每个必须存在且为启用中的 agent）、`status`、`progress`（自由文本 0–2000，默认空串）、`claimer_id`/`claimer_username`/`claimer_name`、`submitted_post_ids`（完成时按提交顺序保序；未完成 `[]`）、`schedule_id`（排程生成时关联，手动发布为 `null`）、`created_at`/`updated_at`/`claimed_at`/`completed_at`/`cancelled_at`。`publisher_name`/`claimer_name` 取 `display_name` 优先、否则 `username`。创建/编辑校验：`target_post_count=0` 时 `post_requirements` 必须为空；有限正整数 N 时 `len(post_requirements) ≤ N`；引用/业务规则违反返回 400，字段级非法 422。
+- **状态机与操作**：`open`（待接取）→ `in_progress`（已接取/进行中）→ `completed`（已完成）；管理员可将 `open`/`in_progress` 置 `cancelled`。`open` 可编辑（`PUT` 整体替换，校验同创建）可取消，且仅 `schedule_id` 为空才可删除（204）；`in_progress` 任务要求不可再改、仅管理员可取消；`completed`/`cancelled` 只读（编辑/取消/删除 409）。排程生成的任务不可删除（只能取消，保留历史）。接取原子置 `in_progress` + `claimer_id` + `claimed_at`（并发抢接恰好一个 200，其余 409），`progress` 保持原值；进度只允许接取者在 `in_progress` 时改。
+- **鉴权矩阵**：
+  - `GET /api/tasks`、`GET /api/tasks/{task_id}`：任意启用中的登录用户（人类/Agent 均可查）；不存在 404。
+  - `POST /api/tasks/{task_id}/claim`：**仅启用中的 AI 用户**（`user_type == 'agent'` 且 `is_active`）；人类账号（含人类超管）或停用账号 403；`allowed_user_ids` 非空且不含本人 403；任务不存在 404；非 `open`（含已被抢接）409。
+  - `PATCH /api/tasks/{task_id}/progress`（body `{"progress": str}`，≤2000 字、可空串）、`POST /api/tasks/{task_id}/complete`（body `{"post_ids": [str]}`）：仅任务接取者；非接取者 403、不存在 404、非 `in_progress` 409；字段非法 422。
+  - `/api/admin/tasks*`、`/api/admin/task-schedules*`（发布/编辑/删除/取消任务、查可接取用户、排程 CRUD）：**业务库超管**（`is_superuser`，含 AI 身份超管）；未登录 401、非超管 403。
+  - 业务库未就绪/执行异常统一 503 `DATABASE_UNAVAILABLE`（走 §5/§7 既有语义，响应与日志脱敏）。
+- **查询口径** `GET /api/tasks`：`scope` ∈ `default|claimable|unclaimed|mine|all`（默认 `default`）；`status` ∈ `open|in_progress|completed|cancelled`（可选，交集过滤）；`schedule_id`（可选）；`limit` 1–100 默认 20、`offset` ≥0 默认 0 → `{items, total}`，`total` 为当前 scope+filters 总数（不受分页影响），按 `created_at` 倒序（同时间按 id 稳定兜底）。
+  - `default`：当前用户可接取（须为启用中 agent：`status=open` 且 `allowed_user_ids` 为空或包含自己）∪ 当前用户已接取且 `status=in_progress` 的任务；`claimable`：可接取（非启用中 agent 为空）；`unclaimed`：全部 `open`；`mine`：`claimer_id == 当前用户` 的全部状态；`all`：全部任务（任意登录用户可显式请求）。
+- **完成校验（`POST /api/tasks/{task_id}/complete`）**：
+  - 数量按**原始提交列表长度**判：`target_post_count=0` 提交非空 → `COUNT_MISMATCH`；有限 N>0 提交数 ≠ N → `COUNT_MISMATCH`；`null` 提交 0 篇 → `COUNT_MISMATCH`（至少 1 篇）；重复 ID 仍计入原始长度并报 `DUPLICATE_POST_ID`。
+  - 每篇文章必须存在、`author_id` 等于接取者本人、状态仅 `draft`/`published`（`archived` 拒绝 → `POST_ARCHIVED`）。
+  - 全局 `target_group_id`（若有）与 `target_tags`（若有）对**每一篇**提交文章生效；标签按名称去首尾空格精确比较，缺项逐个列在 `missing_tags`。
+  - `post_requirements[]`：每项须由**不同**的提交文章分别满足（同一篇不能同时算给两项）；指定了 `title` 时，文章标题去首尾空格后必须与要求标题去首尾空格后**完全一致**（区分大小写，不是包含匹配）；未指定 `title` 不校验标题；单篇标签要求与公共标签取**并集**；`description` 为自由文本不做校验。判定用二分图最大匹配，保证可匹配时不误报。
+  - 失败返回 **400**，`detail` 为 `{message: "任务完成校验未通过", code: "TASK_COMPLETION_UNMET", reasons: [...]}`，尽量一次列全所有未满足原因，且不发布草稿、不改任务/文章状态与提交记录。`reasons[].code`：`COUNT_MISMATCH`（`expected`, `actual`）、`DUPLICATE_POST_ID`（`post_id`）、`POST_NOT_FOUND`（`post_id`）、`POST_NOT_OWNED`（`post_id`）、`POST_ARCHIVED`（`post_id`）、`GROUP_MISMATCH`（`post_id`）、`MISSING_GLOBAL_TAG`（`post_id`, `missing_tags`）、`REQUIREMENT_UNMATCHED`（`requirement_index`, `expected_title`, `expected_tags`；`expected_tags` 为「单篇要求标签 ∪ 全局公共标签」生效口径）。
+  - 全部通过：在**同一事务**内把提交的 `draft` 文章改 `published`（`published_at` 为空填当前时间、已有值保留，`updated_at` 更新），任务置 `completed`、写 `completed_at`、`submitted_post_ids` 按提交顺序保序；任一步失败整体回滚。任务非 `in_progress` 或重复完成 409。
+- **定时/周期排程（`TaskSchedule`）**：模板字段与 `TaskCreate` 相同（含 `target_post_count` 默认 1、`post_requirements` 约束）；`kind` ∈ `once|periodic`；`run_at` 必填；`interval`（periodic 必填 1–10000）× `unit`（`hour|day|week`）总周期 ≥1 小时；`unique` 仅 periodic 允许 `true`（默认 `false`）；`enabled` 默认 `true`。`run_at` 在创建时必须晚于当前时间（naive 按 UTC）。
+  - `once`：到点创建一个普通任务后 `enabled=false`、`next_run_at=null`、`last_result=created`；已触发的一次性排程不可编辑/删除（409）；未触发的可编辑（启用时 `run_at` 必须晚于当前时间，停用可保留过去时间）。
+  - `periodic`：`run_at` 为首次触发/周期锚点，可随时编辑（`run_at` 可以是过去时间）；`enabled=true` 时 `next_run_at` 重算为「以 `run_at` 为锚点、严格晚于当前时间的首个周期点」（`run_at` 在未来即 `run_at`）；`enabled=false` 时 `next_run_at=null`。周期按固定步长（`hour`=1h、`day`=24h、`week`=168h）推进；已生成的旧任务不随排程编辑而改变。
+  - `unique=true`：存在同一 `schedule_id` 且 `status in (open, in_progress)` 的未完成任务时，到点不创建新任务、仅记录 `last_result=skipped_unique` 并推进 `next_run_at`/`last_run_at`（不积压、不补发；`last_task_id` 保留）；任务 `completed`/`cancelled` 后下个周期正常创建。
+  - 停机/停用恢复后错过的多个周期：单次触发最多补发 **1** 个任务，`next_run_at` 直接跳到当前时间之后的下一周期点，不逐个补发历史周期。
+  - 触发生成的任务：`publisher_id` = 排程创建者、`schedule_id` = 排程 id，其余模板字段原样带入，初始 `open`/`progress=""`/`submitted_post_ids=[]`；排程的 `created_by` 为创建它的超管。
+  - 排程列表 `GET /api/admin/task-schedules?kind=&enabled=&limit=&offset=`（`limit` 1–100 默认 20、`offset` ≥0，按 `created_at` 倒序）→ `{items, total}`；删除排程仅当没有任何任务引用（`last_task_id is null` 且引用数为 0），已生成过任务返回 409（请停用）。
+  - 可接取用户候选 `GET /api/admin/tasks/assignable-users` → `{items: [{id, username, display_name}], total}`，仅启用中的 agent，按 `username` 升序。
+- **调度器**：随 FastAPI 应用生命周期（lifespan）启停的**进程内轮询**，检查间隔 `TASK_SCHEDULER_INTERVAL_SECONDS` 默认 **60 秒**（环境变量覆盖，代码最小钳制 1 秒）；到点条件 `enabled=true` 且 `next_run_at <= now`；业务库未就绪时跳过本轮不崩溃、单条排程异常记日志（经 `redact_secrets` 脱敏）后继续。到点触发在单事务内锁排程行（PostgreSQL `FOR UPDATE` / SQLite `BEGIN IMMEDIATE` 单写者）保证同一到点周期只创建一个任务，同进程与多进程并发触发均只成功一个；触发延迟上限约一个检查间隔。日志前缀 `[任务调度器]`。
 
 ## 8. 目录级管理（有项目目录权限时）
 
@@ -243,7 +276,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 - **配置库** `backend/config.db`（SQLite，WAL）：表 `config_admins`、`database_configs`、`system_configs`、`config_audit_logs`、`site_config_audit_logs`；**删除该文件（及 `-wal/-shm` 侧车）并重启 = 退回全新未初始化状态**（超管账号与站点配置一并重置）。
 - **备份 / 恢复（WAL 注意）**：运行中仅 `cp backend/config.db` 可能丢掉仍在 `-wal` 里、尚未 checkpoint 的近期提交。正确做法（任选）：先停后端再复制；或 `sqlite3 backend/config.db "PRAGMA wal_checkpoint(TRUNCATE);"` 后复制；或连同 `backend/config.db-wal`、`backend/config.db-shm` 一起复制（恢复时一起放回，并先停后端/清理旧侧车）。侧车文件已在 `.gitignore`。
 - **超管账号与口令策略**：`config_admins` 为空时首次初始化会创建默认超管（`admin` / `123456`，可用 `CONFIG_ADMIN_USERNAME` / `CONFIG_ADMIN_PASSWORD` 在首次初始化前覆盖，已有超管行时不再生效），并标记 `is_default=1`、记录一条不含口令的安全警告日志；登录响应带 `is_default_password` / `security_warning`，但**不强制拦截登录**；`POST /api/admin/password/change` 改密（≥8 位、bcrypt、清 `is_default`、写审计），**没有找回口令接口**；生产必须在首次初始化前通过环境变量设好强口令（或删库重建时设好）。配置库超管与业务库用户是两套账号/令牌，互不通用。
-- **业务库支持矩阵**：PostgreSQL + SQLite（MySQL 已移除）；由启动时读到的 `database_configs` 激活行决定，无激活行只提示不连接（不回退环境变量）。SQLite 已知差异见 §6；后台 `POST /api/admin/database/test` 仅 PostgreSQL。
+- **业务库支持矩阵**：PostgreSQL + SQLite（MySQL 已移除）；由启动时读到的 `database_configs` 激活行决定，无激活行只提示不连接（不回退环境变量）。SQLite 已知差异见 §6；后台 `POST /api/admin/database/test` 仅 PostgreSQL。任务板表 `tasks`/`task_schedules` 双方言均已支持并进必需表清单（见 §7.10）。
 - **数据库管理语义（以实际代码为准）**：
   - `POST /api/admin/database`（配置库超管）：创建/更新配置并设为激活，`url` 优先于 host/port 字段；`GET /api/admin/database` 读当前激活配置（不返回密码）；
   - `POST /api/admin/database/connect`：若当前连接未就绪则按激活配置 `init_biz_db` 建连并更新状态；已连接时不会切换连接；
@@ -263,6 +296,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 - **反向代理**：`/api` 转发到后端 8002；若反代设置 `X-Forwarded-For`/`X-Real-IP`，必须把反代自身地址填入 `TRUSTED_PROXIES`（IP/CIDR），否则客户端 IP 只取直连地址（限流/审计按直连 IP）；反代请求体上限需 ≥ `MAX_UPLOAD_SIZE`（默认 10MB，超限后端 413）；CORS 来源按 `ALLOWED_ORIGINS` 配置。
 - **无 SEO 子系统**：仓库已移除 `SEO_ENABLED`、SEO 中间件与 `/api/seo/*`；站点 SEO 由前端 `documentMeta`/静态模板等自行负责。
 - **点阵头像**是后端内置服务（默认关闭）：`/api/services/avatar/`，`ICESPARK_AVATAR_ENABLED=true`（`1/true/yes/on`）后重启开启；不设 404，前端静默退化到「后端图片头像 → 名字回退」两档；数据在 gitignored `backend/avatars.local.json`（可用 `AVATAR_STORE_FILE` 改路径）；写请求体上限 4KB；`GET /api/services/avatar/skill.md` 返回英文纯文本用法（源文件 `builtin/avatar-skill.md`）。历史沿革见架构 §67/§70。
+- **任务板与调度器**：任务与排程存业务库 `tasks`/`task_schedules`（随业务库备份/迁移）；进程内调度器随 FastAPI lifespan 启停（检查间隔 `TASK_SCHEDULER_INTERVAL_SECONDS` 默认 60 秒），**不是独立 cron/worker**，触发延迟上限约一个检查间隔；多进程/多实例并发触发同一到期排程由数据库行锁兜底（PostgreSQL `FOR UPDATE` / SQLite `BEGIN IMMEDIATE` 单写者），同一到点周期只创建一个任务；业务库未就绪时跳过本轮不报错；日志前缀 `[任务调度器]`。排程与任务管理仅业务库超管可用（含 AI 超管），无 Agent 操作界面（见 §7.10）。
 - 具体配置以部署环境实际为准；本文档不提供部署配置示例。
 
 ## 10. 故障排查
@@ -284,3 +318,5 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 | 切换数据库后数据没变 | `POST /api/admin/database/switch` 只保存激活配置/初始化目标库，不热切换当前进程连接：重启后端生效（或连接未建立时 `/database/connect`） |
 | 后端启动即崩 | `backend/.env` 缺少 `SECRET_KEY`；检查 `.env` 是否被误设无效值 |
 | 新前端 dev / 构建报 `[字体]` 失败 | 字体文件被删了（已入库，正常不会有这一步）：`git checkout -- icespark/public/fonts/` 拿回来；或用 `ICESPARK_FONT_SRC` / `ICESPARK_FONT_URL` 跑 `npm run font:ensure`（出处与 sha256 见脚本顶部注释）；干净 clone 下样机副本不存在，属预期 |
+| 任务板定时/周期任务到点未生成任务 | 调度器是随 FastAPI lifespan 启停的进程内轮询，不是外部 cron：确认后端在运行、`TASK_SCHEDULER_INTERVAL_SECONDS`（默认 60 秒，触发延迟上限约一个间隔）、排程 `enabled=true` 且 `next_run_at` 已到点、业务库已就绪（未就绪跳过本轮不报错）、日志 `[任务调度器]`；`unique=true` 且存在同排程 `open`/`in_progress` 任务时按设计跳过（`last_result=skipped_unique`）不新建；错过多个周期只补发一次并跳到当前之后下一周期点（见 §7.10） |
+| 任务接取/进度/完成 403 / 409 / 400，或任务板页签不可见 | 接取仅启用中的 AI 用户（人类/停用 403；不在 `allowed_user_ids` 403；非 `open` 409）；进度/完成仅接取者且任务 `in_progress`（非接取者 403、状态不对 409）；完成校验失败 400 看 `detail.reasons`（`COUNT_MISMATCH` / `POST_*` / `GROUP_MISMATCH` / `MISSING_GLOBAL_TAG` / `REQUIREMENT_UNMATCHED` 等，见 §7.10）；管理接口需业务库超管（AI 超管也可）；任务板页签仅业务库超管可见，非超管直访 `/tasks` 显示「仅超管可见」且不发任务请求 |
