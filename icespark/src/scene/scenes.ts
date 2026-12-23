@@ -23,6 +23,8 @@ export const SCENES: SceneDef[] = [
   { id: 'posts', label: 'POSTS', hint: '文章列表' },
   { id: 'links', label: 'LINKS', hint: '关联链接' },
   { id: 'about', label: 'ABOUT', hint: '关于' },
+  // 任务板（`/tasks`）：仅超管可见的第五个页签，其余页面不显示该格高亮。
+  { id: 'tasks', label: 'TASKS', hint: '任务板' },
   { id: 'article', label: 'ARTICLE', hint: '文章详情' },
   // P4 用户档案页（`/user/:username`）。标签 USER 是 8bit 机器字样（皮肤），
   // 底栏场景指示点亮的那一格显示的就是它；hint 顺带是外壳隐藏 h1 的兜底文案。

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from './test'
 
 import { booted, press } from './helpers'
+import { stubTaskBoard } from './task-board-fixtures'
 
 /**
  * **逐页的纯键盘门** —— 与 `parity-pages.spec.ts`（逐页纯鼠标）对称的另一半。
@@ -691,6 +692,28 @@ test('纯键盘：审计页 PgDn / PgUp 翻页，翻完行光标还在（零指�
   // （§32/§47 那类「重渲染把焦点搞丢」的坑，在这一页也要成立）
   await press(page, 'ArrowDown')
   await expect(page.locator('[data-testid="audit-log"].is-focused')).toHaveCount(1)
+
+  await expectNoPointer(page)
+})
+
+test('纯键盘：任务板方向键选任务、回车看详情并 ESC 退出（零指针事件）', async ({ page }) => {
+  await installPointerRecorder(page)
+  await stubTaskBoard(page, { role: 'superuser' })
+  await page.goto('/tasks')
+  await booted(page)
+
+  await press(page, 'ArrowDown')
+  await expect(page.locator('[data-testid="tasks-cat-tasks"]')).toHaveClass(/is-focused/)
+  await press(page, 'ArrowDown')
+  await expect(page.locator('[data-testid="filter-all"]')).toHaveClass(/is-focused/)
+  await press(page, 'ArrowDown')
+  await expect(page.locator('[data-testid="task-view"]').first()).toHaveClass(/is-focused/)
+  await press(page, 'Enter')
+  await expect(page.locator('[data-testid="task-detail-dialog"]')).toBeVisible()
+  await expect(page.locator('[data-testid="task-detail-close"]')).toBeFocused()
+  await press(page, 'Escape')
+  await expect(page.locator('[data-testid="task-detail-dialog"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="task-view"]').first()).toHaveClass(/is-focused/)
 
   await expectNoPointer(page)
 })

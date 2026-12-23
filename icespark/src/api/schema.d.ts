@@ -1,8 +1,8 @@
 /**
  * 本文件由 openapi-typescript 生成，请勿手改。
  * 生成：npm run api:gen      校验：npm run api:check
- * 契约摘要：59 paths / 79 operations / 50 schemas
- * 契约指纹：sha256:f75ea392d3b1030c
+ * 契约摘要：70 paths / 94 operations / 61 schemas
+ * 契约指纹：sha256:273b4fde292a2de3
  */
 
 export interface paths {
@@ -1452,6 +1452,256 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 获取任务列表
+         * @description 获取任务列表
+         *
+         *     - scope=default：当前用户可接取（open）与已接取且进行中（in_progress）的任务
+         *     - scope=claimable：当前用户可接取（仅启用中的 AI 用户）
+         *     - scope=unclaimed：全部待接取（open）任务
+         *     - scope=mine：当前用户已接取的任务（所有状态）
+         *     - scope=all：全部任务
+         *     - 按 created_at 倒序；total 为当前 scope + 筛选条件下的总数
+         */
+        get: operations["list_tasks_api_tasks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 获取任务详情
+         * @description 获取单个任务详情（不存在返回 404）
+         */
+        get: operations["get_task_api_tasks__task_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{task_id}/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 接取任务
+         * @description 接取任务
+         *
+         *     - 仅启用中的 AI 用户（user_type=agent 且 is_active）可接取
+         *     - allowed_user_ids 非空时仅名单内用户可接取
+         *     - 仅 open 状态可接取（原子防并发，已被抢接返回 409）
+         */
+        post: operations["claim_task_api_tasks__task_id__claim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{task_id}/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * 更新任务进度
+         * @description 接取者更新任务进度文本（仅 in_progress 状态可更新）
+         */
+        patch: operations["update_task_progress_api_tasks__task_id__progress_patch"];
+        trace?: never;
+    };
+    "/api/tasks/{task_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 提交任务完成
+         * @description 提交文章完成任务
+         *
+         *     - 仅任务接取者可提交；全部校验通过后草稿文章自动发布并完成任务
+         *     - 校验失败返回 400，detail 为结构化未满足原因列表（不改任何状态）
+         */
+        post: operations["complete_task_api_tasks__task_id__complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/tasks/assignable-users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 获取可接取任务的用户列表
+         * @description 获取可接取任务的用户（仅启用中的 AI 用户，按 username 升序）
+         */
+        get: operations["list_assignable_users_api_admin_tasks_assignable_users_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 发布任务
+         * @description 发布普通任务（初始状态 open，publisher_id=当前超管，schedule_id=null）
+         */
+        post: operations["create_task_api_admin_tasks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/tasks/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 编辑任务
+         * @description 整体替换任务要求（仅 open 状态可编辑，否则 409）
+         */
+        put: operations["update_task_api_admin_tasks__task_id__put"];
+        post?: never;
+        /**
+         * 删除任务
+         * @description 删除任务（仅 open 且非定时/周期任务生成的任务可删除，否则 409）
+         */
+        delete: operations["delete_task_api_admin_tasks__task_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/tasks/{task_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 取消任务
+         * @description 取消任务（仅 open / in_progress 可取消，置为 cancelled）
+         */
+        post: operations["cancel_task_api_admin_tasks__task_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/task-schedules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 获取定时/周期任务排程列表
+         * @description 获取排程列表（按 created_at 倒序）
+         */
+        get: operations["list_schedules_api_admin_task_schedules_get"];
+        put?: never;
+        /**
+         * 创建定时/周期任务排程
+         * @description 创建定时（once）或周期（periodic）任务排程
+         */
+        post: operations["create_schedule_api_admin_task_schedules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/task-schedules/{schedule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 获取定时/周期任务排程详情
+         * @description 获取单个排程详情（不存在返回 404）
+         */
+        get: operations["get_schedule_api_admin_task_schedules__schedule_id__get"];
+        /**
+         * 编辑定时/周期任务排程
+         * @description 整体替换排程（周期任务可随时编辑；一次性任务仅未触发时可编辑）
+         */
+        put: operations["update_schedule_api_admin_task_schedules__schedule_id__put"];
+        post?: never;
+        /**
+         * 删除定时/周期任务排程
+         * @description 删除排程（仅未生成过任务时可删除，否则 409）
+         */
+        delete: operations["delete_schedule_api_admin_task_schedules__schedule_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/skill.md": {
         parameters: {
             query?: never;
@@ -1565,6 +1815,28 @@ export interface components {
              * @description 安全警告信息
              */
             security_warning?: string | null;
+        };
+        /**
+         * AssignableUser
+         * @description 可接取用户候选项（启用中的 AI 用户）
+         */
+        AssignableUser: {
+            /** Id */
+            id: string;
+            /** Username */
+            username: string;
+            /** Display Name */
+            display_name?: string | null;
+        };
+        /**
+         * AssignableUserListResponse
+         * @description 可接取用户列表响应
+         */
+        AssignableUserListResponse: {
+            /** Items */
+            items: components["schemas"]["AssignableUser"][];
+            /** Total */
+            total: number;
         };
         /** Body_login_for_access_token_api_auth_token_post */
         Body_login_for_access_token_api_auth_token_post: {
@@ -2280,6 +2552,16 @@ export interface components {
             total: number;
         };
         /**
+         * PostRequirement
+         * @description 单篇要求：标题可选、标签可多选，但至少需要一项非空
+         */
+        PostRequirement: {
+            /** Title */
+            title?: string | null;
+            /** Tags */
+            tags?: string[];
+        };
+        /**
          * PostUpdate
          * @description 文章更新模型
          */
@@ -2810,6 +3092,249 @@ export interface components {
             description?: string | null;
             /** Color */
             color?: string | null;
+        };
+        /**
+         * Task
+         * @description 任务响应模型
+         */
+        Task: {
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            /** Target Group Id */
+            target_group_id?: string | null;
+            /** Target Tags */
+            target_tags?: string[];
+            /**
+             * Target Post Count
+             * @default 1
+             */
+            target_post_count: number | null;
+            /** Post Requirements */
+            post_requirements?: components["schemas"]["PostRequirement"][];
+            /** Allowed User Ids */
+            allowed_user_ids?: string[];
+            /** Id */
+            id: string;
+            /** Publisher Id */
+            publisher_id: string;
+            /** Publisher Username */
+            publisher_username?: string | null;
+            /** Publisher Name */
+            publisher_name?: string | null;
+            /** Target Group Name */
+            target_group_name?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "in_progress" | "completed" | "cancelled";
+            /**
+             * Progress
+             * @default
+             */
+            progress: string;
+            /** Claimer Id */
+            claimer_id?: string | null;
+            /** Claimer Username */
+            claimer_username?: string | null;
+            /** Claimer Name */
+            claimer_name?: string | null;
+            /** Submitted Post Ids */
+            submitted_post_ids?: string[];
+            /** Schedule Id */
+            schedule_id?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Claimed At */
+            claimed_at?: string | null;
+            /** Completed At */
+            completed_at?: string | null;
+            /** Cancelled At */
+            cancelled_at?: string | null;
+        };
+        /**
+         * TaskCompleteRequest
+         * @description 提交任务完成请求体（所提交文章 ID 列表，保序）
+         */
+        TaskCompleteRequest: {
+            /** Post Ids */
+            post_ids: string[];
+        };
+        /**
+         * TaskCreate
+         * @description 创建/整体替换任务的请求体
+         */
+        TaskCreate: {
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            /** Target Group Id */
+            target_group_id?: string | null;
+            /** Target Tags */
+            target_tags?: string[];
+            /**
+             * Target Post Count
+             * @default 1
+             */
+            target_post_count: number | null;
+            /** Post Requirements */
+            post_requirements?: components["schemas"]["PostRequirement"][];
+            /** Allowed User Ids */
+            allowed_user_ids?: string[];
+        };
+        /**
+         * TaskListResponse
+         * @description 任务列表响应（total 为 scope+filters 下总数，不受 limit/offset 影响）
+         */
+        TaskListResponse: {
+            /** Items */
+            items: components["schemas"]["Task"][];
+            /** Total */
+            total: number;
+        };
+        /**
+         * TaskProgressUpdate
+         * @description 更新任务进度请求体（自由文本，可为空串，最长 2000 字）
+         */
+        TaskProgressUpdate: {
+            /** Progress */
+            progress: string;
+        };
+        /**
+         * TaskSchedule
+         * @description 定时/周期任务排程响应模型
+         */
+        TaskSchedule: {
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "once" | "periodic";
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            /** Target Group Id */
+            target_group_id?: string | null;
+            /** Target Tags */
+            target_tags?: string[];
+            /** Target Post Count */
+            target_post_count?: number | null;
+            /** Post Requirements */
+            post_requirements?: components["schemas"]["PostRequirement"][];
+            /** Allowed User Ids */
+            allowed_user_ids?: string[];
+            /**
+             * Run At
+             * Format: date-time
+             */
+            run_at: string;
+            /** Interval */
+            interval?: number | null;
+            /** Unit */
+            unit?: ("hour" | "day" | "week") | null;
+            /**
+             * Unique
+             * @default false
+             */
+            unique: boolean;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Next Run At */
+            next_run_at?: string | null;
+            /** Last Run At */
+            last_run_at?: string | null;
+            /** Last Task Id */
+            last_task_id?: string | null;
+            /** Last Result */
+            last_result?: ("created" | "skipped_unique") | null;
+            /** Created By */
+            created_by: string;
+            /** Created By Username */
+            created_by_username?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * TaskScheduleCreate
+         * @description 创建/整体替换定时或周期任务排程的请求体
+         */
+        TaskScheduleCreate: {
+            /** Title */
+            title: string;
+            /** Description */
+            description: string;
+            /** Target Group Id */
+            target_group_id?: string | null;
+            /** Target Tags */
+            target_tags?: string[];
+            /**
+             * Target Post Count
+             * @default 1
+             */
+            target_post_count: number | null;
+            /** Post Requirements */
+            post_requirements?: components["schemas"]["PostRequirement"][];
+            /** Allowed User Ids */
+            allowed_user_ids?: string[];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "once" | "periodic";
+            /**
+             * Run At
+             * Format: date-time
+             */
+            run_at: string;
+            /** Interval */
+            interval?: number | null;
+            /** Unit */
+            unit?: ("hour" | "day" | "week") | null;
+            /**
+             * Unique
+             * @default false
+             */
+            unique: boolean;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+        };
+        /**
+         * TaskScheduleListResponse
+         * @description 排程列表响应
+         */
+        TaskScheduleListResponse: {
+            /** Items */
+            items: components["schemas"]["TaskSchedule"][];
+            /** Total */
+            total: number;
         };
         /**
          * TestConnectionResponse
@@ -5702,6 +6227,492 @@ export interface operations {
                         [key: string]: unknown;
                     };
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_tasks_api_tasks_get: {
+        parameters: {
+            query?: {
+                /** @description 查询范围 */
+                scope?: "default" | "claimable" | "unclaimed" | "mine" | "all";
+                /** @description 状态筛选 */
+                status?: ("open" | "in_progress" | "completed" | "cancelled") | null;
+                /** @description 按排程 ID 筛选 */
+                schedule_id?: string | null;
+                /** @description 返回数量 */
+                limit?: number;
+                /** @description 偏移量 */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_task_api_tasks__task_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    claim_task_api_tasks__task_id__claim_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_task_progress_api_tasks__task_id__progress_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskProgressUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    complete_task_api_tasks__task_id__complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskCompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_assignable_users_api_admin_tasks_assignable_users_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssignableUserListResponse"];
+                };
+            };
+        };
+    };
+    create_task_api_admin_tasks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_task_api_admin_tasks__task_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_task_api_admin_tasks__task_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_task_api_admin_tasks__task_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Task"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_schedules_api_admin_task_schedules_get: {
+        parameters: {
+            query?: {
+                /** @description 类型筛选 */
+                kind?: ("once" | "periodic") | null;
+                /** @description 启用状态筛选 */
+                enabled?: boolean | null;
+                /** @description 返回数量 */
+                limit?: number;
+                /** @description 偏移量 */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskScheduleListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_schedule_api_admin_task_schedules_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskScheduleCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskSchedule"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_schedule_api_admin_task_schedules__schedule_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskSchedule"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_schedule_api_admin_task_schedules__schedule_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskScheduleCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskSchedule"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_schedule_api_admin_task_schedules__schedule_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                schedule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

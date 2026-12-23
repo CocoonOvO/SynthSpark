@@ -47,10 +47,15 @@ export const PAGES: PageCoverage[] = [
   // FE-06 独立搜索页（不参与标签栏）
   { path: '/search', mouse: '搜索页点类型筛选并翻页', keyboard: '搜索页键盘输入关键词并筛选' },
 
-  // ── 超管三页 ──
+  // ── 超管页 ──
   { path: '/admin/site', mouse: '站点设置页点段换页', keyboard: '站点设置页 ↓/ENTER 换段' },
   { path: '/admin/links', mouse: '管理页读一条、改一条', keyboard: '外链管理页 ↓ 到卡片' },
   { path: '/admin/audit', mouse: '审计页点翻页按钮来去', keyboard: '审计页 PgDn / PgUp 翻页' },
+  {
+    path: '/tasks',
+    mouse: '任务板点分类、点开表单并发布',
+    keyboard: '任务板方向键选任务、回车看详情',
+  },
 
   // ── 兜底页 ──
   { path: '/:pathMatch(.*)*', mouse: '404 皮肤点「文章列表」', keyboard: '404 皮肤方向键选动作' },

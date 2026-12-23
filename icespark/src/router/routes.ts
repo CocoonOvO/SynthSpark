@@ -86,6 +86,13 @@ export const routes: RouteRecordRaw[] = [
     meta: { scene: 'admin-audit', title: '审计日志', requiresAuth: true, requiresSuperuser: true },
   },
   {
+    // 任务板：仅业务库超管可见的第五个页签（非超管直访渲染「仅超管可见」，不发任务接口）
+    path: '/tasks',
+    name: 'tasks',
+    component: () => import('@/views/TasksView.vue'),
+    meta: { scene: 'tasks', title: '任务板', requiresAuth: true, requiresSuperuser: true },
+  },
+  {
     // 写作（P6）。一条路由带可选参数：`/write` 新建、`/write/:key` 编辑既有。
     // `key` 与 `/post/:key` 同一口径（slug 优先、落回 id，见 `api/format.ts` 的 `postKey`）。
     // 目标分组走**查询参数**（`?group=<slug>`）—— 与列表页「列表状态走查询参数」一致。

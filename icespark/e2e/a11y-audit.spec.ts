@@ -90,7 +90,7 @@ test('a11y 收口：登录态页面与三个外壳模态也只有清单里的已
   await superuser(page)
 
   const report: Record<string, string[]> = {}
-  for (const path of ['/profile', '/admin/site', '/admin/links', '/admin/audit', '/write']) {
+  for (const path of ['/profile', '/admin/site', '/admin/links', '/admin/audit', '/write', '/tasks']) {
     await page.goto(path)
     const scan1 = await scan(page)
     if (scan1.violations.length) report[path] = scan1.violations

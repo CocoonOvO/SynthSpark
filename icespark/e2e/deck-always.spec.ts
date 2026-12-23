@@ -71,7 +71,7 @@ test('底栏小字：开机自检那一格就已经在（自检不是路由，�
   expect(await deckReading(page)).toEqual(boot)
 })
 
-test('底栏小字：十三条路由逐格都在、都在软键左侧、内容逐字一致', async ({ page }) => {
+test('底栏小字：十四条路由逐格都在、都在软键左侧、内容逐字一致', async ({ page }) => {
   // FE-09：全部接口走固定夹具（含文章详情与用户主页），不再探真实后端、也不会少走两格
   await stubFixtureApi(page)
   await superuser(page)
@@ -86,6 +86,7 @@ test('底栏小字：十三条路由逐格都在、都在软键左侧、内容�
     '/admin/site',
     '/admin/links',
     '/admin/audit',
+    '/tasks',
     '/write',
     '/search',
     `/post/${FIXTURE_ARTICLE_KEY}`,

@@ -2,7 +2,8 @@
 /**
  * 8bit 标签栏
  *
- * 浏览类页面（主页 / 文章 / 关联 / 关于）并列在这个条上，取代「层层深入的页面 + 面包屑」。
+ * 浏览类页面（主页 / 文章 / 关联 / 关于，以及超管可见的任务板）并列在这个条上，
+ * 取代「层层深入的页面 + 面包屑」。
  *
  * 输入等价性（用户硬要求：单独鼠标、单独键盘都能完成全部操作）：
  * - 键盘：内容区按 ↑ 顶到首行之上 → 焦点进入标签栏；←→ 移动光标；Enter 进入；↓ 或 B/ESC 退回内容区
@@ -27,7 +28,6 @@ import { onPad } from '@/input/pad'
 import { activeScope } from '@/input/scopes'
 import { playSfx } from '@/input/sfx'
 import {
-  TABS,
   activeTab,
   tabCursor,
   focusZone,
@@ -35,18 +35,20 @@ import {
   focusTabs,
   blurTabs,
   moveTabCursor,
+  visibleTabs,
 } from '@/scene/tabs'
 import { tabLabels } from '@/config/site'
 import { useSiteStore } from '@/stores/site'
 
 const site = useSiteStore()
+const tabs = visibleTabs
 
 /**
- * 页签文字走三级配置（硬要求 2）：标签栏仍是**固定四项**，
- * 配置只决定这四个标签的中文名 —— 映射规则见 `config/site.ts` 的 `tabLabels`。
+ * 页签文字走三级配置（硬要求 2）：基础标签栏仍是**固定四项**，配置只决定这四个标签的中文名；
+ * 超管的第五枚「任务板」页签不在导航配置里，走兜底文案 —— 映射规则见 `config/site.ts` 的 `tabLabels`。
  * 英文小字（HOME / POSTS / …）是外壳的机器字样，属皮肤，不进配置。
  */
-const labels = computed(() => tabLabels(site.config, TABS))
+const labels = computed(() => tabLabels(site.config, tabs.value))
 
 const navEl = ref<HTMLElement | null>(null)
 
@@ -56,15 +58,13 @@ function hoverTab(i: number) {
 }
 
 function clickTab(i: number) {
-  // `!` 只为满足 tsconfig 的 noUncheckedIndexedAccess（TABS[i] 被推成 `TabDef | undefined`）：
-  // i 来自 v-for，必然在 [0, TABS.length) 内。与 scene/tabs.ts 里同原因的那处写法保持一致，
-  // 也比「先判空再取 id」更贴近样机的原表达式。
-  const id = TABS[i]!.id
-  if (id === activeTab.value) {
+  const tab = tabs.value[i]
+  if (!tab) return
+  if (tab.id === activeTab.value) {
     blurTabs()
     return
   }
-  switchTab(id)
+  switchTab(tab.id)
 }
 
 /**
@@ -90,9 +90,10 @@ const off = onPad((a) => {
   }
   if (a === 'down' || a === 'confirm') {
     // 进入当前光标所在页，焦点交还内容区
-    // （`!` 同 clickTab：tabCursor 被 moveTabCursor / focusTabs 夹在 [0, n) 内）
-    if (TABS[tabCursor.value]!.id === activeTab.value) blurTabs()
-    else switchTab(TABS[tabCursor.value]!.id)
+    const tab = tabs.value[tabCursor.value]
+    if (!tab) return false
+    if (tab.id === activeTab.value) blurTabs()
+    else switchTab(tab.id)
     playSfx('confirm')
     return true
   }
@@ -121,7 +122,7 @@ onUnmounted(() => {
     @mouseleave="blurTabs()"
   >
     <button
-      v-for="(t, i) in TABS"
+      v-for="(t, i) in tabs"
       :key="t.id"
       class="tab focusable mini"
       :class="{ on: activeTab === t.id, 'is-focused': focusZone === 'tabs' && tabCursor === i }"
