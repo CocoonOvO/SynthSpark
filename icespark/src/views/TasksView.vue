@@ -2,19 +2,22 @@
 /**
  * TASKS 场景：任务板（路由 `/tasks`，仅业务库超管可见的第五个页签）
  *
- * 三类管理：任务（普通任务）/ 定时任务（once）/ 周期任务（periodic）。
- * 接口与字段口径来自 `tmp_docs/task-board/CONTRACT.md`；类型来自生成契约 `@/api/schema`。
+ * 交互与文章列表（`PostListView.vue`）同款：
+ * - URL 是唯一真相：`/tasks?cat=tasks|once|periodic&status=...&page=N`（默认值省略；
+ *   非法值归一 replace、用户动作 push、切分类/筛选回第 1 页、越界页码收敛末页）。
+ * - 每页条数按视口可用高度自适应（`adaptivePageSize`：列数 × 整行数）；列表页一屏内放下
+ *   标题/分类/筛选/工具栏/2 列紧凑卡片栅格/固定翻页条，不产生纵向滚动。
+ * - 键盘：分类/筛选/新建与卡片栅格共用方向键（WASD 同义）移动；栅格按视觉相邻走
+ *   （`spatialIndex`）；PgUp/PgDn 翻页、J 跳页、Enter 查看/触发；ESC 基础态交还外壳、
+ *   模态态关闭模态、跳页框内只关框；输入框全部原生焦点。
+ * - 卡片定高（`TASK_CARD_HEIGHT`）紧凑展示，长标题/描述/指标单行截断；任务与排程都可
+ *   打开完整详情弹窗（弹窗内可滚动），弹窗内提供对应动作按钮供纯键盘完成全部操作。
  *
- * 几条口径（与既有超管页一致）：
- * 1. 未登录由路由守卫送回主页并弹登录框；登录了但不是超管时本页渲染「仅超管可见」，
- *    且不发任何任务接口请求（`auth.isSuperuser` 异步变真时补一次加载）。
- * 2. 列表四态显式：loading / ready / empty / error；失败照贴后端原始错误。
- * 3. 键盘模型：分类、筛选、卡片动作、翻页走自绘光标（方向键 / WASD 移动、Enter 确认），
- *    表单一律原生焦点（页内模态带 `data-focus-trap="cycle"`，Tab 在框内循环）；
- *    基础态不消费 ESC（交还外壳呼出暂停菜单），页内模态开着时消费 ESC 关模态。
- * 4. 所有操作都由唯一的按键监听器（`onPad`）或真实按钮点击进入，鼠标与键盘共用同一套动作。
+ * 其余口径沿用 task-3：未登录走守卫；非超管直访只渲染「仅超管可见」且不发任务接口；
+ * 列表与表单选项四态显式、后端错误原文展示；表单校验与 payload 拼装在 `tasksModel.ts`。
  */
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import { fetchGroups } from '@/api/groups'
 import { fetchPost } from '@/api/posts'
@@ -40,16 +43,20 @@ import {
   type TaskStatus,
 } from '@/api/tasks'
 import type { Group, Tag } from '@/api/types'
+import { motionEnabled } from '@/config/prefs'
 import { focusShellRoot } from '@/input'
+import { spatialIndex, useFocusGroup } from '@/input/focus'
 import { onPad, type PadAction } from '@/input/pad'
-import { playSfx } from '@/input/sfx'
 import { pageModalOpen } from '@/input/scopes'
+import { playSfx } from '@/input/sfx'
 import SceneHead from '@/machine/SceneHead.vue'
 import { useStatusBar } from '@/scene/clock'
 import { canGoBack, goBack, goTab } from '@/scene/nav'
 import { scrollScreenTop } from '@/scene/screen'
+import { focusTabs } from '@/scene/tabs'
 import { useAuthStore } from '@/stores/auth'
 import {
+  adaptivePageSize,
   buildSchedulePayload,
   buildTaskPayload,
   detailOf,
@@ -58,26 +65,33 @@ import {
   formFromSchedule,
   formFromTask,
   formatDateTime,
+  jumpPageTarget,
   normalizeTagList,
   parseCountText,
+  parseTaskListQuery,
   scheduleResultLabel,
   scheduleTogglePayload,
   SCHEDULE_UNIT_LABELS,
   TASK_STATUS_LABELS,
+  taskListPageCount,
+  taskListQueryParams,
+  taskListStatusFor,
   type TaskFormState,
+  type TaskListCat,
+  type TaskListStatus,
 } from '@/views/tasksModel'
 
 const auth = useAuthStore()
+const route = useRoute()
+const router = useRouter()
 const { clock, stop } = useStatusBar()
 
-const PAGE_SIZE = 10
-
-type Category = 'tasks' | 'once' | 'periodic'
+type Category = TaskListCat
 type FormTarget = 'task' | ScheduleKind
 type ListState = 'loading' | 'ready' | 'empty' | 'error'
 type OptionState = 'loading' | 'ready' | 'empty' | 'error'
-type TaskFilter = 'all' | TaskStatus
-type ScheduleFilter = 'all' | 'enabled' | 'disabled'
+type Zone = 0 | 1 | 2
+type TaskFilterValue = TaskListStatus
 
 const CATEGORIES: { id: Category; label: string; en: string }[] = [
   { id: 'tasks', label: '任务', en: 'TASKS' },
@@ -85,7 +99,7 @@ const CATEGORIES: { id: Category; label: string; en: string }[] = [
   { id: 'periodic', label: '周期任务', en: 'PERIODIC' },
 ]
 
-const TASK_FILTERS: { value: TaskFilter; label: string }[] = [
+const TASK_FILTERS: { value: TaskFilterValue; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'open', label: '待接取' },
   { value: 'in_progress', label: '进行中' },
@@ -93,55 +107,218 @@ const TASK_FILTERS: { value: TaskFilter; label: string }[] = [
   { value: 'cancelled', label: '已取消' },
 ]
 
-const SCHEDULE_FILTERS: { value: ScheduleFilter; label: string }[] = [
+const SCHEDULE_FILTERS: { value: TaskFilterValue; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'enabled', label: '启用中' },
   { value: 'disabled', label: '已停用' },
 ]
 
 /* ══════════════════════════════════════════════
-   列表状态
+   URL 唯一真相
    ══════════════════════════════════════════════ */
 
-const category = ref<Category>('tasks')
-const taskFilter = ref<TaskFilter>('all')
-const scheduleFilter = ref<ScheduleFilter>('all')
+const listQuery = computed(() => parseTaskListQuery(route.query))
+const category = computed<Category>(() => listQuery.value.cat)
+const currentFilter = computed<TaskFilterValue>(() => listQuery.value.status)
+const pageNumber = computed(() => listQuery.value.page)
+const scheduleKind = computed<ScheduleKind>(() =>
+  category.value === 'periodic' ? 'periodic' : 'once',
+)
+const filterOptions = computed(() => (category.value === 'tasks' ? TASK_FILTERS : SCHEDULE_FILTERS))
+
+function routeQueryFor(next: {
+  cat?: Category
+  status?: TaskListStatus
+  page?: number
+}): Record<string, string> {
+  const cat = next.cat ?? category.value
+  const fallbackStatus = next.cat && next.cat !== category.value ? 'all' : currentFilter.value
+  const status = taskListStatusFor(cat, next.status ?? fallbackStatus)
+  const page = next.page ?? pageNumber.value
+  const query: Record<string, string> = {}
+  for (const [key, value] of Object.entries(route.query)) {
+    if (key === 'cat' || key === 'status' || key === 'page') continue
+    if (typeof value === 'string') query[key] = value
+  }
+  return { ...query, ...taskListQueryParams(cat, status, page) }
+}
+
+function pushView(next: { cat?: Category; status?: TaskListStatus; page?: number }): void {
+  void router.push({ name: 'tasks', query: routeQueryFor(next) })
+}
+
+function replaceView(next: { cat?: Category; status?: TaskListStatus; page?: number }): void {
+  void router.replace({ name: 'tasks', query: routeQueryFor(next) })
+}
+
+/** 无效/显式默认 query 归一（replace，不叠历史）；返回 true 表示等路由更新后再加载 */
+function normalizeQuery(): boolean {
+  if (!listQuery.value.needsNormalize) return false
+  replaceView({})
+  return true
+}
+
+/* ══════════════════════════════════════════════
+   列表状态 + 自适应每页条数
+   ══════════════════════════════════════════════ */
 
 const tasks = ref<Task[]>([])
 const tasksTotal = ref(0)
-const taskPage = ref(1)
 const tasksState = ref<ListState>('loading')
 const tasksError = ref('')
 
 const schedules = ref<TaskSchedule[]>([])
 const schedulesTotal = ref(0)
-const schedulePage = ref(1)
 const schedulesState = ref<ListState>('loading')
 const schedulesError = ref('')
 
 const actionError = ref('')
 const actionNote = ref('')
 
-let listSeq = 0
+const listArea = ref<HTMLElement | null>(null)
+const columns = ref(2)
+const pageSize = ref(0)
+const ready = ref(false)
+let resizeObserver: ResizeObserver | null = null
+let measureTimer: number | null = null
+let viewSeq = 0
 
-const scheduleKind = computed<ScheduleKind>(() =>
-  category.value === 'periodic' ? 'periodic' : 'once',
+const activeTotal = computed(() => (category.value === 'tasks' ? tasksTotal.value : schedulesTotal.value))
+const activeState = computed<ListState>(() =>
+  category.value === 'tasks' ? tasksState.value : schedulesState.value,
 )
-
-const tasksPageCount = computed(() => Math.max(1, Math.ceil(tasksTotal.value / PAGE_SIZE)))
-const schedulesPageCount = computed(() => Math.max(1, Math.ceil(schedulesTotal.value / PAGE_SIZE)))
-
-const filterOptions = computed<{ value: string; label: string }[]>(() =>
-  category.value === 'tasks' ? TASK_FILTERS : SCHEDULE_FILTERS,
-)
-
-const currentFilter = computed(() => (category.value === 'tasks' ? taskFilter.value : scheduleFilter.value))
-
-const summaryText = computed(() => {
-  if (category.value === 'tasks') return `任务 ${tasksTotal.value}`
-  if (category.value === 'once') return `定时任务 ${schedulesTotal.value}`
-  return `周期任务 ${schedulesTotal.value}`
+const pageCount = computed(() => taskListPageCount(activeTotal.value, pageSize.value))
+const displayPage = computed(() => Math.min(Math.max(1, pageNumber.value), pageCount.value))
+const gridCount = computed(() => {
+  if (activeState.value === 'error') return 1
+  if (activeState.value !== 'ready') return 0
+  return category.value === 'tasks' ? tasks.value.length : schedules.value.length
 })
+const rangeText = computed(() => {
+  const total = activeTotal.value
+  if (!total || pageSize.value <= 0) return '0 / 0'
+  const start = (displayPage.value - 1) * pageSize.value + 1
+  const end = Math.min(total, start + pageSize.value - 1)
+  return `${start}-${end} / ${total}`
+})
+
+const toolbarCount = computed(() => filterOptions.value.length + 1)
+
+function measureLayout(): boolean {
+  // 视口尺寸切换的瞬间 CSS `vh` / 布局可能还没结算：此时量到的可用高度是旧的，跳过等下一轮
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    const app = document.querySelector<HTMLElement>('.app')
+    if (app && Math.abs(app.clientHeight - window.innerHeight) > 4) return false
+  }
+  const narrow =
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 760px)').matches === true
+  const nextColumns = narrow ? 1 : 2
+  if (columns.value !== nextColumns) columns.value = nextColumns
+  const height = listArea.value?.clientHeight ?? 0
+  const nextSize = adaptivePageSize(height, nextColumns)
+  if (pageSize.value === nextSize) return false
+  pageSize.value = nextSize
+  return true
+}
+
+function scheduleMeasure(): void {
+  if (!ready.value || !auth.isSuperuser) return
+  if (measureTimer) window.clearTimeout(measureTimer)
+  measureTimer = window.setTimeout(() => {
+    measureTimer = null
+    measureLayout()
+  }, 80)
+}
+
+function onWindowResize(): void {
+  scheduleMeasure()
+}
+
+/* ══════════════════════════════════════════════
+   读取（URL 驱动）
+   ══════════════════════════════════════════════ */
+
+async function loadCurrent(seq: number): Promise<void> {
+  const snapshot = listQuery.value
+  const cat = snapshot.cat
+  const limit = Math.max(1, pageSize.value)
+  const offset = (snapshot.page - 1) * limit
+
+  if (cat === 'tasks') {
+    tasksState.value = 'loading'
+    tasksError.value = ''
+    try {
+      const res = await fetchTasks({
+        scope: 'all',
+        status: snapshot.status === 'all' ? undefined : (snapshot.status as TaskStatus),
+        limit,
+        offset,
+      })
+      if (seq !== viewSeq) return
+      const items = res.items ?? []
+      const total = res.total ?? 0
+      const pages = taskListPageCount(total, limit)
+      if (snapshot.page > pages) {
+        replaceView({ cat: 'tasks', status: snapshot.status, page: pages })
+        return
+      }
+      tasks.value = items
+      tasksTotal.value = total
+      tasksState.value = items.length ? 'ready' : 'empty'
+      clampGridFocus()
+    } catch (error) {
+      if (seq !== viewSeq) return
+      tasks.value = []
+      tasksTotal.value = 0
+      tasksError.value = detailOf(error)
+      tasksState.value = 'error'
+      clampGridFocus()
+    }
+    return
+  }
+
+  schedulesState.value = 'loading'
+  schedulesError.value = ''
+  try {
+    const res = await fetchTaskSchedules({
+      kind: cat,
+      enabled: snapshot.status === 'all' ? undefined : snapshot.status === 'enabled',
+      limit,
+      offset,
+    })
+    if (seq !== viewSeq) return
+    const items = res.items ?? []
+    const total = res.total ?? 0
+    const pages = taskListPageCount(total, limit)
+    if (snapshot.page > pages) {
+      replaceView({ cat, status: snapshot.status, page: pages })
+      return
+    }
+    schedules.value = items
+    schedulesTotal.value = total
+    schedulesState.value = items.length ? 'ready' : 'empty'
+    clampGridFocus()
+  } catch (error) {
+    if (seq !== viewSeq) return
+    schedules.value = []
+    schedulesTotal.value = 0
+    schedulesError.value = detailOf(error)
+    schedulesState.value = 'error'
+    clampGridFocus()
+  }
+}
+
+function syncAndLoad(): void {
+  if (!auth.isSuperuser || pageSize.value <= 0) return
+  const seq = ++viewSeq
+  if (normalizeQuery()) return
+  void loadCurrent(seq)
+}
+
+function retryCurrent(): void {
+  actionError.value = ''
+  syncAndLoad()
+}
 
 /* ══════════════════════════════════════════════
    选项（可接取用户 / 分组 / 标签）：四态显式
@@ -203,154 +380,14 @@ async function loadTagsOptions(): Promise<void> {
   }
 }
 
-/* ══════════════════════════════════════════════
-   读取列表
-   ══════════════════════════════════════════════ */
+let optionsLoaded = false
 
-function reconcileFocus(): void {
-  if (focusedKey.value === null) return
-  if (actionExists(focusedKey.value)) return
-  if (focusedKey.value.startsWith('pager:')) {
-    const other = focusedKey.value === 'pager:next' ? 'pager:prev' : 'pager:next'
-    if (actionExists(other)) {
-      focusedKey.value = other
-      return
-    }
-  }
-  focusedKey.value = actionExists('new') ? 'new' : null
-}
-
-async function loadTasks(page: number): Promise<void> {
-  const seq = ++listSeq
-  tasksState.value = 'loading'
-  tasksError.value = ''
-  try {
-    const res = await fetchTasks({
-      scope: 'all',
-      status: taskFilter.value === 'all' ? undefined : taskFilter.value,
-      limit: PAGE_SIZE,
-      offset: (page - 1) * PAGE_SIZE,
-    })
-    if (seq !== listSeq) return
-    tasks.value = res.items ?? []
-    tasksTotal.value = res.total ?? 0
-    taskPage.value = page
-    if (tasks.value.length === 0 && tasksTotal.value > 0 && page > 1) {
-      void loadTasks(Math.max(1, Math.ceil(tasksTotal.value / PAGE_SIZE)))
-      return
-    }
-    tasksState.value = tasks.value.length ? 'ready' : 'empty'
-    reconcileFocus()
-  } catch (error) {
-    if (seq !== listSeq) return
-    tasks.value = []
-    tasksTotal.value = 0
-    tasksError.value = detailOf(error)
-    tasksState.value = 'error'
-    reconcileFocus()
-  }
-}
-
-async function loadSchedules(page: number): Promise<void> {
-  const kind: ScheduleKind = category.value === 'periodic' ? 'periodic' : 'once'
-  const seq = ++listSeq
-  schedulesState.value = 'loading'
-  schedulesError.value = ''
-  try {
-    const res = await fetchTaskSchedules({
-      kind,
-      enabled: scheduleFilter.value === 'all' ? undefined : scheduleFilter.value === 'enabled',
-      limit: PAGE_SIZE,
-      offset: (page - 1) * PAGE_SIZE,
-    })
-    if (seq !== listSeq) return
-    if (category.value === 'tasks') return
-    schedules.value = res.items ?? []
-    schedulesTotal.value = res.total ?? 0
-    schedulePage.value = page
-    if (schedules.value.length === 0 && schedulesTotal.value > 0 && page > 1) {
-      void loadSchedules(Math.max(1, Math.ceil(schedulesTotal.value / PAGE_SIZE)))
-      return
-    }
-    schedulesState.value = schedules.value.length ? 'ready' : 'empty'
-    reconcileFocus()
-  } catch (error) {
-    if (seq !== listSeq) return
-    if (category.value === 'tasks') return
-    schedules.value = []
-    schedulesTotal.value = 0
-    schedulesError.value = detailOf(error)
-    schedulesState.value = 'error'
-    reconcileFocus()
-  }
-}
-
-function retryCurrent(): void {
-  if (category.value === 'tasks') void loadTasks(taskPage.value)
-  else void loadSchedules(schedulePage.value)
-}
-
-async function turnPage(dir: 1 | -1): Promise<void> {
-  if (category.value === 'tasks') {
-    const target = taskPage.value + dir
-    if (target < 1 || target > tasksPageCount.value) return
-    playSfx('transition')
-    scrollScreenTop()
-    await loadTasks(target)
-  } else {
-    const target = schedulePage.value + dir
-    if (target < 1 || target > schedulesPageCount.value) return
-    playSfx('transition')
-    scrollScreenTop()
-    await loadSchedules(target)
-  }
-}
-
-function selectCategory(next: Category): void {
-  if (category.value === next) {
-    if (next === 'tasks' && tasksState.value === 'error') void loadTasks(taskPage.value)
-    else if (next !== 'tasks' && schedulesState.value === 'error') void loadSchedules(schedulePage.value)
-    return
-  }
-  category.value = next
-  actionError.value = ''
-  actionNote.value = ''
-  scrollScreenTop()
-  if (next === 'tasks') {
-    taskFilter.value = 'all'
-    taskPage.value = 1
-    void loadTasks(1)
-  } else {
-    scheduleFilter.value = 'all'
-    schedulePage.value = 1
-    void loadSchedules(1)
-  }
-}
-
-function setFilter(value: string): void {
-  if (category.value === 'tasks') {
-    const next = value as TaskFilter
-    if (taskFilter.value === next) {
-      if (tasksState.value === 'error') void loadTasks(taskPage.value)
-      return
-    }
-    taskFilter.value = next
-    taskPage.value = 1
-    actionError.value = ''
-    actionNote.value = ''
-    void loadTasks(1)
-  } else {
-    const next = value as ScheduleFilter
-    if (scheduleFilter.value === next) {
-      if (schedulesState.value === 'error') void loadSchedules(schedulePage.value)
-      return
-    }
-    scheduleFilter.value = next
-    schedulePage.value = 1
-    actionError.value = ''
-    actionNote.value = ''
-    void loadSchedules(1)
-  }
+function ensureOptions(): void {
+  if (optionsLoaded) return
+  optionsLoaded = true
+  void loadAssignableUsers()
+  void loadGroupsOptions()
+  void loadTagsOptions()
 }
 
 /* ══════════════════════════════════════════════
@@ -363,7 +400,7 @@ interface ActionDef {
 }
 
 interface ScheduleActionDef {
-  kind: 'edit' | 'toggle' | 'delete'
+  kind: 'view' | 'edit' | 'toggle' | 'delete'
   label: string
 }
 
@@ -378,17 +415,37 @@ function taskActions(task: Task): ActionDef[] {
 }
 
 function scheduleTriggered(schedule: TaskSchedule): boolean {
-  return schedule.kind === 'once' && schedule.last_run_at !== null && schedule.last_run_at !== undefined
+  return (
+    schedule.kind === 'once' && schedule.last_run_at !== null && schedule.last_run_at !== undefined
+  )
 }
 
 function scheduleActions(schedule: TaskSchedule): ScheduleActionDef[] {
-  const list: ScheduleActionDef[] = []
+  const list: ScheduleActionDef[] = [{ kind: 'view', label: '查看' }]
   if (schedule.kind === 'periodic' || !scheduleTriggered(schedule)) {
     list.push({ kind: 'edit', label: '编辑' })
     list.push({ kind: 'toggle', label: schedule.enabled ? '停用' : '启用' })
   }
   if (schedule.last_task_id === null || schedule.last_task_id === undefined) {
     list.push({ kind: 'delete', label: '删除' })
+  }
+  return list
+}
+
+function taskDetailActions(task: Task): { kind: 'edit' | 'cancel' | 'delete'; label: string }[] {
+  const list: { kind: 'edit' | 'cancel' | 'delete'; label: string }[] = []
+  for (const action of taskActions(task)) {
+    if (action.kind !== 'view') list.push({ kind: action.kind, label: action.label })
+  }
+  return list
+}
+
+function scheduleDetailActions(
+  schedule: TaskSchedule,
+): { kind: 'edit' | 'toggle' | 'delete'; label: string }[] {
+  const list: { kind: 'edit' | 'toggle' | 'delete'; label: string }[] = []
+  for (const action of scheduleActions(schedule)) {
+    if (action.kind !== 'view') list.push({ kind: action.kind, label: action.label })
   }
   return list
 }
@@ -448,74 +505,61 @@ function periodText(schedule: TaskSchedule): string {
 }
 
 /* ══════════════════════════════════════════════
-   焦点模型：自绘光标覆盖分类 / 筛选 / 新建 / 卡片动作 / 翻页
+   键盘焦点：分类行 / 筛选+新建行 / 卡片栅格
    ══════════════════════════════════════════════ */
 
-const focusedKey = ref<string | null>(null)
+const ZONE_CAT = 0
+const ZONE_TOOL = 1
+const ZONE_GRID = 2
 
-function taskPagerKeys(): string[] {
-  const keys: string[] = []
-  if (taskPage.value > 1) keys.push('pager:prev')
-  if (taskPage.value < tasksPageCount.value) keys.push('pager:next')
-  return keys
+const zone = ref<Zone>(ZONE_GRID)
+const catIdx = ref(0)
+const toolIdx = ref(0)
+const gridFocus = useFocusGroup({ initial: 0 })
+
+interface ReturnTarget {
+  zone: Zone
+  index: number
+}
+const returnFocus = ref<ReturnTarget>({ zone: ZONE_GRID, index: 0 })
+
+function clampGridFocus(preferred?: number): void {
+  const n = gridCount.value
+  if (n <= 0) return
+  const wanted = preferred ?? gridFocus.index.value
+  const next = Math.min(Math.max(0, wanted), n - 1)
+  if (next !== gridFocus.index.value) gridFocus.set(next, true)
 }
 
-function schedulePagerKeys(): string[] {
-  const keys: string[] = []
-  if (schedulePage.value > 1) keys.push('pager:prev')
-  if (schedulePage.value < schedulesPageCount.value) keys.push('pager:next')
-  return keys
+function syncIndicesFromQuery(): void {
+  const ci = CATEGORIES.findIndex((item) => item.id === category.value)
+  if (ci >= 0) catIdx.value = ci
+  const ti = filterOptions.value.findIndex((item) => item.value === currentFilter.value)
+  if (ti >= 0) toolIdx.value = ti
+  if (toolIdx.value >= toolbarCount.value) toolIdx.value = Math.max(0, toolbarCount.value - 1)
+  gridFocus.set(0, true)
+  clampGridFocus()
 }
 
-const focusRows = computed<string[][]>(() => {
-  if (!auth.isSuperuser) return []
-  const rows: string[][] = []
-  rows.push(CATEGORIES.map((item) => `cat:${item.id}`))
-  const toolbar = filterOptions.value.map((item) => `filter:${item.value}`)
-  toolbar.push('new')
-  rows.push(toolbar)
-  if (category.value === 'tasks') {
-    if (tasksState.value === 'error') {
-      rows.push(['retry'])
-    } else if (tasksState.value === 'ready') {
-      for (const task of tasks.value) {
-        const keys = taskActions(task).map((action) => `task:${action.kind}:${task.id}`)
-        if (keys.length > 0) rows.push(keys)
-      }
-      if (tasksPageCount.value > 1) {
-        const pager = taskPagerKeys()
-        if (pager.length > 0) rows.push(pager)
-      }
-    }
-  } else if (schedulesState.value === 'error') {
-    rows.push(['retry'])
-  } else if (schedulesState.value === 'ready') {
-    for (const schedule of schedules.value) {
-      const keys = scheduleActions(schedule).map((action) => `sched:${action.kind}:${schedule.id}`)
-      if (keys.length > 0) rows.push(keys)
-    }
-    if (schedulesPageCount.value > 1) {
-      const pager = schedulePagerKeys()
-      if (pager.length > 0) rows.push(pager)
-    }
+function currentReturn(): ReturnTarget {
+  if (zone.value === ZONE_CAT) return { zone: ZONE_CAT, index: catIdx.value }
+  if (zone.value === ZONE_TOOL) return { zone: ZONE_TOOL, index: toolIdx.value }
+  return { zone: ZONE_GRID, index: gridFocus.index.value }
+}
+
+function restoreReturn(): void {
+  const target = returnFocus.value
+  if (target.zone === ZONE_CAT) {
+    zone.value = ZONE_CAT
+    catIdx.value = Math.min(Math.max(0, target.index), CATEGORIES.length - 1)
+  } else if (target.zone === ZONE_TOOL) {
+    zone.value = ZONE_TOOL
+    toolIdx.value = Math.min(Math.max(0, target.index), Math.max(0, toolbarCount.value - 1))
+  } else {
+    zone.value = ZONE_GRID
+    clampGridFocus(target.index)
   }
-  return rows
-})
-
-function actionExists(key: string | null): boolean {
-  if (!key) return false
-  return focusRows.value.some((row) => row.includes(key))
-}
-
-function locateFocused(): { row: number; col: number } | null {
-  const key = focusedKey.value
-  if (!key) return null
-  const rows = focusRows.value
-  for (let row = 0; row < rows.length; row += 1) {
-    const col = rows[row]!.indexOf(key)
-    if (col >= 0) return { row, col }
-  }
-  return null
+  focusShellRoot()
 }
 
 function dropNativeFocus(): void {
@@ -530,80 +574,167 @@ function nativeOwnsEnter(): boolean {
   return el.matches('a[href], button, input, select, textarea, [role="button"], [role="link"]')
 }
 
-function hoverAction(key: string): void {
+function hoverCat(i: number): void {
   if (anyModalOpen.value) return
   dropNativeFocus()
-  focusedKey.value = key
+  zone.value = ZONE_CAT
+  catIdx.value = i
 }
 
-function onControlFocus(key: string): void {
+function hoverTool(i: number): void {
   if (anyModalOpen.value) return
-  focusedKey.value = key
-}
-
-function onFieldFocus(): void {
-  focusedKey.value = null
-}
-
-function clickAction(key: string): void {
-  if (anyModalOpen.value) return
-  focusedKey.value = key
-  runAction(key)
-}
-
-function moveFocus(direction: 'up' | 'down' | 'left' | 'right'): boolean {
   dropNativeFocus()
-  const rows = focusRows.value
-  if (rows.length === 0) return false
-  const pos = locateFocused()
-  if (!pos) {
-    const firstRow = rows[0]!
-    const preferred = firstRow.findIndex((key) => key === `cat:${category.value}`)
-    focusedKey.value = firstRow[preferred >= 0 ? preferred : 0] ?? null
-    if (focusedKey.value) playSfx('move')
-    return focusedKey.value !== null
+  zone.value = ZONE_TOOL
+  toolIdx.value = i
+}
+
+function hoverCard(i: number): void {
+  if (anyModalOpen.value) return
+  dropNativeFocus()
+  zone.value = ZONE_GRID
+  gridFocus.hover(i)
+}
+
+function hoverRetry(): void {
+  if (anyModalOpen.value) return
+  dropNativeFocus()
+  zone.value = ZONE_GRID
+  gridFocus.hover(0)
+}
+
+function clickCat(i: number): void {
+  hoverCat(i)
+  const item = CATEGORIES[i]
+  if (item) selectCategory(item.id)
+}
+
+function clickTool(i: number): void {
+  hoverTool(i)
+  activateTool(i)
+}
+
+function clickRetry(): void {
+  hoverRetry()
+  retryCurrent()
+}
+
+function clickTaskCard(task: Task, i: number): void {
+  if (anyModalOpen.value) return
+  hoverCard(i)
+  openDetailTask(task, i)
+}
+
+function clickTaskAction(task: Task, kind: ActionDef['kind'], i: number): void {
+  if (anyModalOpen.value) return
+  hoverCard(i)
+  performTaskAction(task, kind, i)
+}
+
+function clickScheduleCard(schedule: TaskSchedule, i: number): void {
+  if (anyModalOpen.value) return
+  hoverCard(i)
+  openDetailSchedule(schedule, i)
+}
+
+function clickScheduleAction(schedule: TaskSchedule, kind: ScheduleActionDef['kind'], i: number): void {
+  if (anyModalOpen.value) return
+  hoverCard(i)
+  performScheduleAction(schedule, kind, i)
+}
+
+function activateTool(index: number): boolean {
+  const option = filterOptions.value[index]
+  if (option) {
+    selectFilter(option.value)
+    return true
   }
-  let next: { row: number; col: number } | null = null
-  if (direction === 'left' && pos.col > 0) next = { row: pos.row, col: pos.col - 1 }
-  if (direction === 'right' && pos.col < rows[pos.row]!.length - 1) {
-    next = { row: pos.row, col: pos.col + 1 }
+  if (index === filterOptions.value.length) {
+    openCreate()
+    return true
   }
-  if (direction === 'up' && pos.row > 0) {
-    const prevRow = rows[pos.row - 1]!
-    next = { row: pos.row - 1, col: Math.min(pos.col, prevRow.length - 1) }
+  return false
+}
+
+function activateFocused(): boolean {
+  if (zone.value === ZONE_CAT) {
+    const item = CATEGORIES[catIdx.value]
+    if (!item) return false
+    selectCategory(item.id)
+    return true
   }
-  if (direction === 'down' && pos.row < rows.length - 1) {
-    const nextRow = rows[pos.row + 1]!
-    next = { row: pos.row + 1, col: Math.min(pos.col, nextRow.length - 1) }
+  if (zone.value === ZONE_TOOL) {
+    if (toolIdx.value < 0 || toolIdx.value >= toolbarCount.value) return false
+    return activateTool(toolIdx.value)
   }
-  if (!next) return false
-  const target = rows[next.row]?.[next.col] ?? null
-  if (!target) return false
-  focusedKey.value = target
-  playSfx('move')
+  if (activeState.value === 'error') {
+    retryCurrent()
+    return true
+  }
+  if (activeState.value !== 'ready') return false
+  if (category.value === 'tasks') {
+    const task = tasks.value[gridFocus.index.value]
+    if (!task) return false
+    openDetailTask(task, gridFocus.index.value)
+    return true
+  }
+  const schedule = schedules.value[gridFocus.index.value]
+  if (!schedule) return false
+  openDetailSchedule(schedule, gridFocus.index.value)
   return true
 }
 
-function restoreFocus(key: string | null): void {
-  const target = key && actionExists(key) ? key : actionExists('new') ? 'new' : null
-  focusedKey.value = target
-  focusShellRoot()
-}
+function moveFocus(dir: 'up' | 'down' | 'left' | 'right'): boolean {
+  dropNativeFocus()
+  if (zone.value === ZONE_CAT) {
+    if (dir === 'up') {
+      focusTabs()
+      return true
+    }
+    if (dir === 'down') {
+      zone.value = ZONE_TOOL
+      playSfx('move')
+      return true
+    }
+    const next = catIdx.value + (dir === 'left' ? -1 : 1)
+    if (next < 0 || next >= CATEGORIES.length) return false
+    catIdx.value = next
+    playSfx('move')
+    return true
+  }
+  if (zone.value === ZONE_TOOL) {
+    if (dir === 'up') {
+      zone.value = ZONE_CAT
+      playSfx('move')
+      return true
+    }
+    if (dir === 'down') {
+      zone.value = ZONE_GRID
+      clampGridFocus(0)
+      playSfx('move')
+      return true
+    }
+    const next = toolIdx.value + (dir === 'left' ? -1 : 1)
+    if (next < 0 || next >= toolbarCount.value) return false
+    toolIdx.value = next
+    playSfx('move')
+    return true
+  }
 
-function restoreAfterRemoval(removedKey: string | null, prevKeys: string[]): void {
-  focusShellRoot()
-  if (removedKey && actionExists(removedKey)) {
-    focusedKey.value = removedKey
-    return
+  const n = gridCount.value
+  if (dir === 'up') {
+    const next = spatialIndex(gridFocus.index.value, 'up', columns.value, n)
+    if (next === null) {
+      zone.value = ZONE_TOOL
+      playSfx('move')
+      return true
+    }
+    gridFocus.set(next)
+    return true
   }
-  const newKeys = focusRows.value.flat()
-  if (newKeys.length === 0) {
-    focusedKey.value = null
-    return
-  }
-  const index = removedKey ? prevKeys.indexOf(removedKey) : -1
-  const nextIndex = index >= 0 ? Math.min(index, newKeys.length - 1) : newKeys.length - 1
-  focusedKey.value = newKeys[nextIndex] ?? null
+  const next = spatialIndex(gridFocus.index.value, dir, columns.value, n)
+  if (next === null) return false
+  gridFocus.set(next)
+  return true
 }
 
 function back(): void {
@@ -616,7 +747,203 @@ function back(): void {
 }
 
 /* ══════════════════════════════════════════════
-   弹窗：发布/编辑表单、完成情况详情、取消/删除确认
+   翻页 / 跳页（对齐文章列表）
+   ══════════════════════════════════════════════ */
+
+const turnDir = ref<'' | 'next' | 'prev'>('')
+const bumping = ref(false)
+let turnTimer: number | null = null
+let bumpTimer: number | null = null
+
+function animateTurn(dir: 1 | -1): void {
+  if (!motionEnabled.value) return
+  turnDir.value = dir > 0 ? 'next' : 'prev'
+  if (turnTimer) window.clearTimeout(turnTimer)
+  turnTimer = window.setTimeout(() => (turnDir.value = ''), 300)
+}
+
+function bump(): void {
+  bumping.value = true
+  if (bumpTimer) window.clearTimeout(bumpTimer)
+  bumpTimer = window.setTimeout(() => (bumping.value = false), 380)
+}
+
+function goToPage(target: number, dir: 1 | -1): void {
+  if (target < 1 || target > pageCount.value) {
+    bump()
+    return
+  }
+  if (target === pageNumber.value && target === displayPage.value) return
+  playSfx('transition')
+  gridFocus.set(0, true)
+  pushView({ page: target })
+  animateTurn(dir)
+}
+
+function turn(dir: 1 | -1): void {
+  const target = displayPage.value + dir
+  if (target < 1 || target > pageCount.value) {
+    bump()
+    return
+  }
+  goToPage(target, dir)
+}
+
+function goPageNumber(n: number): void {
+  goToPage(n, n > displayPage.value ? 1 : -1)
+}
+
+const jumpOpen = ref(false)
+const jumpValue = ref('1')
+const jumpEl = ref<HTMLInputElement | null>(null)
+
+function openJump(): void {
+  if (jumpOpen.value) {
+    jumpEl.value?.focus()
+    jumpEl.value?.select()
+    return
+  }
+  jumpOpen.value = true
+  jumpValue.value = String(displayPage.value)
+  playSfx('confirm')
+  void nextTick(() => {
+    jumpEl.value?.focus()
+    jumpEl.value?.select()
+  })
+}
+
+function closeJump(): void {
+  jumpOpen.value = false
+}
+
+function submitJump(): void {
+  const target = jumpPageTarget(jumpValue.value, pageCount.value)
+  closeJump()
+  if (target === null) {
+    bump()
+    return
+  }
+  if (target === pageNumber.value) return
+  goToPage(target, target >= displayPage.value ? 1 : -1)
+}
+
+/* ══════════════════════════════════════════════
+   动作：切分类 / 切筛选 / 增删改
+   ══════════════════════════════════════════════ */
+
+function selectCategory(next: Category): void {
+  if (next === category.value) {
+    if (activeState.value === 'error') retryCurrent()
+    return
+  }
+  playSfx('confirm')
+  actionError.value = ''
+  actionNote.value = ''
+  closeJump()
+  pushView({ cat: next, status: 'all', page: 1 })
+}
+
+function selectFilter(next: TaskFilterValue): void {
+  if (next === currentFilter.value) {
+    if (activeState.value === 'error') retryCurrent()
+    return
+  }
+  playSfx('confirm')
+  actionError.value = ''
+  actionNote.value = ''
+  closeJump()
+  pushView({ status: next, page: 1 })
+}
+
+function replaceTask(saved: Task): void {
+  const index = tasks.value.findIndex((item) => item.id === saved.id)
+  if (index < 0) return
+  const next = tasks.value.slice()
+  next[index] = saved
+  tasks.value = next
+  tasksState.value = next.length ? 'ready' : 'empty'
+}
+
+function removeTaskRow(id: string): void {
+  tasks.value = tasks.value.filter((item) => item.id !== id)
+  tasksTotal.value = Math.max(0, tasksTotal.value - 1)
+  tasksState.value = tasks.value.length ? 'ready' : 'empty'
+}
+
+function applyCancelledTask(saved: Task): void {
+  const index = tasks.value.findIndex((item) => item.id === saved.id)
+  if (index < 0) return
+  const matches = currentFilter.value === 'all' || currentFilter.value === saved.status
+  if (matches) {
+    const next = tasks.value.slice()
+    next[index] = saved
+    tasks.value = next
+    tasksState.value = next.length ? 'ready' : 'empty'
+  } else {
+    removeTaskRow(saved.id)
+  }
+}
+
+function replaceSchedule(saved: TaskSchedule): void {
+  const index = schedules.value.findIndex((item) => item.id === saved.id)
+  if (index < 0) return
+  const next = schedules.value.slice()
+  next[index] = saved
+  schedules.value = next
+  schedulesState.value = next.length ? 'ready' : 'empty'
+}
+
+function removeScheduleRow(id: string): void {
+  schedules.value = schedules.value.filter((item) => item.id !== id)
+  schedulesTotal.value = Math.max(0, schedulesTotal.value - 1)
+  schedulesState.value = schedules.value.length ? 'ready' : 'empty'
+}
+
+function scheduleMatchesFilter(schedule: TaskSchedule): boolean {
+  return (
+    currentFilter.value === 'all' ||
+    (currentFilter.value === 'enabled' && schedule.enabled) ||
+    (currentFilter.value === 'disabled' && !schedule.enabled)
+  )
+}
+
+function applySavedSchedule(saved: TaskSchedule): void {
+  if (scheduleMatchesFilter(saved)) replaceSchedule(saved)
+  else removeScheduleRow(saved.id)
+}
+
+/** 列表就地变更后的收敛：焦点夹回有效范围；当前页越界时 replace 到末页 */
+function afterListMutation(): void {
+  clampGridFocus()
+  const pages = pageCount.value
+  if (pageNumber.value > pages) replaceView({ page: pages })
+}
+
+async function toggleSchedule(schedule: TaskSchedule, index: number): Promise<void> {
+  if (togglingId.value === schedule.id) return
+  togglingId.value = schedule.id
+  actionError.value = ''
+  actionNote.value = ''
+  returnFocus.value = { zone: ZONE_GRID, index }
+  try {
+    const saved = await updateTaskSchedule(
+      schedule.id,
+      scheduleTogglePayload(schedule, !schedule.enabled),
+    )
+    applySavedSchedule(saved)
+    actionNote.value = `已${saved.enabled ? '启用' : '停用'}「${saved.title}」`
+    restoreReturn()
+    afterListMutation()
+  } catch (error) {
+    actionError.value = detailOf(error)
+    restoreReturn()
+  } finally {
+    togglingId.value = null
+  }
+}
+
+/* ══════════════════════════════════════════════
+   弹窗：发布/编辑表单、任务/排程详情、取消/删除确认
    ══════════════════════════════════════════════ */
 
 const formOpen = ref(false)
@@ -628,7 +955,10 @@ const saving = ref(false)
 const titleInput = ref<HTMLInputElement | null>(null)
 const formEl = ref<HTMLFormElement | null>(null)
 
-const detailTask = ref<Task | null>(null)
+type DetailTarget =
+  | { kind: 'task'; task: Task; index: number }
+  | { kind: 'schedule'; schedule: TaskSchedule; index: number }
+const detailTarget = ref<DetailTarget | null>(null)
 const detailCloseEl = ref<HTMLButtonElement | null>(null)
 let detailSeq = 0
 
@@ -647,7 +977,6 @@ interface ConfirmState {
   title: string
   body: string
   confirmLabel: string
-  returnKey: string
 }
 const confirmState = ref<ConfirmState | null>(null)
 const confirmBusy = ref(false)
@@ -657,15 +986,9 @@ const confirmOkEl = ref<HTMLButtonElement | null>(null)
 
 const togglingId = ref<string | null>(null)
 
-const modalReturnKey = ref<string | null>(null)
-
 const anyModalOpen = computed(
-  () => formOpen.value || detailTask.value !== null || confirmState.value !== null,
+  () => formOpen.value || detailTarget.value !== null || confirmState.value !== null,
 )
-
-watch(anyModalOpen, (open) => {
-  pageModalOpen.value = open
-})
 
 const formTitle = computed(() => {
   if (formTarget.value === 'task') return editingId.value ? '编辑任务' : '发布任务'
@@ -702,33 +1025,35 @@ const requirementLimitLabel = computed(() =>
 
 function openFormModal(): void {
   formError.value = ''
-  focusedKey.value = null
   formOpen.value = true
   playSfx('confirm')
   void nextTick(() => titleInput.value?.focus())
 }
 
 function openCreate(): void {
+  closeJump()
+  returnFocus.value = currentReturn()
   formTarget.value = category.value === 'tasks' ? 'task' : category.value
   editingId.value = null
   Object.assign(form, emptyTaskForm())
-  modalReturnKey.value = focusedKey.value ?? 'new'
   openFormModal()
 }
 
-function openEditTask(task: Task): void {
+function openEditTask(task: Task, index: number): void {
+  closeJump()
+  returnFocus.value = { zone: ZONE_GRID, index }
   formTarget.value = 'task'
   editingId.value = task.id
   Object.assign(form, formFromTask(task))
-  modalReturnKey.value = `task:edit:${task.id}`
   openFormModal()
 }
 
-function openEditSchedule(schedule: TaskSchedule): void {
+function openEditSchedule(schedule: TaskSchedule, index: number): void {
+  closeJump()
+  returnFocus.value = { zone: ZONE_GRID, index }
   formTarget.value = schedule.kind
   editingId.value = schedule.id
   Object.assign(form, formFromSchedule(schedule))
-  modalReturnKey.value = `sched:edit:${schedule.id}`
   openFormModal()
 }
 
@@ -736,27 +1061,36 @@ function closeForm(): void {
   if (!formOpen.value || saving.value) return
   formOpen.value = false
   formError.value = ''
-  restoreFocus(modalReturnKey.value)
+  restoreReturn()
 }
 
-function finishFormClose(returnKey: string): void {
+function closeFormAfterSave(): void {
   formOpen.value = false
   formError.value = ''
-  modalReturnKey.value = returnKey
-  restoreFocus(returnKey)
+  restoreReturn()
 }
 
-function openDetail(task: Task, returnKey: string): void {
+/** 新建成功后回到第一页/全部筛选（URL 跟着写，走 push；已在默认视图则就地重读） */
+function reloadAfterCreate(): void {
+  closeFormAfterSave()
+  if (currentFilter.value !== 'all' || pageNumber.value !== 1) {
+    pushView({ cat: category.value, status: 'all', page: 1 })
+  } else {
+    syncAndLoad()
+  }
+}
+
+function openDetailTask(task: Task, index: number): void {
+  closeJump()
+  returnFocus.value = { zone: ZONE_GRID, index }
   const seq = ++detailSeq
-  detailTask.value = task
+  detailTarget.value = { kind: 'task', task, index }
   detailPosts.value = (task.submitted_post_ids ?? []).map((id) => ({
     id,
     state: 'loading',
     title: '',
     error: '',
   }))
-  modalReturnKey.value = returnKey
-  focusedKey.value = null
   playSfx('confirm')
   void nextTick(() => detailCloseEl.value?.focus())
   for (const entry of detailPosts.value) {
@@ -775,20 +1109,65 @@ function openDetail(task: Task, returnKey: string): void {
   }
 }
 
-function closeDetail(): void {
-  if (!detailTask.value) return
-  const key = modalReturnKey.value
+function openDetailSchedule(schedule: TaskSchedule, index: number): void {
+  closeJump()
+  returnFocus.value = { zone: ZONE_GRID, index }
   detailSeq += 1
-  detailTask.value = null
+  detailTarget.value = { kind: 'schedule', schedule, index }
   detailPosts.value = []
-  restoreFocus(key)
+  playSfx('confirm')
+  void nextTick(() => detailCloseEl.value?.focus())
+}
+
+function closeDetail(): void {
+  if (!detailTarget.value) return
+  detailSeq += 1
+  detailTarget.value = null
+  detailPosts.value = []
+  restoreReturn()
+}
+
+function performTaskAction(task: Task, kind: ActionDef['kind'], index: number): void {
+  if (kind === 'view') openDetailTask(task, index)
+  else if (kind === 'edit') openEditTask(task, index)
+  else if (kind === 'cancel') askCancelTask(task, index)
+  else askDeleteTask(task, index)
+}
+
+function performScheduleAction(
+  schedule: TaskSchedule,
+  kind: ScheduleActionDef['kind'],
+  index: number,
+): void {
+  if (kind === 'view') openDetailSchedule(schedule, index)
+  else if (kind === 'edit') openEditSchedule(schedule, index)
+  else if (kind === 'toggle') void toggleSchedule(schedule, index)
+  else askDeleteSchedule(schedule, index)
+}
+
+function runTaskDetailAction(kind: 'edit' | 'cancel' | 'delete'): void {
+  const target = detailTarget.value
+  if (!target || target.kind !== 'task') return
+  detailSeq += 1
+  detailTarget.value = null
+  detailPosts.value = []
+  performTaskAction(target.task, kind, target.index)
+}
+
+function runScheduleDetailAction(kind: 'edit' | 'toggle' | 'delete'): void {
+  const target = detailTarget.value
+  if (!target || target.kind !== 'schedule') return
+  detailSeq += 1
+  detailTarget.value = null
+  detailPosts.value = []
+  performScheduleAction(target.schedule, kind, target.index)
 }
 
 function openConfirm(state: ConfirmState): void {
+  closeJump()
   confirmState.value = state
   confirmBusy.value = false
   confirmFocus.value = 0
-  focusedKey.value = null
   actionError.value = ''
   actionNote.value = ''
   playSfx('confirm')
@@ -797,134 +1176,45 @@ function openConfirm(state: ConfirmState): void {
 
 function closeConfirm(): void {
   if (!confirmState.value || confirmBusy.value) return
-  const key = confirmState.value.returnKey
   confirmState.value = null
   confirmFocus.value = 0
-  restoreFocus(key)
+  restoreReturn()
 }
 
-function askCancelTask(task: Task): void {
+function askCancelTask(task: Task, index: number): void {
+  returnFocus.value = { zone: ZONE_GRID, index }
   openConfirm({
     kind: 'cancel-task',
     targetId: task.id,
     title: `取消任务「${task.title}」？`,
-    body: task.status === 'in_progress'
-      ? '接取者正在进行这条任务；取消后状态变为「已取消」，不可恢复。'
-      : '任务当前为待接取；取消后状态变为「已取消」，不可恢复。',
+    body:
+      task.status === 'in_progress'
+        ? '接取者正在进行这条任务；取消后状态变为「已取消」，不可恢复。'
+        : '任务当前为待接取；取消后状态变为「已取消」，不可恢复。',
     confirmLabel: '确认取消',
-    returnKey: `task:cancel:${task.id}`,
   })
 }
 
-function askDeleteTask(task: Task): void {
+function askDeleteTask(task: Task, index: number): void {
+  returnFocus.value = { zone: ZONE_GRID, index }
   openConfirm({
     kind: 'delete-task',
     targetId: task.id,
     title: `删除任务「${task.title}」？`,
     body: '删除后不可恢复；仅「待接取」且不是由定时/周期任务生成的任务可删除。',
     confirmLabel: '确认删除',
-    returnKey: `task:delete:${task.id}`,
   })
 }
 
-function askDeleteSchedule(schedule: TaskSchedule): void {
+function askDeleteSchedule(schedule: TaskSchedule, index: number): void {
+  returnFocus.value = { zone: ZONE_GRID, index }
   openConfirm({
     kind: 'delete-schedule',
     targetId: schedule.id,
     title: `删除${schedule.kind === 'once' ? '定时任务' : '周期任务'}「${schedule.title}」？`,
     body: '仅未生成过任务的排程可删除；删除后不可恢复（已生成过任务的请改用停用）。',
     confirmLabel: '确认删除',
-    returnKey: `sched:delete:${schedule.id}`,
   })
-}
-
-/* ══════════════════════════════════════════════
-   写操作与列表就地更新
-   ══════════════════════════════════════════════ */
-
-function replaceTask(saved: Task): void {
-  const index = tasks.value.findIndex((item) => item.id === saved.id)
-  if (index < 0) return
-  const next = tasks.value.slice()
-  next[index] = saved
-  tasks.value = next
-  tasksState.value = next.length ? 'ready' : 'empty'
-}
-
-function removeTaskRow(id: string): void {
-  tasks.value = tasks.value.filter((item) => item.id !== id)
-  tasksTotal.value = Math.max(0, tasksTotal.value - 1)
-  tasksState.value = tasks.value.length ? 'ready' : 'empty'
-  if (tasks.value.length === 0 && taskPage.value > 1) {
-    void loadTasks(taskPage.value - 1)
-  }
-}
-
-function applyCancelledTask(saved: Task): void {
-  const index = tasks.value.findIndex((item) => item.id === saved.id)
-  if (index < 0) return
-  const matches = taskFilter.value === 'all' || taskFilter.value === saved.status
-  if (matches) {
-    const next = tasks.value.slice()
-    next[index] = saved
-    tasks.value = next
-    tasksState.value = next.length ? 'ready' : 'empty'
-  } else {
-    removeTaskRow(saved.id)
-  }
-}
-
-function replaceSchedule(saved: TaskSchedule): void {
-  const index = schedules.value.findIndex((item) => item.id === saved.id)
-  if (index < 0) return
-  const next = schedules.value.slice()
-  next[index] = saved
-  schedules.value = next
-  schedulesState.value = next.length ? 'ready' : 'empty'
-}
-
-function removeScheduleRow(id: string): void {
-  schedules.value = schedules.value.filter((item) => item.id !== id)
-  schedulesTotal.value = Math.max(0, schedulesTotal.value - 1)
-  schedulesState.value = schedules.value.length ? 'ready' : 'empty'
-  if (schedules.value.length === 0 && schedulePage.value > 1) {
-    void loadSchedules(schedulePage.value - 1)
-  }
-}
-
-function applySavedSchedule(saved: TaskSchedule): void {
-  const index = schedules.value.findIndex((item) => item.id === saved.id)
-  if (index < 0) return
-  const matches =
-    scheduleFilter.value === 'all' ||
-    (scheduleFilter.value === 'enabled' && saved.enabled) ||
-    (scheduleFilter.value === 'disabled' && !saved.enabled)
-  if (matches) {
-    replaceSchedule(saved)
-  } else {
-    removeScheduleRow(saved.id)
-  }
-}
-
-async function toggleSchedule(schedule: TaskSchedule): Promise<void> {
-  if (togglingId.value === schedule.id) return
-  togglingId.value = schedule.id
-  actionError.value = ''
-  actionNote.value = ''
-  const prevKeys = focusRows.value.flat()
-  const returnKey = focusedKey.value ?? `sched:toggle:${schedule.id}`
-  try {
-    const saved = await updateTaskSchedule(schedule.id, scheduleTogglePayload(schedule, !schedule.enabled))
-    applySavedSchedule(saved)
-    actionNote.value = `已${saved.enabled ? '启用' : '停用'}「${saved.title}」`
-    if (focusedKey.value && !actionExists(focusedKey.value)) {
-      restoreAfterRemoval(returnKey, prevKeys)
-    }
-  } catch (error) {
-    actionError.value = detailOf(error)
-  } finally {
-    togglingId.value = null
-  }
 }
 
 async function confirmAction(): Promise<void> {
@@ -933,7 +1223,6 @@ async function confirmAction(): Promise<void> {
   confirmBusy.value = true
   actionError.value = ''
   actionNote.value = ''
-  const prevKeys = focusRows.value.flat()
   try {
     if (state.kind === 'delete-task') {
       const target = tasks.value.find((item) => item.id === state.targetId)
@@ -953,13 +1242,14 @@ async function confirmAction(): Promise<void> {
     confirmState.value = null
     confirmFocus.value = 0
     confirmBusy.value = false
-    restoreAfterRemoval(state.returnKey, prevKeys)
+    restoreReturn()
+    afterListMutation()
   } catch (error) {
     actionError.value = detailOf(error)
     confirmState.value = null
     confirmFocus.value = 0
     confirmBusy.value = false
-    restoreAfterRemoval(state.returnKey, prevKeys)
+    restoreReturn()
   }
 }
 
@@ -1000,14 +1290,12 @@ async function submitForm(): Promise<void> {
         const saved = await updateTask(id, taskPayload)
         replaceTask(saved)
         actionNote.value = `已保存任务「${saved.title}」`
-        finishFormClose(`task:edit:${id}`)
+        closeFormAfterSave()
+        afterListMutation()
       } else {
         const saved = await createTask(taskPayload)
         actionNote.value = `已发布任务「${saved.title}」`
-        finishFormClose('new')
-        taskFilter.value = 'all'
-        taskPage.value = 1
-        await loadTasks(1)
+        reloadAfterCreate()
       }
     } else if (schedulePayload) {
       const kind: ScheduleKind = target === 'periodic' ? 'periodic' : 'once'
@@ -1017,14 +1305,12 @@ async function submitForm(): Promise<void> {
         const saved = await updateTaskSchedule(id, schedulePayload)
         applySavedSchedule(saved)
         actionNote.value = `已保存${label}「${saved.title}」`
-        finishFormClose(`sched:edit:${id}`)
+        closeFormAfterSave()
+        afterListMutation()
       } else {
         const saved = await createTaskSchedule(schedulePayload)
         actionNote.value = `已创建${label}「${saved.title}」`
-        finishFormClose('new')
-        scheduleFilter.value = 'all'
-        schedulePage.value = 1
-        await loadSchedules(1)
+        reloadAfterCreate()
       }
     }
   } catch (error) {
@@ -1081,54 +1367,8 @@ async function removeRequirement(index: number): Promise<void> {
 }
 
 /* ══════════════════════════════════════════════
-   动作派发与按键
+   模态按键与全局按键
    ══════════════════════════════════════════════ */
-
-function runAction(key: string): void {
-  if (key.startsWith('cat:')) {
-    selectCategory(key.slice(4) as Category)
-    return
-  }
-  if (key.startsWith('filter:')) {
-    setFilter(key.slice(7))
-    return
-  }
-  if (key === 'new') {
-    openCreate()
-    return
-  }
-  if (key === 'retry') {
-    retryCurrent()
-    return
-  }
-  if (key === 'pager:prev') {
-    void turnPage(-1)
-    return
-  }
-  if (key === 'pager:next') {
-    void turnPage(1)
-    return
-  }
-  const parts = key.split(':')
-  if (parts.length !== 3) return
-  const [scope, action, id] = parts as [string, string, string]
-  if (scope === 'task') {
-    const task = tasks.value.find((item) => item.id === id)
-    if (!task) return
-    if (action === 'view') openDetail(task, key)
-    else if (action === 'edit') openEditTask(task)
-    else if (action === 'cancel') askCancelTask(task)
-    else if (action === 'delete') askDeleteTask(task)
-    return
-  }
-  if (scope === 'sched') {
-    const schedule = schedules.value.find((item) => item.id === id)
-    if (!schedule) return
-    if (action === 'edit') openEditSchedule(schedule)
-    else if (action === 'toggle') void toggleSchedule(schedule)
-    else if (action === 'delete') askDeleteSchedule(schedule)
-  }
-}
 
 function focusConfirmButton(index: number): void {
   confirmFocus.value = index
@@ -1181,78 +1421,118 @@ function confirmModalPad(a: PadAction): boolean {
 
 const off = onPad((a) => {
   if (formOpen.value) return formModalPad(a)
-  if (detailTask.value) return detailModalPad(a)
+  if (detailTarget.value) return detailModalPad(a)
   if (confirmState.value) return confirmModalPad(a)
 
+  if (a === 'pagePrev') {
+    turn(-1)
+    return true
+  }
+  if (a === 'pageNext') {
+    turn(1)
+    return true
+  }
+  if (a === 'jump') {
+    openJump()
+    return true
+  }
   if (a === 'back') {
     back()
     return true
   }
-  if (a === 'cancel') return false
-
+  if (a === 'cancel') {
+    if (jumpOpen.value) {
+      closeJump()
+      return true
+    }
+    return false
+  }
   if (a === 'confirm') {
     if (nativeOwnsEnter()) return false
-    const key = focusedKey.value
-    if (!key || !actionExists(key)) return false
-    runAction(key)
-    return true
+    return activateFocused()
   }
-
   if (a === 'up' || a === 'down' || a === 'left' || a === 'right') {
     return moveFocus(a)
   }
-
   return false
 })
-onUnmounted(() => {
-  off()
-  stop()
-  pageModalOpen.value = false
+
+watch(anyModalOpen, (open) => {
+  pageModalOpen.value = open
 })
 
-/* ══════════════════════════════════════════════
-   启动加载（仅超管；身份异步到齐后补一次）
-   ══════════════════════════════════════════════ */
+watch(
+  [category, currentFilter, () => filterOptions.value.length],
+  syncIndicesFromQuery,
+  { immediate: true },
+)
 
-let started = false
-
-function start(): void {
-  if (started) return
-  started = true
-  void loadTasks(1)
-  void loadAssignableUsers()
-  void loadGroupsOptions()
-  void loadTagsOptions()
-}
-
-onMounted(() => {
-  scrollScreenTop()
-  if (auth.isSuperuser) start()
+watch(gridCount, () => {
+  clampGridFocus()
 })
+
+watch(
+  [ready, () => auth.isSuperuser, () => route.fullPath, pageSize],
+  () => {
+    if (!ready.value || !auth.isSuperuser) return
+    if (measureLayout()) return
+    syncAndLoad()
+  },
+  { flush: 'post' },
+)
+
+watch(
+  listArea,
+  (el) => {
+    resizeObserver?.disconnect()
+    resizeObserver = null
+    if (!el || typeof ResizeObserver === 'undefined') return
+    resizeObserver = new ResizeObserver(() => {
+      scheduleMeasure()
+    })
+    resizeObserver.observe(el)
+    if (ready.value && auth.isSuperuser) measureLayout()
+  },
+  { flush: 'post' },
+)
 
 watch(
   () => auth.isSuperuser,
   (isSuper) => {
-    if (isSuper) start()
+    if (isSuper) ensureOptions()
   },
 )
 
-/* ══════════════════════════════════════════════
-   模板用派生
-   ══════════════════════════════════════════════ */
+onMounted(() => {
+  scrollScreenTop()
+  window.addEventListener('resize', onWindowResize)
+  measureLayout()
+  ready.value = true
+  if (auth.isSuperuser) ensureOptions()
+})
 
-const detailStatusText = computed(() =>
-  detailTask.value ? statusLabel(detailTask.value.status) : '',
-)
+onUnmounted(() => {
+  off()
+  stop()
+  window.removeEventListener('resize', onWindowResize)
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  if (turnTimer) window.clearTimeout(turnTimer)
+  if (bumpTimer) window.clearTimeout(bumpTimer)
+  if (measureTimer) window.clearTimeout(measureTimer)
+  pageModalOpen.value = false
+})
 </script>
 
 <template>
   <div class="tasks-view" data-testid="tasks-page">
     <SceneHead title="任务板 · TASKS" :clock="clock">
-      <span v-if="auth.isSuperuser" class="px">{{ summaryText }}</span>
+      <span v-if="auth.isSuperuser" class="range hint" data-testid="tasks-range">
+        共 {{ rangeText }}
+      </span>
     </SceneHead>
 
-    <h1 class="page-title px px-36 px-display">任务板</h1>
+    <h1 class="page-title px px-24 px-display">任务板</h1>
 
     <div v-if="!auth.isSuperuser" class="state px" data-testid="tasks-denied">
       <p class="state-title">仅超管可见</p>
@@ -1264,16 +1544,15 @@ const detailStatusText = computed(() =>
     <template v-else>
       <div class="cat-row" role="group" aria-label="任务板分类">
         <button
-          v-for="item in CATEGORIES"
+          v-for="(item, i) in CATEGORIES"
           :key="item.id"
           type="button"
           class="cat-btn focusable"
-          :class="{ on: category === item.id, 'is-focused': focusedKey === `cat:${item.id}` }"
+          :class="{ on: category === item.id, 'is-focused': zone === 0 && catIdx === i }"
           :data-testid="`tasks-cat-${item.id}`"
           :aria-pressed="category === item.id"
-          @mouseenter="hoverAction(`cat:${item.id}`)"
-          @focus="onControlFocus(`cat:${item.id}`)"
-          @click="clickAction(`cat:${item.id}`)"
+          @mouseenter="hoverCat(i)"
+          @click="clickCat(i)"
         >
           <span class="cat-en px">{{ item.en }}</span>
           <span class="cat-cn">{{ item.label }}</span>
@@ -1283,19 +1562,18 @@ const detailStatusText = computed(() =>
       <div class="toolbar">
         <div class="filter-row" role="group" aria-label="筛选">
           <button
-            v-for="item in filterOptions"
+            v-for="(item, i) in filterOptions"
             :key="item.value"
             type="button"
             class="fchip focusable mini"
             :class="{
               on: currentFilter === item.value,
-              'is-focused': focusedKey === `filter:${item.value}`,
+              'is-focused': zone === 1 && toolIdx === i,
             }"
             :data-testid="`filter-${item.value}`"
             :aria-pressed="currentFilter === item.value"
-            @mouseenter="hoverAction(`filter:${item.value}`)"
-            @focus="onControlFocus(`filter:${item.value}`)"
-            @click="clickAction(`filter:${item.value}`)"
+            @mouseenter="hoverTool(i)"
+            @click="clickTool(i)"
           >
             {{ item.label }}
           </button>
@@ -1304,321 +1582,326 @@ const detailStatusText = computed(() =>
           type="button"
           class="btn focusable primary"
           data-testid="tasks-new"
-          :class="{ 'is-focused': focusedKey === 'new' }"
-          @mouseenter="hoverAction('new')"
-          @focus="onControlFocus('new')"
-          @click="clickAction('new')"
+          :class="{ 'is-focused': zone === 1 && toolIdx === filterOptions.length }"
+          @mouseenter="hoverTool(filterOptions.length)"
+          @click="clickTool(filterOptions.length)"
         >
           ＋ {{ newLabel }}
         </button>
       </div>
 
-      <p v-if="actionError" class="err" role="alert" data-testid="tasks-action-error">
-        ✕ {{ actionError }}
-      </p>
-      <p v-else-if="actionNote" class="note" role="status" data-testid="tasks-action-note">
-        ✓ {{ actionNote }}
-      </p>
+      <div class="status-line" data-testid="tasks-status-line">
+        <p v-if="actionError" class="err" role="alert" data-testid="tasks-action-error">
+          ✕ {{ actionError }}
+        </p>
+        <p v-else-if="actionNote" class="note" role="status" data-testid="tasks-action-note">
+          ✓ {{ actionNote }}
+        </p>
+      </div>
 
-      <!-- 任务分类 -->
-      <section v-if="category === 'tasks'" class="list-sec" data-testid="tasks-list">
-        <div v-if="tasksState === 'loading'" class="state px" data-testid="tasks-loading">
-          <span class="blink">▌</span> 读取任务 …
-        </div>
-
-        <div v-else-if="tasksState === 'error'" class="state px" data-testid="tasks-error">
-          <p class="state-title">任务读取失败。</p>
-          <p class="state-hint hint" data-testid="tasks-error-detail">{{ tasksError }}</p>
-          <button
-            type="button"
-            class="btn focusable"
-            data-testid="tasks-retry"
-            :class="{ 'is-focused': focusedKey === 'retry' }"
-            @mouseenter="hoverAction('retry')"
-            @focus="onControlFocus('retry')"
-            @click="clickAction('retry')"
-          >
-            重新读取
-          </button>
-        </div>
-
-        <div v-else-if="tasksState === 'empty'" class="state px" data-testid="tasks-empty">
-          <p class="state-title">还没有符合条件的任务。</p>
-          <p class="state-hint hint">
-            换一个筛选，或点「发布任务」创建普通任务；定时与周期排程到点也会在这里生成任务。
-          </p>
-        </div>
-
-        <div v-else class="card-list" data-testid="tasks-cards">
-          <article
-            v-for="task in tasks"
-            :key="task.id"
-            class="card"
-            data-testid="task-card"
-            :data-task-id="task.id"
-          >
-            <div class="card-head">
-              <h2 class="card-title">{{ task.title }}</h2>
-              <span
-                class="badge px"
-                :class="`status-${task.status}`"
-                data-testid="task-status"
-                :data-status="task.status"
-              >
-                {{ statusLabel(task.status) }}
-              </span>
-            </div>
-
-            <div class="card-meta px hint">
-              <span>发布者：{{ publisherText(task) }}</span>
-              <span>接取者：{{ claimerText(task) }}</span>
-              <span>创建：{{ formatDateTime(task.created_at) }}</span>
-              <span v-if="task.schedule_id">排程生成：{{ task.schedule_id }}</span>
-            </div>
-
-            <p class="card-desc read">{{ task.description }}</p>
-
-            <div class="card-meta px hint">
-              <span>指定文章：{{ postCountLabel(task.target_post_count) }}</span>
-              <span>分组：{{ groupLabel(task.target_group_id, task.target_group_name) }}</span>
-              <span>公共标签：{{ tagsLabel(task.target_tags) }}</span>
-              <span>单篇要求：{{ (task.post_requirements ?? []).length }} 条</span>
-              <span>可接取：{{ assigneesLabel(task.allowed_user_ids) }}</span>
-            </div>
-
-            <p v-if="task.progress" class="card-progress read">
-              进度：{{ task.progress }}
-            </p>
-            <p v-if="(task.submitted_post_ids ?? []).length" class="card-progress read">
-              已提交文章：{{ (task.submitted_post_ids ?? []).length }} 篇
-            </p>
-
-            <div class="card-actions">
-              <button
-                v-for="action in taskActions(task)"
-                :key="action.kind"
-                type="button"
-                class="btn mini focusable"
-                :class="{
-                  danger: action.kind === 'delete' || action.kind === 'cancel',
-                  'is-focused': focusedKey === `task:${action.kind}:${task.id}`,
-                }"
-                :data-testid="`task-${action.kind}`"
-                :data-task-action="action.kind"
-                @mouseenter="hoverAction(`task:${action.kind}:${task.id}`)"
-                @focus="onControlFocus(`task:${action.kind}:${task.id}`)"
-                @click="clickAction(`task:${action.kind}:${task.id}`)"
-              >
-                {{ action.label }}
-              </button>
-            </div>
-          </article>
-        </div>
-
-        <nav
-          v-if="tasksState === 'ready' && tasksPageCount > 1"
-          class="pager px"
-          aria-label="任务分页"
-          data-testid="tasks-pager"
-        >
-          <button
-            v-if="taskPage > 1"
-            type="button"
-            class="btn mini focusable"
-            data-testid="tasks-page-prev"
-            :class="{ 'is-focused': focusedKey === 'pager:prev' }"
-            @mouseenter="hoverAction('pager:prev')"
-            @focus="onControlFocus('pager:prev')"
-            @click="clickAction('pager:prev')"
-          >
-            ◀ 上一页
-          </button>
-          <span class="pager-info" data-testid="tasks-page-info">
-            PAGE {{ taskPage }} / {{ tasksPageCount }}
-          </span>
-          <button
-            v-if="taskPage < tasksPageCount"
-            type="button"
-            class="btn mini focusable"
-            data-testid="tasks-page-next"
-            :class="{ 'is-focused': focusedKey === 'pager:next' }"
-            @mouseenter="hoverAction('pager:next')"
-            @focus="onControlFocus('pager:next')"
-            @click="clickAction('pager:next')"
-          >
-            下一页 ▶
-          </button>
-        </nav>
-      </section>
-
-      <!-- 定时任务 / 周期任务 -->
-      <section
-        v-else
-        class="list-sec"
-        data-testid="schedules-list"
-        :data-kind="scheduleKind"
+      <div
+        ref="listArea"
+        class="list-area"
+        data-testid="tasks-list-area"
+        :data-page-size="pageSize"
+        :data-columns="columns"
       >
-        <div v-if="schedulesState === 'loading'" class="state px" data-testid="schedules-loading">
-          <span class="blink">▌</span> 读取{{ category === 'once' ? '定时任务' : '周期任务' }} …
-        </div>
+        <!-- 任务分类 -->
+        <section v-if="category === 'tasks'" class="list-sec" data-testid="tasks-list">
+          <div v-if="tasksState === 'loading'" class="state px" data-testid="tasks-loading">
+            <span class="blink">▌</span> 读取任务 …
+          </div>
 
-        <div v-else-if="schedulesState === 'error'" class="state px" data-testid="schedules-error">
-          <p class="state-title">排程读取失败。</p>
-          <p class="state-hint hint" data-testid="schedules-error-detail">{{ schedulesError }}</p>
-          <button
-            type="button"
-            class="btn focusable"
-            data-testid="schedules-retry"
-            :class="{ 'is-focused': focusedKey === 'retry' }"
-            @mouseenter="hoverAction('retry')"
-            @focus="onControlFocus('retry')"
-            @click="clickAction('retry')"
+          <div v-else-if="tasksState === 'error'" class="state px" data-testid="tasks-error">
+            <p class="state-title">任务读取失败。</p>
+            <p class="state-hint hint" data-testid="tasks-error-detail">{{ tasksError }}</p>
+            <button
+              type="button"
+              class="btn focusable"
+              data-testid="tasks-retry"
+              :class="{ 'is-focused': zone === 2 && gridFocus.index.value === 0 }"
+              @mouseenter="hoverRetry"
+              @click="clickRetry"
+            >
+              重新读取
+            </button>
+          </div>
+
+          <div v-else-if="tasksState === 'empty'" class="state px" data-testid="tasks-empty">
+            <p class="state-title">还没有符合条件的任务。</p>
+            <p class="state-hint hint">
+              换一个筛选，或点「发布任务」创建普通任务；定时与周期排程到点也会在这里生成任务。
+            </p>
+          </div>
+
+          <div
+            v-else
+            class="grid"
+            :class="[turnDir ? `turn-${turnDir}` : '', bumping ? 'bump' : '']"
+            data-testid="tasks-cards"
           >
-            重新读取
-          </button>
-        </div>
+            <article
+              v-for="(task, i) in tasks"
+              :key="task.id"
+              class="card focusable"
+              data-testid="task-card"
+              :data-task-id="task.id"
+              :class="{ 'is-focused': zone === 2 && gridFocus.index.value === i }"
+              @mouseenter="hoverCard(i)"
+              @click="clickTaskCard(task, i)"
+            >
+              <div class="card-head">
+                <h2 class="card-title">{{ task.title }}</h2>
+                <span
+                  class="badge px"
+                  :class="`status-${task.status}`"
+                  data-testid="task-status"
+                  :data-status="task.status"
+                >
+                  {{ statusLabel(task.status) }}
+                </span>
+              </div>
+              <div class="card-meta px hint">
+                <span>发布者：{{ publisherText(task) }}</span>
+                <span>接取者：{{ claimerText(task) }}</span>
+                <span>创建：{{ formatDateTime(task.created_at) }}</span>
+              </div>
+              <p class="card-desc read" data-testid="task-desc">{{ task.description }}</p>
+              <div class="card-meta px hint">
+                <span>篇数：{{ postCountLabel(task.target_post_count) }}</span>
+                <span>分组：{{ groupLabel(task.target_group_id, task.target_group_name) }}</span>
+                <span>标签：{{ tagsLabel(task.target_tags) }}</span>
+                <span>要求：{{ (task.post_requirements ?? []).length }} 条</span>
+                <span>可接取：{{ assigneesLabel(task.allowed_user_ids) }}</span>
+              </div>
+              <div class="card-meta px hint">
+                <span v-if="task.schedule_id">排程：{{ task.schedule_id }}</span>
+                <span v-if="(task.submitted_post_ids ?? []).length">
+                  已提交 {{ (task.submitted_post_ids ?? []).length }} 篇
+                </span>
+                <span v-else>进度：{{ task.progress || '—' }}</span>
+              </div>
+              <div class="card-actions">
+                <button
+                  v-for="action in taskActions(task)"
+                  :key="action.kind"
+                  type="button"
+                  class="btn mini focusable"
+                  :class="{ danger: action.kind === 'delete' || action.kind === 'cancel' }"
+                  :data-testid="`task-${action.kind}`"
+                  :data-task-action="action.kind"
+                  @click.stop="clickTaskAction(task, action.kind, i)"
+                >
+                  {{ action.label }}
+                </button>
+              </div>
+            </article>
+          </div>
+        </section>
 
-        <div v-else-if="schedulesState === 'empty'" class="state px" data-testid="schedules-empty">
-          <p class="state-title">
-            还没有{{ category === 'once' ? '定时任务' : '周期任务' }}。
-          </p>
-          <p class="state-hint hint">
-            点「{{ newLabel }}」创建一条排程；到点会按模板生成普通任务。
-          </p>
-        </div>
-
-        <div v-else class="card-list" data-testid="schedules-cards">
-          <article
-            v-for="schedule in schedules"
-            :key="schedule.id"
-            class="card"
-            data-testid="schedule-card"
-            :data-schedule-id="schedule.id"
-            :data-schedule-kind="schedule.kind"
-          >
-            <div class="card-head">
-              <h2 class="card-title">{{ schedule.title }}</h2>
-              <span class="badge px" data-testid="schedule-kind">
-                {{ schedule.kind === 'once' ? '定时' : '周期' }}
-              </span>
-              <span
-                class="badge px"
-                :class="schedule.enabled ? 'status-open' : 'status-cancelled'"
-                data-testid="schedule-state"
-              >
-                {{ schedule.enabled ? '启用中' : '已停用' }}
-              </span>
-              <span
-                v-if="schedule.kind === 'once'"
-                class="badge px"
-                :class="scheduleTriggered(schedule) ? 'status-completed' : 'status-open'"
-                data-testid="schedule-triggered"
-              >
-                {{ scheduleTriggered(schedule) ? '已触发' : '未触发' }}
-              </span>
-            </div>
-
-            <div class="card-meta px hint">
-              <span>创建者：{{ schedule.created_by_username || schedule.created_by }}</span>
-              <span>创建：{{ formatDateTime(schedule.created_at) }}</span>
-              <span>周期：{{ periodText(schedule) }}</span>
-              <span v-if="schedule.kind === 'periodic'" data-testid="schedule-unique-state">
-                唯一性：{{ schedule.unique ? '开' : '关' }}
-              </span>
-            </div>
-
-            <p class="card-desc read">{{ schedule.description }}</p>
-
-            <div class="card-meta px hint">
-              <span>
-                {{ schedule.kind === 'once' ? '触发时间' : '首次触发' }}：{{
-                  formatDateTime(schedule.run_at)
-                }}
-              </span>
-              <span>
-                下次触发：<b class="px" data-testid="schedule-next-run">{{
-                  formatDateTime(schedule.next_run_at)
-                }}</b>
-              </span>
-              <span>
-                上次触发：<b class="px" data-testid="schedule-last-run">{{
-                  formatDateTime(schedule.last_run_at)
-                }}</b>
-              </span>
-              <span>
-                上次结果：<b class="px" data-testid="schedule-last-result">{{
-                  scheduleResultLabel(schedule.last_result)
-                }}</b>
-              </span>
-              <span v-if="schedule.last_task_id">上次任务：{{ schedule.last_task_id }}</span>
-            </div>
-
-            <div class="card-meta px hint">
-              <span>指定文章：{{ postCountLabel(schedule.target_post_count) }}</span>
-              <span>分组：{{ groupLabel(schedule.target_group_id) }}</span>
-              <span>公共标签：{{ tagsLabel(schedule.target_tags) }}</span>
-              <span>单篇要求：{{ (schedule.post_requirements ?? []).length }} 条</span>
-              <span>可接取：{{ assigneesLabel(schedule.allowed_user_ids) }}</span>
-            </div>
-
-            <div class="card-actions">
-              <button
-                v-for="action in scheduleActions(schedule)"
-                :key="action.kind"
-                type="button"
-                class="btn mini focusable"
-                :class="{
-                  danger: action.kind === 'delete',
-                  'is-focused': focusedKey === `sched:${action.kind}:${schedule.id}`,
-                }"
-                :data-testid="`schedule-${action.kind}`"
-                :data-schedule-action="action.kind"
-                :disabled="action.kind === 'toggle' && togglingId === schedule.id"
-                @mouseenter="hoverAction(`sched:${action.kind}:${schedule.id}`)"
-                @focus="onControlFocus(`sched:${action.kind}:${schedule.id}`)"
-                @click="clickAction(`sched:${action.kind}:${schedule.id}`)"
-              >
-                {{ action.kind === 'toggle' && togglingId === schedule.id ? '处理中…' : action.label }}
-              </button>
-            </div>
-          </article>
-        </div>
-
-        <nav
-          v-if="schedulesState === 'ready' && schedulesPageCount > 1"
-          class="pager px"
-          aria-label="排程分页"
-          data-testid="schedules-pager"
+        <!-- 定时任务 / 周期任务 -->
+        <section
+          v-else
+          class="list-sec"
+          data-testid="schedules-list"
+          :data-kind="scheduleKind"
         >
-          <button
-            v-if="schedulePage > 1"
-            type="button"
-            class="btn mini focusable"
-            data-testid="schedules-page-prev"
-            :class="{ 'is-focused': focusedKey === 'pager:prev' }"
-            @mouseenter="hoverAction('pager:prev')"
-            @focus="onControlFocus('pager:prev')"
-            @click="clickAction('pager:prev')"
+          <div v-if="schedulesState === 'loading'" class="state px" data-testid="schedules-loading">
+            <span class="blink">▌</span> 读取{{ category === 'once' ? '定时任务' : '周期任务' }} …
+          </div>
+
+          <div v-else-if="schedulesState === 'error'" class="state px" data-testid="schedules-error">
+            <p class="state-title">排程读取失败。</p>
+            <p class="state-hint hint" data-testid="schedules-error-detail">{{ schedulesError }}</p>
+            <button
+              type="button"
+              class="btn focusable"
+              data-testid="schedules-retry"
+              :class="{ 'is-focused': zone === 2 && gridFocus.index.value === 0 }"
+              @mouseenter="hoverRetry"
+              @click="clickRetry"
+            >
+              重新读取
+            </button>
+          </div>
+
+          <div v-else-if="schedulesState === 'empty'" class="state px" data-testid="schedules-empty">
+            <p class="state-title">
+              还没有{{ category === 'once' ? '定时任务' : '周期任务' }}。
+            </p>
+            <p class="state-hint hint">
+              点「{{ newLabel }}」创建一条排程；到点会按模板生成普通任务。
+            </p>
+          </div>
+
+          <div
+            v-else
+            class="grid"
+            :class="[turnDir ? `turn-${turnDir}` : '', bumping ? 'bump' : '']"
+            data-testid="schedules-cards"
           >
-            ◀ 上一页
+            <article
+              v-for="(schedule, i) in schedules"
+              :key="schedule.id"
+              class="card focusable"
+              data-testid="schedule-card"
+              :data-schedule-id="schedule.id"
+              :data-schedule-kind="schedule.kind"
+              :class="{ 'is-focused': zone === 2 && gridFocus.index.value === i }"
+              @mouseenter="hoverCard(i)"
+              @click="clickScheduleCard(schedule, i)"
+            >
+              <div class="card-head">
+                <h2 class="card-title">{{ schedule.title }}</h2>
+                <span class="badge px" data-testid="schedule-kind">
+                  {{ schedule.kind === 'once' ? '定时' : '周期' }}
+                </span>
+                <span
+                  class="badge px"
+                  :class="schedule.enabled ? 'status-open' : 'status-cancelled'"
+                  data-testid="schedule-state"
+                >
+                  {{ schedule.enabled ? '启用中' : '已停用' }}
+                </span>
+                <span
+                  v-if="schedule.kind === 'once'"
+                  class="badge px"
+                  :class="scheduleTriggered(schedule) ? 'status-completed' : 'status-open'"
+                  data-testid="schedule-triggered"
+                >
+                  {{ scheduleTriggered(schedule) ? '已触发' : '未触发' }}
+                </span>
+              </div>
+              <div class="card-meta px hint">
+                <span>创建者：{{ schedule.created_by_username || schedule.created_by }}</span>
+                <span>创建：{{ formatDateTime(schedule.created_at) }}</span>
+                <span>周期：{{ periodText(schedule) }}</span>
+                <span v-if="schedule.kind === 'periodic'" data-testid="schedule-unique-state">
+                  唯一性：{{ schedule.unique ? '开' : '关' }}
+                </span>
+              </div>
+              <p class="card-desc read" data-testid="schedule-desc">{{ schedule.description }}</p>
+              <div class="card-meta px hint">
+                <span>篇数：{{ postCountLabel(schedule.target_post_count) }}</span>
+                <span>分组：{{ groupLabel(schedule.target_group_id) }}</span>
+                <span>标签：{{ tagsLabel(schedule.target_tags) }}</span>
+                <span>要求：{{ (schedule.post_requirements ?? []).length }} 条</span>
+                <span>可接取：{{ assigneesLabel(schedule.allowed_user_ids) }}</span>
+              </div>
+              <div class="card-meta px hint">
+                <span>
+                  {{ schedule.kind === 'once' ? '触发时间' : '首次触发' }}：{{
+                    formatDateTime(schedule.run_at)
+                  }}
+                </span>
+                <span>
+                  下次：<b class="px" data-testid="schedule-next-run">{{
+                    formatDateTime(schedule.next_run_at)
+                  }}</b>
+                </span>
+                <span>
+                  上次：<b class="px" data-testid="schedule-last-run">{{
+                    formatDateTime(schedule.last_run_at)
+                  }}</b>
+                </span>
+                <span>
+                  结果：<b class="px" data-testid="schedule-last-result">{{
+                    scheduleResultLabel(schedule.last_result)
+                  }}</b>
+                </span>
+              </div>
+              <div class="card-actions">
+                <button
+                  v-for="action in scheduleActions(schedule)"
+                  :key="action.kind"
+                  type="button"
+                  class="btn mini focusable"
+                  :class="{ danger: action.kind === 'delete' }"
+                  :data-testid="`schedule-${action.kind}`"
+                  :data-schedule-action="action.kind"
+                  :disabled="action.kind === 'toggle' && togglingId === schedule.id"
+                  @click.stop="clickScheduleAction(schedule, action.kind, i)"
+                >
+                  {{
+                    action.kind === 'toggle' && togglingId === schedule.id
+                      ? '处理中…'
+                      : action.label
+                  }}
+                </button>
+              </div>
+            </article>
+          </div>
+        </section>
+      </div>
+
+      <!-- 固定翻页条：上一页 / 页码点 / PAGE x / y / 下一页 / 跳页 -->
+      <div class="foot sticky-foot px" data-testid="tasks-pager">
+        <button
+          class="pbtn focusable mini"
+          data-testid="pager-prev"
+          :disabled="displayPage <= 1"
+          @click="turn(-1)"
+        >
+          ◀ 上一页 (PgUp)
+        </button>
+
+        <span class="dots">
+          <i
+            v-for="n in pageCount"
+            :key="n"
+            class="dot focusable mini"
+            :class="{ on: n === displayPage }"
+            :data-testid="`page-dot-${n}`"
+            @click="goPageNumber(n)"
+          />
+        </span>
+
+        <span class="pcount" data-testid="tasks-page-info">
+          PAGE {{ displayPage }} / {{ pageCount }}
+        </span>
+
+        <button
+          class="pbtn focusable mini"
+          data-testid="pager-next"
+          :disabled="displayPage >= pageCount"
+          @click="turn(1)"
+        >
+          下一页 (PgDn) ▶
+        </button>
+
+        <span v-if="jumpOpen" class="jump" :class="{ bump: bumping }">
+          <label class="jump-cap px" for="tasks-jump-input">跳页</label>
+          <input
+            id="tasks-jump-input"
+            ref="jumpEl"
+            v-model="jumpValue"
+            class="jump-input"
+            data-testid="jump-input"
+            type="text"
+            inputmode="numeric"
+            spellcheck="false"
+            @keydown.enter.prevent="submitJump"
+            @keydown.esc.stop="closeJump"
+          />
+          <span class="jump-of px">/ {{ pageCount }}</span>
+          <button class="pbtn focusable mini" data-testid="jump-go" @click="submitJump">
+            跳转
           </button>
-          <span class="pager-info" data-testid="schedules-page-info">
-            PAGE {{ schedulePage }} / {{ schedulesPageCount }}
-          </span>
-          <button
-            v-if="schedulePage < schedulesPageCount"
-            type="button"
-            class="btn mini focusable"
-            data-testid="schedules-page-next"
-            :class="{ 'is-focused': focusedKey === 'pager:next' }"
-            @mouseenter="hoverAction('pager:next')"
-            @focus="onControlFocus('pager:next')"
-            @click="clickAction('pager:next')"
-          >
-            下一页 ▶
-          </button>
-        </nav>
-      </section>
+        </span>
+        <button
+          v-else
+          class="pbtn focusable mini"
+          data-testid="pager-jump"
+          :disabled="pageCount < 2"
+          @click="openJump"
+        >
+          跳页 (J)
+        </button>
+
+        <span class="keys hint">
+          ↑↓←→ / WASD 按位置移动 · PgUp/PgDn 翻页 · J 跳页 · ENTER 查看/触发 · P / ESC 菜单
+        </span>
+      </div>
     </template>
 
     <!-- 发布 / 编辑表单（页内模态，原生表单焦点 + Tab 在框内循环） -->
@@ -1650,7 +1933,6 @@ const detailStatusText = computed(() =>
               required
               spellcheck="false"
               placeholder="任务标题（1–200 字）"
-              @focus="onFieldFocus"
             />
           </label>
 
@@ -1665,7 +1947,6 @@ const detailStatusText = computed(() =>
               maxlength="5000"
               required
               placeholder="任务描述与完成要求（1–5000 字）"
-              @focus="onFieldFocus"
             ></textarea>
           </label>
 
@@ -1696,7 +1977,6 @@ const detailStatusText = computed(() =>
                   data-testid="task-assignee"
                   :data-userid="user.id"
                   :value="user.id"
-                  @focus="onFieldFocus"
                 />
                 <span>{{ user.display_name || user.username }}</span>
                 <span class="hint px">@{{ user.username }}</span>
@@ -1712,7 +1992,6 @@ const detailStatusText = computed(() =>
               class="input"
               data-testid="task-form-group"
               name="target_group_id"
-              @focus="onFieldFocus"
             >
               <option value="">不指定分组</option>
               <option v-for="group in groups" :key="group.id" :value="group.id">
@@ -1758,7 +2037,6 @@ const detailStatusText = computed(() =>
                   data-testid="task-tag"
                   :data-tag="tag"
                   :value="tag"
-                  @focus="onFieldFocus"
                 />
                 <span>{{ tag }}</span>
               </label>
@@ -1781,7 +2059,6 @@ const detailStatusText = computed(() =>
                 :disabled="form.countMode === 'unlimited'"
                 aria-label="指定文章数量（0–10000）"
                 @input="onCountInput"
-                @focus="onFieldFocus"
               />
               <label class="check-item">
                 <input
@@ -1789,7 +2066,6 @@ const detailStatusText = computed(() =>
                   data-testid="task-count-unlimited"
                   :checked="form.countMode === 'unlimited'"
                   @change="onUnlimitedChange"
-                  @focus="onFieldFocus"
                 />
                 <span>不限制（至少 1 篇，并满足全部单篇要求）</span>
               </label>
@@ -1831,7 +2107,6 @@ const detailStatusText = computed(() =>
                   spellcheck="false"
                   :aria-label="`第 ${index + 1} 条单篇要求标题`"
                   placeholder="可空：与提交文章标题完全一致"
-                  @focus="onFieldFocus"
                 />
               </label>
               <div v-if="tagOptions.length" class="tag-box">
@@ -1842,7 +2117,6 @@ const detailStatusText = computed(() =>
                     data-testid="task-req-tag"
                     :data-tag="tag"
                     :value="tag"
-                    @focus="onFieldFocus"
                   />
                   <span>{{ tag }}</span>
                 </label>
@@ -1870,7 +2144,6 @@ const detailStatusText = computed(() =>
                 type="datetime-local"
                 name="run_at"
                 step="60"
-                @focus="onFieldFocus"
               />
             </label>
 
@@ -1890,7 +2163,6 @@ const detailStatusText = computed(() =>
                     :value="form.intervalText"
                     aria-label="周期间隔次数（1–10000）"
                     @input="onIntervalInput"
-                    @focus="onFieldFocus"
                   />
                   <select
                     class="input unit-select"
@@ -1899,7 +2171,6 @@ const detailStatusText = computed(() =>
                     :value="form.unit"
                     aria-label="周期单位"
                     @change="onUnitChange"
-                    @focus="onFieldFocus"
                   >
                     <option value="hour">小时</option>
                     <option value="day">天</option>
@@ -1914,7 +2185,6 @@ const detailStatusText = computed(() =>
                   type="checkbox"
                   data-testid="schedule-unique"
                   name="unique"
-                  @focus="onFieldFocus"
                 />
                 <span>唯一性：已有未完成（待接取 / 进行中）的同一排程任务时，到点仅跳过并推进下次时间</span>
               </label>
@@ -1926,7 +2196,6 @@ const detailStatusText = computed(() =>
                 type="checkbox"
                 data-testid="schedule-enabled"
                 name="enabled"
-                @focus="onFieldFocus"
               />
               <span>启用</span>
             </label>
@@ -1961,9 +2230,9 @@ const detailStatusText = computed(() =>
       </div>
     </div>
 
-    <!-- 完成情况详情（只读） -->
+    <!-- 完整详情（任务 / 排程共用，弹窗内可滚动） -->
     <div
-      v-if="detailTask"
+      v-if="detailTarget"
       class="modal-mask"
       data-testid="task-detail-mask"
       @click.self="closeDetail"
@@ -1972,14 +2241,43 @@ const detailStatusText = computed(() =>
         class="modal-panel detail-panel"
         role="dialog"
         aria-modal="true"
-        aria-labelledby="task-detail-heading"
-        data-testid="task-detail-dialog"
+        aria-labelledby="detail-heading"
+        data-focus-trap="cycle"
+        :data-testid="detailTarget.kind === 'task' ? 'task-detail-dialog' : 'schedule-detail-dialog'"
       >
         <div class="modal-head">
-          <h2 id="task-detail-heading" class="panel-title">完成情况</h2>
-          <span class="badge px" :class="`status-${detailTask.status}`" data-testid="task-detail-status">
-            {{ detailStatusText }}
-          </span>
+          <h2 id="detail-heading" class="panel-title">
+            {{ detailTarget.kind === 'task' ? '任务详情' : '排程详情' }}
+          </h2>
+          <template v-if="detailTarget.kind === 'task'">
+            <span
+              class="badge px"
+              :class="`status-${detailTarget.task.status}`"
+              data-testid="task-detail-status"
+            >
+              {{ statusLabel(detailTarget.task.status) }}
+            </span>
+          </template>
+          <template v-else>
+            <span class="badge px" data-testid="schedule-detail-kind">
+              {{ detailTarget.schedule.kind === 'once' ? '定时' : '周期' }}
+            </span>
+            <span
+              class="badge px"
+              :class="detailTarget.schedule.enabled ? 'status-open' : 'status-cancelled'"
+              data-testid="schedule-detail-state"
+            >
+              {{ detailTarget.schedule.enabled ? '启用中' : '已停用' }}
+            </span>
+            <span
+              v-if="detailTarget.schedule.kind === 'once'"
+              class="badge px"
+              :class="scheduleTriggered(detailTarget.schedule) ? 'status-completed' : 'status-open'"
+              data-testid="schedule-detail-triggered"
+            >
+              {{ scheduleTriggered(detailTarget.schedule) ? '已触发' : '未触发' }}
+            </span>
+          </template>
           <button
             ref="detailCloseEl"
             type="button"
@@ -1991,51 +2289,57 @@ const detailStatusText = computed(() =>
           </button>
         </div>
 
-        <div class="detail-body">
-          <h3 class="detail-subtitle">{{ detailTask.title }}</h3>
+        <div v-if="detailTarget.kind === 'task'" class="detail-body">
+          <h3 class="detail-subtitle">{{ detailTarget.task.title }}</h3>
+          <div class="detail-section">
+            <h3 class="detail-subtitle">任务描述</h3>
+            <p class="detail-text read" data-testid="task-detail-description">
+              {{ detailTarget.task.description }}
+            </p>
+          </div>
           <dl class="detail-grid">
             <dt>发布者</dt>
-            <dd>{{ publisherText(detailTask) }}</dd>
+            <dd>{{ publisherText(detailTarget.task) }}</dd>
             <dt>接取者</dt>
-            <dd data-testid="task-detail-claimer">{{ claimerText(detailTask) }}</dd>
+            <dd data-testid="task-detail-claimer">{{ claimerText(detailTarget.task) }}</dd>
             <dt>进度文本</dt>
             <dd class="progress-text" data-testid="task-detail-progress">
-              {{ detailTask.progress || '（暂无进度）' }}
+              {{ detailTarget.task.progress || '（暂无进度）' }}
             </dd>
             <dt>指定文章</dt>
-            <dd>{{ postCountLabel(detailTask.target_post_count) }}</dd>
+            <dd>{{ postCountLabel(detailTarget.task.target_post_count) }}</dd>
             <dt>指定分组</dt>
-            <dd>{{ groupLabel(detailTask.target_group_id, detailTask.target_group_name) }}</dd>
+            <dd>{{ groupLabel(detailTarget.task.target_group_id, detailTarget.task.target_group_name) }}</dd>
             <dt>公共标签</dt>
-            <dd>{{ tagsLabel(detailTask.target_tags) }}</dd>
+            <dd>{{ tagsLabel(detailTarget.task.target_tags) }}</dd>
             <dt>可接取用户</dt>
-            <dd>{{ assigneesLabel(detailTask.allowed_user_ids) }}</dd>
+            <dd>{{ assigneesLabel(detailTarget.task.allowed_user_ids) }}</dd>
             <dt>排程来源</dt>
-            <dd>{{ detailTask.schedule_id || '手动发布' }}</dd>
+            <dd>{{ detailTarget.task.schedule_id || '手动发布' }}</dd>
             <dt>创建时间</dt>
-            <dd>{{ formatDateTime(detailTask.created_at) }}</dd>
+            <dd>{{ formatDateTime(detailTarget.task.created_at) }}</dd>
             <dt>更新时间</dt>
-            <dd>{{ formatDateTime(detailTask.updated_at) }}</dd>
-            <template v-if="detailTask.claimed_at">
+            <dd>{{ formatDateTime(detailTarget.task.updated_at) }}</dd>
+            <template v-if="detailTarget.task.claimed_at">
               <dt>接取时间</dt>
-              <dd>{{ formatDateTime(detailTask.claimed_at) }}</dd>
+              <dd>{{ formatDateTime(detailTarget.task.claimed_at) }}</dd>
             </template>
-            <template v-if="detailTask.completed_at">
+            <template v-if="detailTarget.task.completed_at">
               <dt>完成时间</dt>
-              <dd>{{ formatDateTime(detailTask.completed_at) }}</dd>
+              <dd>{{ formatDateTime(detailTarget.task.completed_at) }}</dd>
             </template>
-            <template v-if="detailTask.cancelled_at">
+            <template v-if="detailTarget.task.cancelled_at">
               <dt>取消时间</dt>
-              <dd>{{ formatDateTime(detailTask.cancelled_at) }}</dd>
+              <dd>{{ formatDateTime(detailTarget.task.cancelled_at) }}</dd>
             </template>
           </dl>
 
           <div class="detail-section">
             <h3 class="detail-subtitle">单篇要求</h3>
-            <p v-if="!(detailTask.post_requirements ?? []).length" class="hint">无。</p>
+            <p v-if="!(detailTarget.task.post_requirements ?? []).length" class="hint">无。</p>
             <ul v-else class="detail-list">
               <li
-                v-for="(req, index) in detailTask.post_requirements ?? []"
+                v-for="(req, index) in detailTarget.task.post_requirements ?? []"
                 :key="index"
                 data-testid="task-detail-requirement"
               >
@@ -2046,7 +2350,11 @@ const detailStatusText = computed(() =>
 
           <div class="detail-section" data-testid="task-detail-submitted">
             <h3 class="detail-subtitle">提交文章</h3>
-            <p v-if="!(detailTask.submitted_post_ids ?? []).length" class="hint" data-testid="task-detail-no-submitted">
+            <p
+              v-if="!(detailTarget.task.submitted_post_ids ?? []).length"
+              class="hint"
+              data-testid="task-detail-no-submitted"
+            >
               尚未提交文章。
             </p>
             <ul v-else class="detail-list">
@@ -2065,9 +2373,95 @@ const detailStatusText = computed(() =>
               </li>
             </ul>
           </div>
+
+          <div v-if="taskDetailActions(detailTarget.task).length" class="detail-actions">
+            <button
+              v-for="action in taskDetailActions(detailTarget.task)"
+              :key="action.kind"
+              type="button"
+              class="btn focusable"
+              :class="{ danger: action.kind === 'delete' || action.kind === 'cancel' }"
+              :data-testid="`task-detail-${action.kind}`"
+              @click="runTaskDetailAction(action.kind)"
+            >
+              {{ action.label }}
+            </button>
+          </div>
         </div>
 
-        <div class="keys hint">ESC 或点「关闭」退出 · 方向键 / PgUp / PgDn 滚动详情</div>
+        <div v-else class="detail-body">
+          <h3 class="detail-subtitle">{{ detailTarget.schedule.title }}</h3>
+          <div class="detail-section">
+            <h3 class="detail-subtitle">排程描述</h3>
+            <p class="detail-text read" data-testid="schedule-detail-description">
+              {{ detailTarget.schedule.description }}
+            </p>
+          </div>
+          <dl class="detail-grid">
+            <dt>创建者</dt>
+            <dd>{{ detailTarget.schedule.created_by_username || detailTarget.schedule.created_by }}</dd>
+            <dt>创建时间</dt>
+            <dd>{{ formatDateTime(detailTarget.schedule.created_at) }}</dd>
+            <dt>更新时间</dt>
+            <dd>{{ formatDateTime(detailTarget.schedule.updated_at) }}</dd>
+            <dt>{{ detailTarget.schedule.kind === 'once' ? '触发时间' : '首次触发时间' }}</dt>
+            <dd data-testid="schedule-detail-run-at">{{ formatDateTime(detailTarget.schedule.run_at) }}</dd>
+            <dt>周期</dt>
+            <dd data-testid="schedule-detail-period">{{ periodText(detailTarget.schedule) }}</dd>
+            <template v-if="detailTarget.schedule.kind === 'periodic'">
+              <dt>唯一性</dt>
+              <dd data-testid="schedule-detail-unique">{{ detailTarget.schedule.unique ? '开' : '关' }}</dd>
+            </template>
+            <dt>下次触发</dt>
+            <dd data-testid="schedule-detail-next-run">{{ formatDateTime(detailTarget.schedule.next_run_at) }}</dd>
+            <dt>上次触发</dt>
+            <dd data-testid="schedule-detail-last-run">{{ formatDateTime(detailTarget.schedule.last_run_at) }}</dd>
+            <dt>上次结果</dt>
+            <dd data-testid="schedule-detail-last-result">{{ scheduleResultLabel(detailTarget.schedule.last_result) }}</dd>
+            <dt>上次任务</dt>
+            <dd data-testid="schedule-detail-last-task">{{ detailTarget.schedule.last_task_id || '—' }}</dd>
+            <dt>指定文章</dt>
+            <dd>{{ postCountLabel(detailTarget.schedule.target_post_count) }}</dd>
+            <dt>指定分组</dt>
+            <dd>{{ groupLabel(detailTarget.schedule.target_group_id) }}</dd>
+            <dt>公共标签</dt>
+            <dd>{{ tagsLabel(detailTarget.schedule.target_tags) }}</dd>
+            <dt>可接取用户</dt>
+            <dd>{{ assigneesLabel(detailTarget.schedule.allowed_user_ids) }}</dd>
+            <dt>排程 ID</dt>
+            <dd>{{ detailTarget.schedule.id }}</dd>
+          </dl>
+
+          <div class="detail-section">
+            <h3 class="detail-subtitle">单篇要求</h3>
+            <p v-if="!(detailTarget.schedule.post_requirements ?? []).length" class="hint">无。</p>
+            <ul v-else class="detail-list">
+              <li
+                v-for="(req, index) in detailTarget.schedule.post_requirements ?? []"
+                :key="index"
+                data-testid="schedule-detail-requirement"
+              >
+                {{ requirementText(req, index) }}
+              </li>
+            </ul>
+          </div>
+
+          <div v-if="scheduleDetailActions(detailTarget.schedule).length" class="detail-actions">
+            <button
+              v-for="action in scheduleDetailActions(detailTarget.schedule)"
+              :key="action.kind"
+              type="button"
+              class="btn focusable"
+              :class="{ danger: action.kind === 'delete' }"
+              :data-testid="`schedule-detail-${action.kind}`"
+              @click="runScheduleDetailAction(action.kind)"
+            >
+              {{ action.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="keys hint">TAB 切换按钮 · ENTER 触发 · ESC 关闭 · 方向键 / PgUp / PgDn 滚动详情</div>
       </div>
     </div>
 
@@ -2123,30 +2517,34 @@ const detailStatusText = computed(() =>
         <div class="keys hint">←→ 选择 · ENTER 确认 · ESC 取消</div>
       </div>
     </div>
-
-    <div class="foot sticky-foot px hint">
-      ↑↓←→ / WASD 移动 · ENTER 确认 · TAB 切页签 · Q 返回 · P / ESC 菜单
-    </div>
   </div>
 </template>
 
 <style scoped>
 .tasks-view {
-  min-height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 18px 26px 16px;
+  gap: 8px;
+  padding: 12px 22px 10px;
+  overflow: hidden;
 }
 
 .page-title {
   margin: 0;
 }
 
+.range {
+  font-size: 12px;
+}
+
 .cat-row {
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
+  flex: 0 0 auto;
 }
 
 .cat-btn {
@@ -2157,7 +2555,7 @@ const detailStatusText = computed(() =>
   background: var(--paper);
   border: var(--border-frame) solid var(--blue-400);
   color: var(--blue-700);
-  padding: 5px 12px;
+  padding: 4px 10px;
   cursor: pointer;
 }
 
@@ -2185,17 +2583,24 @@ const detailStatusText = computed(() =>
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex: 0 0 auto;
+  min-height: 28px;
 }
 
 .filter-row {
   display: flex;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  min-width: 0;
 }
 
 .fchip {
   font: inherit;
+  flex: 0 0 auto;
   font-family: 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif;
   font-size: 12.5px;
   background: var(--paper);
@@ -2205,15 +2610,15 @@ const detailStatusText = computed(() =>
   cursor: pointer;
 }
 
-.fchip:hover {
-  border-color: var(--blue-500);
-  background: var(--blue-100);
-}
-
 .fchip.on {
   background: var(--blue-500);
   border-color: var(--blue-600);
   color: var(--paper);
+}
+
+.fchip.on.is-focused {
+  background: var(--blue-400);
+  border-color: var(--blue-500);
 }
 
 .btn {
@@ -2241,7 +2646,7 @@ const detailStatusText = computed(() =>
 }
 
 .btn.mini {
-  padding: 3px 8px;
+  padding: 2px 8px;
   border-width: var(--border-thin);
 }
 
@@ -2250,14 +2655,34 @@ const detailStatusText = computed(() =>
   cursor: default;
 }
 
+.toolbar .btn {
+  flex: 0 0 auto;
+  padding: 3px 10px;
+}
+
+.status-line {
+  flex: 0 0 auto;
+  height: 34px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+}
+
+.status-line .err,
+.status-line .note {
+  max-height: 34px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
 .err,
 .note {
   margin: 0;
-  padding: 6px 10px;
+  padding: 3px 10px;
   background: var(--blue-100);
   font-family: 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif;
   font-size: 12.5px;
-  line-height: 1.7;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
@@ -2271,21 +2696,32 @@ const detailStatusText = computed(() =>
   color: var(--blue-700);
 }
 
-.list-sec {
+.list-area {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+}
+
+.list-sec {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .state {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 6px;
   border: var(--border-frame) dashed var(--blue-400);
-  min-height: 180px;
-  padding: 18px;
+  padding: 12px;
   text-align: center;
 }
 
@@ -2300,47 +2736,63 @@ const detailStatusText = computed(() =>
   margin: 0;
   font-family: 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif;
   font-size: 13px;
-  line-height: 1.8;
+  line-height: 1.7;
   max-width: 58ch;
 }
 
-.card-list {
-  display: flex;
-  flex-direction: column;
+.grid {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 150px;
   gap: 10px;
+  align-content: start;
 }
 
 .card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 3px;
   background: var(--paper);
   border: var(--border-frame) solid var(--blue-400);
-  padding: 12px 14px;
+  padding: 6px 10px;
   min-width: 0;
+  height: 150px;
+  overflow: hidden;
+  cursor: pointer;
 }
 
 .card-head {
+  flex: 0 0 auto;
+  height: 20px;
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .card-title {
+  flex: 1 1 auto;
+  min-width: 0;
   font-family: 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif;
   font-weight: 700;
-  font-size: 16px;
-  line-height: 1.45;
+  font-size: 15px;
+  line-height: 20px;
+  height: 20px;
   margin: 0;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .badge {
+  flex: 0 0 auto;
   border: var(--border-thin) solid var(--blue-400);
   background: var(--blue-100);
   color: var(--blue-700);
-  padding: 1px 6px;
+  padding: 0 5px;
+  line-height: 16px;
 }
 
 .badge.status-open {
@@ -2363,10 +2815,13 @@ const detailStatusText = computed(() =>
 }
 
 .card-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 14px;
-  font-size: 12px;
+  flex: 0 0 auto;
+  height: 16px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
 }
 
 .card-meta b {
@@ -2375,48 +2830,108 @@ const detailStatusText = computed(() =>
 }
 
 .card-desc {
+  flex: 0 0 auto;
   margin: 0;
+  height: 17px;
+  line-height: 17px;
   font-size: 13px;
-  line-height: 1.75;
   color: var(--ink);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.card-progress {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.7;
-  color: var(--blue-700);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .card-actions {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
   border-top: var(--border-thin) solid var(--blue-200);
-  padding-top: 8px;
+  padding-top: 4px;
+  margin-top: auto;
 }
 
-.pager {
+.card-actions .btn.mini {
+  padding: 1px 7px;
+  line-height: 16px;
+}
+
+/* ── 固定翻页条（与文章列表同款） ── */
+.foot {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 12px;
-  padding: 4px 0;
+  border-top: 2px solid var(--blue-300);
+  padding-top: 8px;
+  flex-wrap: nowrap;
+  min-height: 38px;
+  overflow: hidden;
 }
 
-.pager-info {
+.pbtn {
+  font: inherit;
+  flex: 0 0 auto;
+  background: var(--paper);
+  color: var(--blue-700);
+  border: 2px solid var(--blue-400);
+  padding: 4px 12px;
+  cursor: pointer;
+}
+
+.pbtn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.dots {
+  display: flex;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.dot {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--blue-400);
+  cursor: pointer;
+}
+
+.dot.on {
+  background: var(--blue-500);
+}
+
+.pcount {
+  flex: 0 0 auto;
   color: var(--ink-soft);
 }
 
-.foot {
-  margin-top: auto;
-  border-top: var(--border-thin) solid var(--blue-200);
-  padding-top: 8px;
+.jump {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.jump-cap {
+  color: var(--ink-faint);
+}
+
+.jump-input {
+  width: 62px;
+  text-align: center;
+  font: inherit;
+  background: var(--paper);
+  color: var(--ink);
+  border: 2px solid var(--blue-500);
+  padding: 4px 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.jump-of {
+  color: var(--ink-faint);
 }
 
 /* ── 页内模态 ── */
@@ -2468,7 +2983,7 @@ const detailStatusText = computed(() =>
   color: var(--blue-700);
 }
 
-.modal-head .btn {
+.modal-head .btn:last-child {
   margin-left: auto;
 }
 
@@ -2630,6 +3145,15 @@ const detailStatusText = computed(() =>
   overflow-wrap: anywhere;
 }
 
+.detail-text {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.8;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .detail-grid {
   display: grid;
   grid-template-columns: max-content 1fr;
@@ -2681,9 +3205,45 @@ const detailStatusText = computed(() =>
   color: var(--blue-700);
 }
 
-@media (max-width: 720px) {
+.detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-top: var(--border-thin) solid var(--blue-200);
+  padding-top: 10px;
+}
+
+/* 页脚 keys 用同一类名但不在翻页条里时保持居中；翻页条内的由 .foot .keys 覆盖 */
+.foot .keys {
+  margin-top: 0;
+  text-align: left;
+  margin-left: auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  font-size: 12px;
+}
+
+@media (max-width: 1100px) {
+  .foot .keys {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
   .tasks-view {
-    padding: 14px 14px 12px;
+    padding: 10px 12px 8px;
+    gap: 6px;
+  }
+
+  .grid {
+    grid-template-columns: 1fr;
+  }
+
+  .toolbar {
+    flex-wrap: wrap;
   }
 
   .detail-grid {

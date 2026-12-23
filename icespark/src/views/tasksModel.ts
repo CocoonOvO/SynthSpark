@@ -64,6 +64,119 @@ export const SCHEDULE_UNIT_LABELS: Record<ScheduleUnit, string> = {
   week: '周',
 }
 
+export const TASK_CARD_HEIGHT = 150
+export const TASK_GRID_GAP = 10
+
+export const TASK_LIST_CATS = ['tasks', 'once', 'periodic'] as const
+export type TaskListCat = (typeof TASK_LIST_CATS)[number]
+
+export const TASK_LIST_STATUSES = ['all', 'open', 'in_progress', 'completed', 'cancelled'] as const
+export type TaskListTaskStatus = (typeof TASK_LIST_STATUSES)[number]
+
+export const SCHEDULE_LIST_STATUSES = ['all', 'enabled', 'disabled'] as const
+export type TaskListScheduleStatus = (typeof SCHEDULE_LIST_STATUSES)[number]
+export type TaskListStatus = TaskListTaskStatus | TaskListScheduleStatus
+
+export interface TaskListUrlState {
+  cat: TaskListCat
+  status: TaskListStatus
+  page: number
+  needsNormalize: boolean
+}
+
+/** 当前分类下合法的 status 取值；不适用/非法一律归一成 all */
+export function taskListStatusFor(cat: TaskListCat, value: unknown): TaskListStatus {
+  if (cat === 'tasks') {
+    return typeof value === 'string' && (TASK_LIST_STATUSES as readonly string[]).includes(value)
+      ? (value as TaskListTaskStatus)
+      : 'all'
+  }
+  return typeof value === 'string' && (SCHEDULE_LIST_STATUSES as readonly string[]).includes(value)
+    ? (value as TaskListScheduleStatus)
+    : 'all'
+}
+
+/**
+ * 解析 `/tasks` 的查询串（URL 是唯一真相）。
+ *
+ * 默认值省略：cat=tasks / status=all / page=1 不写进 URL；显式写出或非法值由
+ * `needsNormalize` 标出，由页面 replace 成规范 URL（不叠历史）。
+ */
+export function parseTaskListQuery(query: Record<string, unknown>): TaskListUrlState {
+  const rawCat = query.cat
+  const rawStatus = query.status
+  const rawPage = query.page
+
+  const cat: TaskListCat =
+    typeof rawCat === 'string' && (TASK_LIST_CATS as readonly string[]).includes(rawCat)
+      ? (rawCat as TaskListCat)
+      : 'tasks'
+  const status = taskListStatusFor(cat, rawStatus)
+
+  let page = 1
+  if (typeof rawPage === 'string') {
+    const n = Number(rawPage)
+    if (Number.isSafeInteger(n) && n > 1) page = n
+  }
+
+  const catCanonical = cat === 'tasks' ? '' : cat
+  const statusCanonical = status === 'all' ? '' : status
+  const pageCanonical = page === 1 ? '' : String(page)
+
+  const needCat = rawCat !== undefined && (catCanonical === '' || rawCat !== catCanonical)
+  const needStatus =
+    rawStatus !== undefined && (statusCanonical === '' || rawStatus !== statusCanonical)
+  const needPage = rawPage !== undefined && (pageCanonical === '' || rawPage !== pageCanonical)
+
+  return { cat, status, page, needsNormalize: needCat || needStatus || needPage }
+}
+
+/** 规范查询参数：默认值省略，status 不适用于该分类时丢弃 */
+export function taskListQueryParams(
+  cat: TaskListCat,
+  status: TaskListStatus,
+  page: number,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (cat !== 'tasks') out.cat = cat
+  const safeStatus = taskListStatusFor(cat, status)
+  if (safeStatus !== 'all') out.status = safeStatus
+  if (Number.isSafeInteger(page) && page > 1) out.page = String(page)
+  return out
+}
+
+export function taskListPageCount(total: number, pageSize: number): number {
+  if (!Number.isFinite(total) || total <= 0) return 1
+  if (!Number.isFinite(pageSize) || pageSize <= 0) return 1
+  return Math.max(1, Math.ceil(total / pageSize))
+}
+
+/**
+ * 按可用高度自适应每页条数：`columns × 能放下的整行数`。
+ * 行高固定（卡片定高），所以 `rows * 行高 + (rows - 1) * 间距 <= 可用高度`。
+ */
+export function adaptivePageSize(
+  availableHeight: number,
+  columns: number,
+  cardHeight: number = TASK_CARD_HEIGHT,
+  gap: number = TASK_GRID_GAP,
+): number {
+  const cols = Number.isFinite(columns) ? Math.max(1, Math.floor(columns)) : 1
+  if (!Number.isFinite(availableHeight) || availableHeight <= 0) return cols
+  if (!Number.isFinite(cardHeight) || cardHeight <= 0) return cols
+  const safeGap = Number.isFinite(gap) && gap >= 0 ? gap : 0
+  const rows = Math.max(1, Math.floor((availableHeight + safeGap) / (cardHeight + safeGap)))
+  return Math.min(100, cols * rows)
+}
+
+/** 跳页框提交：非数字或小于 1 视为无效（null）；大于末页收敛到末页 */
+export function jumpPageTarget(raw: string, pageCount: number): number | null {
+  const n = Math.trunc(Number(raw))
+  if (!Number.isFinite(n) || n < 1) return null
+  const pages = Math.max(1, Math.floor(Number.isFinite(pageCount) ? pageCount : 1))
+  return Math.min(n, pages)
+}
+
 const SCHEDULE_RESULT_LABELS: Record<string, string> = {
   created: '已创建任务',
   skipped_unique: '唯一性跳过',
