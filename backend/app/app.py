@@ -40,6 +40,7 @@ async def lifespan(app: FastAPI):
     """
     from .config_db import config_db_manager
     from .config_db.auth import config_admin_auth
+    from .task_scheduler import task_scheduler
     
     settings = get_settings()
     
@@ -80,11 +81,15 @@ async def lifespan(app: FastAPI):
         logger.info("请使用配置库超管账号登录后配置业务数据库")
     
     logger.info(f"应用 {settings.APP_NAME} v{settings.VERSION} 启动成功")
+
+    # 启动任务板进程内调度器（业务库未就绪时自动跳过本轮，不阻塞启动）
+    task_scheduler.start()
     
     yield
     
     # 关闭时清理 - 统一使用 db_manager 关闭所有连接，并关闭配置库持久连接
     from .db_manager import db_manager
+    await task_scheduler.stop()
     await db_manager.close()
     await asyncio.to_thread(config_db_manager.close)
     logger.info("应用关闭，资源已清理")

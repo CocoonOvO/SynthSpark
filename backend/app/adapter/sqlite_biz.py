@@ -18,7 +18,7 @@ import sqlite3
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 
 import aiosqlite
 import asyncpg
@@ -34,6 +34,14 @@ _DT_FIELDS = ("created_at", "updated_at", "published_at")
 _UUID_FIELDS = ("id", "author_id", "group_id", "post_id", "tag_id", "parent_id", "created_by")
 
 
+def _canonical_uuid(value: Any) -> Optional[str]:
+    """把值规范化为标准小写 UUID 文本；非法返回 None"""
+    try:
+        return str(uuid.UUID(str(value).strip()))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 class SQLiteBizAdapter(BaseAdapter):
     """SQLite 业务数据库适配器（与 PostgresAdapter 同契约）"""
 
@@ -46,6 +54,13 @@ class SQLiteBizAdapter(BaseAdapter):
     TABLE_LIKES = "likes"
     TABLE_EXTERNAL_LINKS = "external_links"
     TABLE_USER_API_TOKENS = "user_api_tokens"
+    TABLE_TASK_SCHEDULES = "task_schedules"
+    TABLE_TASKS = "tasks"
+
+    TASK_JSON_FIELDS = ("target_tags", "post_requirements", "allowed_user_ids", "submitted_post_ids")
+    SCHEDULE_JSON_FIELDS = ("target_tags", "post_requirements", "allowed_user_ids")
+    TASK_DT_FIELDS = ("created_at", "updated_at", "claimed_at", "completed_at", "cancelled_at")
+    SCHEDULE_DT_FIELDS = ("run_at", "next_run_at", "last_run_at", "created_at", "updated_at")
 
     ALL_TABLES = [
         TABLE_USERS,
@@ -57,6 +72,8 @@ class SQLiteBizAdapter(BaseAdapter):
         TABLE_LIKES,
         TABLE_EXTERNAL_LINKS,
         TABLE_USER_API_TOKENS,
+        TABLE_TASK_SCHEDULES,
+        TABLE_TASKS,
     ]
 
     def __init__(self, dsn: str = "sqlite+aiosqlite:///:memory:"):
@@ -439,6 +456,58 @@ class SQLiteBizAdapter(BaseAdapter):
                     UNIQUE(user_id, name)
                 )
             """)
+        elif name == self.TABLE_TASK_SCHEDULES:
+            # 任务板：定时（once）/周期（periodic）任务排程（旧库幂等建表）
+            await self._execute("""
+                CREATE TABLE IF NOT EXISTS task_schedules (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    target_group_id TEXT REFERENCES groups(id) ON DELETE SET NULL,
+                    target_tags TEXT NOT NULL DEFAULT '[]',
+                    target_post_count INTEGER,
+                    post_requirements TEXT NOT NULL DEFAULT '[]',
+                    allowed_user_ids TEXT NOT NULL DEFAULT '[]',
+                    run_at TEXT NOT NULL,
+                    interval_value INTEGER,
+                    unit TEXT,
+                    unique_flag INTEGER NOT NULL DEFAULT 0,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    next_run_at TEXT,
+                    last_run_at TEXT,
+                    last_task_id TEXT,
+                    last_result TEXT,
+                    created_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+        elif name == self.TABLE_TASKS:
+            # 任务板：任务（模板字段快照 + 状态机；schedule_id 关联生成来源排程）
+            await self._execute("""
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    description TEXT NOT NULL,
+                    publisher_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    target_group_id TEXT REFERENCES groups(id) ON DELETE SET NULL,
+                    target_tags TEXT NOT NULL DEFAULT '[]',
+                    target_post_count INTEGER,
+                    post_requirements TEXT NOT NULL DEFAULT '[]',
+                    allowed_user_ids TEXT NOT NULL DEFAULT '[]',
+                    status TEXT NOT NULL DEFAULT 'open',
+                    progress TEXT NOT NULL DEFAULT '',
+                    claimer_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+                    submitted_post_ids TEXT NOT NULL DEFAULT '[]',
+                    schedule_id TEXT REFERENCES task_schedules(id) ON DELETE SET NULL,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    claimed_at TEXT,
+                    completed_at TEXT,
+                    cancelled_at TEXT
+                )
+            """)
         else:
             return {"success": False, "error": f"Unknown table: {name}"}
 
@@ -505,6 +574,14 @@ class SQLiteBizAdapter(BaseAdapter):
             (self.TABLE_LIKES, "idx_likes_post_token", ["post_id", "anonymous_token"]),
             (self.TABLE_LIKES, "idx_likes_ip_created", ["ip_address", "created_at"]),
             (self.TABLE_EXTERNAL_LINKS, "idx_external_links_sort_order", ["sort_order"]),
+            (self.TABLE_TASKS, "idx_tasks_status", ["status"]),
+            (self.TABLE_TASKS, "idx_tasks_schedule_id", ["schedule_id"]),
+            (self.TABLE_TASKS, "idx_tasks_claimer_id", ["claimer_id"]),
+            (self.TABLE_TASKS, "idx_tasks_publisher_id", ["publisher_id"]),
+            (self.TABLE_TASKS, "idx_tasks_created_at", ["created_at"]),
+            (self.TABLE_TASK_SCHEDULES, "idx_task_schedules_enabled_next", ["enabled", "next_run_at"]),
+            (self.TABLE_TASK_SCHEDULES, "idx_task_schedules_kind", ["kind"]),
+            (self.TABLE_TASK_SCHEDULES, "idx_task_schedules_created_at", ["created_at"]),
         ]
         for table, index_name, columns in specs:
             _, lowered = await self._table_columns(table)
@@ -1875,3 +1952,393 @@ class SQLiteBizAdapter(BaseAdapter):
         else:
             rows = await self._fetch(f"SELECT * FROM {table}")
         return [self._normalize_row(row) for row in rows]
+
+    # ========== 任务板：任务与定时/周期任务排程 ==========
+
+    def _normalize_task_board_json(self, data: dict, keys: tuple) -> None:
+        """解析任务/排程行中的 JSON 文本字段（空值回退 []，损坏数据回退 []）"""
+        for key in keys:
+            if key not in data:
+                continue
+            value = data[key]
+            if value is None or value == "":
+                data[key] = []
+            elif isinstance(value, str):
+                try:
+                    data[key] = json.loads(value)
+                except (TypeError, ValueError):
+                    data[key] = []
+
+    def _normalize_task_row(self, row: Any) -> dict[str, Any]:
+        """把任务行转为 API 形状（JSON 解析、UUID 字符串化、时间转 aware UTC）"""
+        data = dict(row)
+        self._normalize_task_board_json(data, self.TASK_JSON_FIELDS)
+        for key in ("id", "publisher_id", "target_group_id", "claimer_id", "schedule_id"):
+            if key in data and data[key] is not None:
+                data[key] = str(data[key])
+        for key in self.TASK_DT_FIELDS:
+            if key in data and data[key] is not None:
+                data[key] = self._parse_db_datetime(data[key])
+        return data
+
+    def _normalize_schedule_row(self, row: Any) -> dict[str, Any]:
+        """把排程行转为 API 形状（interval/unique 字段名映射、JSON 解析、时间转 aware UTC）"""
+        data = dict(row)
+        self._normalize_task_board_json(data, self.SCHEDULE_JSON_FIELDS)
+        if "interval_value" in data:
+            data["interval"] = data.pop("interval_value")
+        if "unique_flag" in data:
+            data["unique"] = bool(data.pop("unique_flag"))
+        if "enabled" in data and data["enabled"] is not None:
+            data["enabled"] = bool(data["enabled"])
+        for key in ("id", "target_group_id", "last_task_id", "created_by"):
+            if key in data and data[key] is not None:
+                data[key] = str(data[key])
+        for key in self.SCHEDULE_DT_FIELDS:
+            if key in data and data[key] is not None:
+                data[key] = self._parse_db_datetime(data[key])
+        return data
+
+    def _prepare_task_fields(self, data: dict[str, Any]) -> dict[str, Any]:
+        """任务字段写入前处理：JSON 序列化、时间转 UTC 文本"""
+        fields: dict[str, Any] = {}
+        for key, value in data.items():
+            if key in self.TASK_JSON_FIELDS and value is not None:
+                fields[key] = json.dumps(value, ensure_ascii=False)
+            elif key in self.TASK_DT_FIELDS:
+                fields[key] = self._to_db_datetime(value)
+            else:
+                fields[key] = value
+        return fields
+
+    def _prepare_schedule_fields(self, data: dict[str, Any]) -> dict[str, Any]:
+        """排程字段写入前处理：API 字段名映射到列名、布尔转换、JSON/时间序列化"""
+        fields: dict[str, Any] = {}
+        for key, value in data.items():
+            if key == "interval":
+                fields["interval_value"] = value
+            elif key == "unique":
+                fields["unique_flag"] = 1 if value else 0
+            elif key == "enabled":
+                fields["enabled"] = 1 if value else 0
+            elif key in self.SCHEDULE_JSON_FIELDS and value is not None:
+                fields[key] = json.dumps(value, ensure_ascii=False)
+            elif key in self.SCHEDULE_DT_FIELDS:
+                fields[key] = self._to_db_datetime(value)
+            else:
+                fields[key] = value
+        return fields
+
+    async def insert_task(self, data: dict[str, Any]) -> dict[str, Any]:
+        """插入任务并返回规范化后的任务行"""
+        fields = self._prepare_task_fields(data)
+        columns = list(fields.keys())
+        placeholders = ", ".join(["?"] * len(columns))
+        async with self.transaction():
+            await self._execute(
+                f"INSERT INTO tasks ({', '.join(columns)}) VALUES ({placeholders})",
+                *fields.values(),
+            )
+            row = await self._fetchrow("SELECT * FROM tasks WHERE id = ?", fields["id"])
+        if row is None:
+            raise DatabaseUnavailableError(error="创建任务失败")
+        return self._normalize_task_row(row)
+
+    async def get_task_row(self, task_id: str) -> Optional[dict[str, Any]]:
+        """按 id 取任务行（非法/不存在返回 None）"""
+        canonical = _canonical_uuid(task_id)
+        if canonical is None:
+            return None
+        row = await self._fetchrow("SELECT * FROM tasks WHERE id = ?", canonical)
+        return self._normalize_task_row(row) if row is not None else None
+
+    async def lock_task_row(self, task_id: str) -> Optional[dict[str, Any]]:
+        """读取任务行（SQLite 事务入口 BEGIN IMMEDIATE 已持有写锁，读到的即最新已提交行）"""
+        canonical = _canonical_uuid(task_id)
+        if canonical is None:
+            return None
+        row = await self._fetchrow("SELECT * FROM tasks WHERE id = ?", canonical)
+        return self._normalize_task_row(row) if row is not None else None
+
+    async def update_task_fields(
+        self, task_id: str, fields: dict[str, Any]
+    ) -> Optional[dict[str, Any]]:
+        """更新任务指定字段并返回最新任务行（不存在/非法 id 返回 None）"""
+        canonical = _canonical_uuid(task_id)
+        if canonical is None:
+            return None
+        async with self.transaction():
+            if fields:
+                prepared = self._prepare_task_fields(fields)
+                columns = list(prepared.keys())
+                set_clause = ", ".join(f"{column} = ?" for column in columns)
+                row_count = await self._execute(
+                    f"UPDATE tasks SET {set_clause} WHERE id = ?",
+                    *prepared.values(),
+                    canonical,
+                )
+                if row_count == 0:
+                    return None
+            row = await self._fetchrow("SELECT * FROM tasks WHERE id = ?", canonical)
+        return self._normalize_task_row(row) if row is not None else None
+
+    async def delete_task_row(self, task_id: str) -> bool:
+        """按 id 删除任务行，返回是否实际删除"""
+        canonical = _canonical_uuid(task_id)
+        if canonical is None:
+            return False
+        async with self.transaction():
+            row_count = await self._execute("DELETE FROM tasks WHERE id = ?", canonical)
+        return row_count > 0
+
+    async def lock_posts_for_update(self, post_ids: List[str]) -> Dict[str, dict[str, Any]]:
+        """批量读取提交文章（SQLite 事务内全局写锁，无需额外行锁）"""
+        canonical_ids = list(
+            dict.fromkeys(cid for cid in (_canonical_uuid(pid) for pid in post_ids) if cid)
+        )
+        if not canonical_ids:
+            return {}
+        placeholders = ", ".join(["?"] * len(canonical_ids))
+        rows = await self._fetch(
+            f"SELECT id, title, author_id, status, group_id FROM posts WHERE id IN ({placeholders})",
+            *canonical_ids,
+        )
+        result: Dict[str, dict[str, Any]] = {}
+        for row in rows:
+            data = self._normalize_row(row)
+            result[data["id"]] = data
+        return result
+
+    async def publish_draft_post(self, post_id: str, author_id: str, now: datetime) -> bool:
+        """把本人的 draft 文章自动改为 published（published_at 为空则填 now；更新 updated_at）"""
+        canonical_post = _canonical_uuid(post_id)
+        canonical_author = _canonical_uuid(author_id)
+        if canonical_post is None or canonical_author is None:
+            return False
+        now_text = self._to_db_datetime(now)
+        row_count = await self._execute(
+            """
+            UPDATE posts
+            SET status = 'published',
+                published_at = COALESCE(published_at, ?),
+                updated_at = ?
+            WHERE id = ? AND author_id = ? AND status = 'draft'
+            """,
+            now_text,
+            now_text,
+            canonical_post,
+            canonical_author,
+        )
+        return row_count > 0
+
+    async def list_tasks(
+        self,
+        *,
+        scope: str,
+        user_id: str,
+        is_agent: bool,
+        status: Optional[str] = None,
+        schedule_id: Optional[str] = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """按 scope/筛选条件分页查询任务，返回 {"items": [任务行], "total": 总数}"""
+        conditions: List[str] = []
+        params: List[Any] = []
+
+        def add(condition: str, *values: Any) -> None:
+            for value in values:
+                params.append(value)
+            conditions.append(condition)
+
+        canonical_user = _canonical_uuid(user_id)
+        if scope == "claimable":
+            if not is_agent or canonical_user is None:
+                return {"items": [], "total": 0}
+            add(
+                "(json_array_length(allowed_user_ids) = 0 OR EXISTS ("
+                "SELECT 1 FROM json_each(allowed_user_ids) AS je WHERE je.value = ?))",
+                canonical_user,
+            )
+            add("status = ?", "open")
+        elif scope == "unclaimed":
+            add("status = 'open'")
+        elif scope == "mine":
+            if canonical_user is None:
+                return {"items": [], "total": 0}
+            add("claimer_id = ?", canonical_user)
+        elif scope == "default":
+            if canonical_user is None:
+                return {"items": [], "total": 0}
+            if is_agent:
+                add(
+                    "((status = 'open' AND (json_array_length(allowed_user_ids) = 0 "
+                    "OR EXISTS (SELECT 1 FROM json_each(allowed_user_ids) AS je WHERE je.value = ?))) "
+                    "OR (claimer_id = ? AND status = 'in_progress'))",
+                    canonical_user,
+                    canonical_user,
+                )
+            else:
+                add("(claimer_id = ? AND status = 'in_progress')", canonical_user)
+        if status:
+            add("status = ?", status)
+        if schedule_id is not None:
+            canonical_schedule = _canonical_uuid(schedule_id)
+            if canonical_schedule is None:
+                return {"items": [], "total": 0}
+            add("schedule_id = ?", canonical_schedule)
+
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        count_row = await self._fetchrow(
+            f"SELECT COUNT(*) AS count FROM tasks {where_clause}", *params
+        )
+        total = int(count_row["count"]) if count_row is not None else 0
+        rows = await self._fetch(
+            f"SELECT * FROM tasks {where_clause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            *params,
+            limit,
+            offset,
+        )
+        return {"items": [self._normalize_task_row(row) for row in rows], "total": total}
+
+    async def count_tasks_by_schedule(self, schedule_id: str) -> int:
+        """统计引用某排程的任务数（删除排程守卫）"""
+        canonical = _canonical_uuid(schedule_id)
+        if canonical is None:
+            return 0
+        row = await self._fetchrow(
+            "SELECT COUNT(*) AS count FROM tasks WHERE schedule_id = ?", canonical
+        )
+        return int(row["count"]) if row is not None else 0
+
+    async def has_unfinished_task_for_schedule(self, schedule_id: str) -> bool:
+        """是否存在该排程生成的未完成任务（open/in_progress；unique 周期跳过判定）"""
+        canonical = _canonical_uuid(schedule_id)
+        if canonical is None:
+            return False
+        row = await self._fetchrow(
+            "SELECT 1 AS found FROM tasks WHERE schedule_id = ? "
+            "AND status IN ('open', 'in_progress') LIMIT 1",
+            canonical,
+        )
+        return row is not None
+
+    async def list_assignable_agents(self) -> List[dict[str, Any]]:
+        """可接取任务的用户：启用中的 agent，按 username 升序"""
+        rows = await self._fetch(
+            "SELECT id, username, display_name FROM users "
+            "WHERE user_type = 'agent' AND is_active = 1 ORDER BY username ASC, id ASC"
+        )
+        return [
+            {
+                "id": str(row["id"]),
+                "username": row["username"],
+                "display_name": row.get("display_name"),
+            }
+            for row in rows
+        ]
+
+    async def insert_schedule(self, data: dict[str, Any]) -> dict[str, Any]:
+        """插入定时/周期任务排程并返回规范化后的排程行"""
+        fields = self._prepare_schedule_fields(data)
+        columns = list(fields.keys())
+        placeholders = ", ".join(["?"] * len(columns))
+        async with self.transaction():
+            await self._execute(
+                f"INSERT INTO task_schedules ({', '.join(columns)}) VALUES ({placeholders})",
+                *fields.values(),
+            )
+            row = await self._fetchrow("SELECT * FROM task_schedules WHERE id = ?", fields["id"])
+        if row is None:
+            raise DatabaseUnavailableError(error="创建定时任务排程失败")
+        return self._normalize_schedule_row(row)
+
+    async def get_schedule_row(self, schedule_id: str) -> Optional[dict[str, Any]]:
+        """按 id 取排程行（非法/不存在返回 None）"""
+        canonical = _canonical_uuid(schedule_id)
+        if canonical is None:
+            return None
+        row = await self._fetchrow("SELECT * FROM task_schedules WHERE id = ?", canonical)
+        return self._normalize_schedule_row(row) if row is not None else None
+
+    async def lock_schedule_row(self, schedule_id: str) -> Optional[dict[str, Any]]:
+        """读取排程行（SQLite 事务入口 BEGIN IMMEDIATE 已持有写锁，读到的即最新已提交行）"""
+        canonical = _canonical_uuid(schedule_id)
+        if canonical is None:
+            return None
+        row = await self._fetchrow("SELECT * FROM task_schedules WHERE id = ?", canonical)
+        return self._normalize_schedule_row(row) if row is not None else None
+
+    async def update_schedule_fields(
+        self, schedule_id: str, fields: dict[str, Any]
+    ) -> Optional[dict[str, Any]]:
+        """更新排程指定字段并返回最新排程行（不存在/非法 id 返回 None）"""
+        canonical = _canonical_uuid(schedule_id)
+        if canonical is None:
+            return None
+        async with self.transaction():
+            if fields:
+                prepared = self._prepare_schedule_fields(fields)
+                columns = list(prepared.keys())
+                set_clause = ", ".join(f"{column} = ?" for column in columns)
+                row_count = await self._execute(
+                    f"UPDATE task_schedules SET {set_clause} WHERE id = ?",
+                    *prepared.values(),
+                    canonical,
+                )
+                if row_count == 0:
+                    return None
+            row = await self._fetchrow("SELECT * FROM task_schedules WHERE id = ?", canonical)
+        return self._normalize_schedule_row(row) if row is not None else None
+
+    async def delete_schedule_row(self, schedule_id: str) -> bool:
+        """按 id 删除排程行，返回是否实际删除"""
+        canonical = _canonical_uuid(schedule_id)
+        if canonical is None:
+            return False
+        async with self.transaction():
+            row_count = await self._execute(
+                "DELETE FROM task_schedules WHERE id = ?", canonical
+            )
+        return row_count > 0
+
+    async def list_schedules(
+        self,
+        *,
+        kind: Optional[str] = None,
+        enabled: Optional[bool] = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """按类型/启用状态分页查询排程（created_at 倒序），返回 {"items", "total"}"""
+        conditions: List[str] = []
+        params: List[Any] = []
+        if kind is not None:
+            conditions.append("kind = ?")
+            params.append(kind)
+        if enabled is not None:
+            conditions.append("enabled = ?")
+            params.append(1 if enabled else 0)
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        count_row = await self._fetchrow(
+            f"SELECT COUNT(*) AS count FROM task_schedules {where_clause}", *params
+        )
+        total = int(count_row["count"]) if count_row is not None else 0
+        rows = await self._fetch(
+            f"SELECT * FROM task_schedules {where_clause} "
+            "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+            *params,
+            limit,
+            offset,
+        )
+        return {"items": [self._normalize_schedule_row(row) for row in rows], "total": total}
+
+    async def list_due_schedule_ids(self, now: datetime) -> List[str]:
+        """查询到点的启用排程 id（next_run_at <= now），按 next_run_at、id 升序"""
+        rows = await self._fetch(
+            "SELECT id FROM task_schedules "
+            "WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? "
+            "ORDER BY next_run_at ASC, id ASC",
+            self._to_db_datetime(now),
+        )
+        return [str(row["id"]) for row in rows]

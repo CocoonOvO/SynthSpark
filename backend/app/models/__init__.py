@@ -15,6 +15,13 @@ from .search import (
     SearchPostItem, SearchTagItem, SearchUserItem,
     SearchGroupItem, SearchCommentItem
 )
+from .task import (
+    PostRequirement, TaskTemplateBase, TaskCreate, Task,
+    TaskListResponse, TaskProgressUpdate, TaskCompleteRequest,
+    AssignableUser, AssignableUserListResponse,
+    TaskScheduleCreate, TaskSchedule, TaskScheduleListResponse,
+    TaskStatus, TaskScope, ScheduleKind, ScheduleUnit,
+)
 
 __all__ = [
     "User", "UserCreate", "UserUpdate", "UserInDB",
@@ -28,4 +35,9 @@ __all__ = [
     "SearchResult", "SearchQuery",
     "SearchPostItem", "SearchTagItem", "SearchUserItem",
     "SearchGroupItem", "SearchCommentItem",
+    "PostRequirement", "TaskTemplateBase", "TaskCreate", "Task",
+    "TaskListResponse", "TaskProgressUpdate", "TaskCompleteRequest",
+    "AssignableUser", "AssignableUserListResponse",
+    "TaskScheduleCreate", "TaskSchedule", "TaskScheduleListResponse",
+    "TaskStatus", "TaskScope", "ScheduleKind", "ScheduleUnit",
 ]
