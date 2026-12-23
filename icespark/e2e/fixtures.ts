@@ -179,7 +179,7 @@ export interface FixtureApiOptions {
 }
 
 const FIXTURE_API =
-  /\/api\/(?:auth\/(?:me|token)|site-config|stats\/summary|services\/avatar|posts|comments|likes|groups|tags|links|users|admin\/site-config)(?:\/|\?|$)/
+  /\/api\/(?:auth\/(?:me|token)|site-config|stats\/summary|services\/avatar|posts|comments|likes|groups|tags|links|users|admin\/site-config|admin\/task-schedules|admin\/tasks|tasks)(?:\/|\?|$)/
 
 function postDetail(item: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -261,6 +261,15 @@ export async function stubFixtureApi(page: Page, options: FixtureApiOptions = {}
     }
     if (path === '/api/links/') {
       await json(route, 200, links)
+      return
+    }
+
+    if (path === '/api/tasks' || path === '/api/admin/task-schedules') {
+      await json(route, 200, { items: [], total: 0 })
+      return
+    }
+    if (path === '/api/admin/tasks/assignable-users') {
+      await json(route, 200, { items: [], total: 0 })
       return
     }
 

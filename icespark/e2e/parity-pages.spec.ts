@@ -1,6 +1,7 @@
 import { expect, test, type Page } from './test'
 
 import { booted } from './helpers'
+import { stubTaskBoard } from './task-board-fixtures'
 
 /**
  * **逐页的纯鼠标门** —— 硬要求「单独用鼠标能完成全部交互」的覆盖面补齐。
@@ -628,6 +629,37 @@ test('纯鼠标：审计页点翻页按钮来去（零键盘）', async ({ page 
   await expect(page.locator('[data-testid="audit-position"]')).toHaveText('第 2 / 2 页')
   await page.click('[data-testid="audit-prev"]')
   await expect(page.locator('[data-testid="audit-position"]')).toHaveText('第 1 / 2 页')
+
+  await expectNoKeys(page)
+})
+
+test('纯鼠标：任务板点分类、点开表单并发布（零键盘）', async ({ page }) => {
+  await installRecorder(page)
+  const state = await stubTaskBoard(page, { role: 'superuser' })
+  await page.goto('/tasks')
+  await booted(page)
+
+  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(5)
+  await page.click('[data-testid="tasks-cat-periodic"]')
+  await expect(page.locator('[data-testid="schedule-card"]')).toHaveCount(2)
+  await page.click('[data-testid="tasks-cat-tasks"]')
+  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(5)
+
+  await page.click('[data-testid="tasks-new"]')
+  await expect(page.locator('[data-testid="task-form-dialog"]')).toBeVisible()
+  await page.fill('[data-testid="task-form-title"]', '鼠标发布任务')
+  await page.fill('[data-testid="task-form-description"]', '只点鼠标也能发布')
+  await page.check('[data-testid="task-tag"][data-tag="像素"]')
+  await page.click('[data-testid="task-form-submit"]')
+  await expect(page.locator('[data-testid="task-form-dialog"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="task-card"]')).toHaveCount(6)
+  await expect(page.locator('[data-testid="task-card"] h2').first()).toHaveText('鼠标发布任务')
+  expect(state.writes).toHaveLength(1)
+
+  await page.locator('[data-testid="task-card"]').nth(1).locator('[data-testid="task-cancel"]').click()
+  await expect(page.locator('[data-testid="task-confirm-dialog"]')).toBeVisible()
+  await page.click('[data-testid="task-confirm-cancel"]')
+  await expect(page.locator('[data-testid="task-confirm-dialog"]')).toHaveCount(0)
 
   await expectNoKeys(page)
 })
