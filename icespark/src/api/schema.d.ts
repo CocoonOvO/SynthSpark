@@ -2,7 +2,7 @@
  * 本文件由 openapi-typescript 生成，请勿手改。
  * 生成：npm run api:gen      校验：npm run api:check
  * 契约摘要：70 paths / 94 operations / 61 schemas
- * 契约指纹：sha256:1c6959950b6b4374
+ * 契约指纹：sha256:1ad3eecc87ddb8b7
  */
 
 export interface paths {
@@ -6574,6 +6574,8 @@ export interface operations {
                 kind?: ("once" | "periodic") | null;
                 /** @description 启用状态筛选 */
                 enabled?: boolean | null;
+                /** @description 状态筛选（all/enabled/published/disabled） */
+                status?: ("all" | "enabled" | "published" | "disabled") | null;
                 /** @description 返回数量 */
                 limit?: number;
                 /** @description 偏移量 */
