@@ -88,15 +88,23 @@ describe('任务板查询接口', () => {
     expect(init.method).toBe('GET')
   })
 
-  it('fetchTaskSchedules 走 /api/admin/task-schedules，enabled=false 也保留', async () => {
+  it('fetchTaskSchedules 走 /api/admin/task-schedules，传 kind/status/limit/offset', async () => {
     const fetchMock = stubFetch(fakeResponse(200, { items: [], total: 0 }))
-    await fetchTaskSchedules({ kind: 'once', enabled: false, limit: 10, offset: 0 })
+    await fetchTaskSchedules({ kind: 'once', status: 'published', limit: 10, offset: 0 })
     const { url } = callOf(fetchMock)
     expect(url.pathname).toBe('/api/admin/task-schedules')
     expect(url.searchParams.get('kind')).toBe('once')
-    expect(url.searchParams.get('enabled')).toBe('false')
+    expect(url.searchParams.get('status')).toBe('published')
+    expect(url.searchParams.has('enabled')).toBe(false)
     expect(url.searchParams.get('limit')).toBe('10')
     expect(url.searchParams.get('offset')).toBe('0')
+  })
+
+  it('fetchTaskSchedules 不给 status 时不带 status / enabled 参数', async () => {
+    const fetchMock = stubFetch(fakeResponse(200, { items: [], total: 0 }))
+    await fetchTaskSchedules({ kind: 'periodic' })
+    const { url } = callOf(fetchMock)
+    expect([...url.searchParams.keys()]).toEqual(['kind'])
   })
 })
 

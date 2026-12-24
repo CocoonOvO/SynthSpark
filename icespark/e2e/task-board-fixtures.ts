@@ -27,6 +27,7 @@ export interface TaskBoardState {
   tags: unknown[]
   writes: WriteRecord[]
   requests: RequestRecord[]
+  optionRequests: RequestRecord[]
   nextId: number
 }
 
@@ -346,6 +347,7 @@ export async function stubTaskBoard(
     tags: options.tags ? options.tags.slice() : DEFAULT_TAGS.slice(),
     writes: [],
     requests: [],
+    optionRequests: [],
     nextId: 1,
   }
 
@@ -507,6 +509,7 @@ export async function stubTaskBoard(
 
     if (path === '/api/admin/task-schedules' && method === 'GET') {
       const kind = url.searchParams.get('kind')
+      const status = url.searchParams.get('status')
       const enabledRaw = url.searchParams.get('enabled')
       const limitRaw = Number(url.searchParams.get('limit') ?? 20)
       const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.trunc(limitRaw) : 20
@@ -514,6 +517,18 @@ export async function stubTaskBoard(
       const offset = Number.isFinite(offsetRaw) && offsetRaw > 0 ? Math.trunc(offsetRaw) : 0
       let list = state.schedules.slice()
       if (kind) list = list.filter((schedule) => schedule.kind === kind)
+      if (status === 'enabled') list = list.filter((schedule) => schedule.enabled === true)
+      else if (status === 'published') {
+        list = list.filter(
+          (schedule) =>
+            schedule.kind === 'once' && !schedule.enabled && schedule.last_run_at != null,
+        )
+      } else if (status === 'disabled') {
+        list = list.filter(
+          (schedule) =>
+            !schedule.enabled && !(schedule.kind === 'once' && schedule.last_run_at != null),
+        )
+      }
       if (enabledRaw === 'true' || enabledRaw === 'false') {
         const want = enabledRaw === 'true'
         list = list.filter((schedule) => Boolean(schedule.enabled) === want)
@@ -539,6 +554,19 @@ export async function stubTaskBoard(
         }),
         body ?? {},
       )
+      if (created.kind === 'once') {
+        const runAtMs = Date.parse(String(created.run_at ?? ''))
+        if (!Number.isFinite(runAtMs) || runAtMs <= Date.now()) {
+          await json(route, 400, { detail: '一次性定时任务的 run_at 必须晚于当前时间' })
+          return
+        }
+      } else {
+        const runAtMs = Date.parse(String(created.run_at ?? ''))
+        if (!Number.isFinite(runAtMs) || runAtMs <= Date.now()) {
+          await json(route, 400, { detail: 'run_at 必须晚于当前时间' })
+          return
+        }
+      }
       created.next_run_at = nextRunAfterSave(created, null)
       state.schedules.unshift(created)
       await json(route, 201, created)
@@ -555,6 +583,31 @@ export async function stubTaskBoard(
       }
       const previous = state.schedules[index]!
       if (method === 'PUT') {
+        const payloadKind = body?.kind === 'periodic' ? 'periodic' : 'once'
+        const payloadEnabled = body?.enabled === undefined ? true : Boolean(body.enabled)
+        const wasPublishedOnce =
+          previous.kind === 'once' &&
+          previous.last_run_at !== null &&
+          previous.last_run_at !== undefined
+        if (wasPublishedOnce) {
+          if (payloadKind !== 'once') {
+            await json(route, 409, { detail: '已发布的一次性定时任务不能改为周期任务' })
+            return
+          }
+          if (!payloadEnabled) {
+            await json(route, 400, {
+              detail: '已发布的一次性定时任务保存即再次发布，必须保持启用',
+            })
+            return
+          }
+        }
+        if (payloadKind === 'once') {
+          const runAtMs = Date.parse(String(body?.run_at ?? ''))
+          if (!Number.isFinite(runAtMs) || runAtMs <= Date.now()) {
+            await json(route, 400, { detail: '一次性定时任务的 run_at 必须晚于当前时间' })
+            return
+          }
+        }
         const updated: Record<string, unknown> = {
           ...applyScheduleBody(previous, body ?? {}),
           updated_at: new Date().toISOString(),
@@ -565,6 +618,10 @@ export async function stubTaskBoard(
         return
       }
       if (method === 'DELETE') {
+        if (previous.last_task_id !== null && previous.last_task_id !== undefined) {
+          await json(route, 409, { detail: '该排程已生成过任务，请停用而非删除' })
+          return
+        }
         state.schedules.splice(index, 1)
         await route.fulfill({ status: 204 })
         return
@@ -572,6 +629,81 @@ export async function stubTaskBoard(
     }
 
     await json(route, 404, { detail: 'e2e 夹具没有这个任务板接口' })
+  })
+
+  await page.route(/\/api\/(?:groups|tags)\/(?:\?|$)/, async (route) => {
+    const request = route.request()
+    const method = request.method()
+    const url = new URL(request.url())
+    const path = url.pathname
+    if (method === 'GET') {
+      state.optionRequests.push({ method, path, search: url.search })
+      await route.fallback()
+      return
+    }
+    let body: Record<string, unknown> | null = null
+    const raw = request.postData()
+    if (raw) {
+      try {
+        body = JSON.parse(raw) as Record<string, unknown>
+      } catch {
+        body = null
+      }
+    }
+    state.optionRequests.push({ method, path, search: url.search })
+    state.writes.push({ method, path, body })
+    const failure = options.onRequest?.({ method, path, url, body, state })
+    if (failure) {
+      await json(route, failure.status, failure.body)
+      return
+    }
+    const name = typeof body?.name === 'string' ? body.name.trim() : ''
+    const now = new Date().toISOString()
+    if (path === '/api/groups/' && method === 'POST') {
+      if (!name) {
+        await json(route, 400, { detail: '分组名不能为空' })
+        return
+      }
+      if (state.groups.some((group) => (group as { name?: string }).name === name)) {
+        await json(route, 400, { detail: '分组名已存在' })
+        return
+      }
+      const created = {
+        id: `g-new-${state.nextId++}`,
+        name,
+        description: null,
+        icon: null,
+        sort_order: state.groups.length + 1,
+        post_count: 0,
+        created_at: now,
+        updated_at: now,
+      }
+      state.groups.push(created)
+      await json(route, 201, created)
+      return
+    }
+    if (path === '/api/tags/' && method === 'POST') {
+      if (!name) {
+        await json(route, 400, { detail: '标签名不能为空' })
+        return
+      }
+      if (state.tags.some((tag) => (tag as { name?: string }).name === name)) {
+        await json(route, 400, { detail: '标签名已存在' })
+        return
+      }
+      const created = {
+        id: `t-new-${state.nextId++}`,
+        name,
+        description: null,
+        color: null,
+        post_count: 0,
+        created_at: now,
+      }
+      state.tags.push(created)
+      await json(route, 201, created)
+      return
+    }
+    await json(route, 404, { detail: 'e2e 夹具没有这个表单选项接口' })
   })
 
   return state

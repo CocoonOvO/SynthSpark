@@ -448,9 +448,10 @@ test('定时任务：新建（分钟精度）、编辑未触发、启停、删�
   await expect(page.locator('[data-testid="schedule-card"]')).toHaveCount(2)
   const first = page.locator('[data-testid="schedule-card"]').first()
   const triggered = page.locator('[data-testid="schedule-card"]').nth(1)
-  await expect(first.locator('[data-testid="schedule-triggered"]')).toHaveText('未触发')
-  await expect(triggered.locator('[data-testid="schedule-triggered"]')).toHaveText('已触发')
-  await expect(triggered.locator('[data-testid="schedule-edit"]')).toHaveCount(0)
+  await expect(first.locator('[data-testid="schedule-state"]')).toHaveText('启用中')
+  await expect(triggered.locator('[data-testid="schedule-state"]')).toHaveText('已发布')
+  await expect(triggered.locator('[data-testid="schedule-triggered"]')).toHaveCount(0)
+  await expect(triggered.locator('[data-testid="schedule-edit"]')).toHaveCount(1)
   await expect(triggered.locator('[data-testid="schedule-toggle"]')).toHaveCount(0)
   await expect(triggered.locator('[data-testid="schedule-delete"]')).toHaveCount(0)
 

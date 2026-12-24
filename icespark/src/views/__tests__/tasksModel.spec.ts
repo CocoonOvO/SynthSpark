@@ -18,7 +18,10 @@ import {
   parseCountText,
   parseIntervalText,
   parseTaskListQuery,
+  scheduleActionKinds,
   scheduleResultLabel,
+  scheduleState,
+  SCHEDULE_STATE_LABELS,
   scheduleTogglePayload,
   TASK_CARD_HEIGHT,
   TASK_GRID_GAP,
@@ -350,7 +353,42 @@ describe('buildSchedulePayload', () => {
     })
   })
 
-  it('once 编辑：启用时仍要求未来时间，停用（enabled=false）允许保留过去时间', () => {
+  it('数量 0 回归：once / periodic 模板默认 1、可发 0 且要求为空；0 + 要求本地报错', () => {
+    expect(emptyTaskForm().countText).toBe('1')
+    const defaultOnce = buildSchedulePayload(
+      'once',
+      scheduleForm({ countText: '1', requirements: [] }),
+      { now },
+    )
+    expect(defaultOnce).toMatchObject({
+      ok: true,
+      payload: { target_post_count: 1, post_requirements: [] },
+    })
+    expect(
+      buildSchedulePayload(
+        'periodic',
+        scheduleForm({ countText: '1', requirements: [] }),
+        { now },
+      ),
+    ).toMatchObject({ ok: true, payload: { target_post_count: 1, post_requirements: [] } })
+
+    for (const kind of ['once', 'periodic'] as const) {
+      const zero = buildSchedulePayload(
+        kind,
+        scheduleForm({ countText: '0', requirements: [] }),
+        { now },
+      )
+      expect(zero.ok).toBe(true)
+      if (zero.ok) {
+        expect(zero.payload).toMatchObject({ target_post_count: 0, post_requirements: [] })
+      }
+      expect(
+        buildSchedulePayload(kind, scheduleForm({ countText: '0' }), { now }),
+      ).toEqual({ ok: false, error: '指定文章数量为 0 时，单篇要求必须为空' })
+    }
+  })
+
+  it('once 编辑（含停用/已发布再次发布）都要求未来时间；未来时间停用仍可保存', () => {
     expect(
       buildSchedulePayload('once', scheduleForm({ runAt: past, enabled: true }), {
         now,
@@ -358,7 +396,14 @@ describe('buildSchedulePayload', () => {
       }),
     ).toEqual({ ok: false, error: '触发时间必须晚于当前时间' })
 
-    const disabled = buildSchedulePayload('once', scheduleForm({ runAt: past, enabled: false }), {
+    expect(
+      buildSchedulePayload('once', scheduleForm({ runAt: past, enabled: false }), {
+        now,
+        editing: true,
+      }),
+    ).toEqual({ ok: false, error: '触发时间必须晚于当前时间' })
+
+    const disabled = buildSchedulePayload('once', scheduleForm({ runAt: future, enabled: false }), {
       now,
       editing: true,
     })
@@ -523,6 +568,12 @@ describe('parseTaskListQuery / taskListQueryParams', () => {
       page: 1,
       needsNormalize: false,
     })
+    expect(parseTaskListQuery({ cat: 'once', status: 'published', page: '2' })).toEqual({
+      cat: 'once',
+      status: 'published',
+      page: 2,
+      needsNormalize: false,
+    })
   })
 
   it('显式默认值需要归一（URL 里不写 cat=tasks / status=all / page=1）', () => {
@@ -572,6 +623,24 @@ describe('parseTaskListQuery / taskListQueryParams', () => {
       status: 'all',
       needsNormalize: true,
     })
+    expect(parseTaskListQuery({ cat: 'periodic', status: 'published' })).toEqual({
+      cat: 'periodic',
+      status: 'all',
+      page: 1,
+      needsNormalize: true,
+    })
+    expect(parseTaskListQuery({ cat: 'once', status: 'enabled' })).toEqual({
+      cat: 'once',
+      status: 'enabled',
+      page: 1,
+      needsNormalize: false,
+    })
+    expect(parseTaskListQuery({ cat: 'tasks', status: 'published' })).toEqual({
+      cat: 'tasks',
+      status: 'all',
+      page: 1,
+      needsNormalize: true,
+    })
     expect(parseTaskListQuery({ cat: 'tasks', status: 'enabled' })).toMatchObject({
       cat: 'tasks',
       status: 'all',
@@ -591,6 +660,12 @@ describe('parseTaskListQuery / taskListQueryParams', () => {
       page: '2',
     })
     expect(taskListQueryParams('once', 'all', 1)).toEqual({ cat: 'once' })
+    expect(taskListQueryParams('once', 'published', 2)).toEqual({
+      cat: 'once',
+      status: 'published',
+      page: '2',
+    })
+    expect(taskListQueryParams('periodic', 'published', 1)).toEqual({ cat: 'periodic' })
     expect(taskListQueryParams('periodic', 'disabled', 3)).toEqual({
       cat: 'periodic',
       status: 'disabled',
@@ -610,9 +685,122 @@ describe('parseTaskListQuery / taskListQueryParams', () => {
   it('taskListStatusFor 只认当前分类的取值', () => {
     expect(taskListStatusFor('tasks', 'completed')).toBe('completed')
     expect(taskListStatusFor('tasks', 'enabled')).toBe('all')
+    expect(taskListStatusFor('tasks', 'published')).toBe('all')
     expect(taskListStatusFor('once', 'enabled')).toBe('enabled')
+    expect(taskListStatusFor('once', 'published')).toBe('published')
+    expect(taskListStatusFor('once', 'disabled')).toBe('disabled')
+    expect(taskListStatusFor('once', 'open')).toBe('all')
     expect(taskListStatusFor('once', 'completed')).toBe('all')
+    expect(taskListStatusFor('periodic', 'published')).toBe('all')
     expect(taskListStatusFor('periodic', 123)).toBe('all')
+  })
+})
+
+describe('scheduleState（三态派生）', () => {
+  it('once：启用中 / 已发布（已触发且停用）/ 已停用（未触发且停用）', () => {
+    const runAt = '2026-12-25T01:30:00.000Z'
+    const lastRunAt = '2026-12-23T01:30:00.000Z'
+    expect(scheduleState(schedule({ kind: 'once', enabled: true, last_run_at: null }))).toBe(
+      'enabled',
+    )
+    expect(
+      scheduleState(schedule({ kind: 'once', enabled: false, last_run_at: lastRunAt })),
+    ).toBe('published')
+    expect(scheduleState(schedule({ kind: 'once', enabled: false, last_run_at: null }))).toBe(
+      'disabled',
+    )
+    expect(scheduleState(schedule({ kind: 'once', enabled: true, run_at: runAt }))).toBe(
+      'enabled',
+    )
+  })
+
+  it('periodic 仅两态：启用中 / 已停用（即便有 last_run_at 也不派生已发布）', () => {
+    expect(scheduleState(schedule({ kind: 'periodic', enabled: true, last_run_at: null }))).toBe(
+      'enabled',
+    )
+    expect(
+      scheduleState(
+        schedule({ kind: 'periodic', enabled: false, last_run_at: '2026-12-23T01:30:00.000Z' }),
+      ),
+    ).toBe('disabled')
+    expect(scheduleState(schedule({ kind: 'periodic', enabled: false, last_run_at: null }))).toBe(
+      'disabled',
+    )
+  })
+
+  it('状态文案：启用中 / 已发布 / 已停用', () => {
+    expect(SCHEDULE_STATE_LABELS).toEqual({
+      enabled: '启用中',
+      published: '已发布',
+      disabled: '已停用',
+    })
+  })
+})
+
+describe('scheduleActionKinds（动作表）', () => {
+  it('once 首次待触发（last_run_at 空）：启用中/已停用都有启停；从未生成任务才可删', () => {
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: true, last_run_at: null, last_task_id: null }),
+      ),
+    ).toEqual(['view', 'edit', 'toggle', 'delete'])
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: true, last_run_at: null, last_task_id: 't-done' }),
+      ),
+    ).toEqual(['view', 'edit', 'toggle'])
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: false, last_run_at: null, last_task_id: null }),
+      ),
+    ).toEqual(['view', 'edit', 'toggle', 'delete'])
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: false, last_run_at: null, last_task_id: 't-done' }),
+      ),
+    ).toEqual(['view', 'edit', 'toggle'])
+  })
+
+  it('once 已触发过（last_run_at 非空）：已发布与再次发布后的启用中都只留查看/编辑，无停用与删除', () => {
+    const lastRunAt = '2026-12-23T01:30:00.000Z'
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: false, last_run_at: lastRunAt, last_task_id: 't-done' }),
+      ),
+    ).toEqual(['view', 'edit'])
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: true, last_run_at: lastRunAt, last_task_id: 't-done' }),
+      ),
+    ).toEqual(['view', 'edit'])
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: true, last_run_at: lastRunAt, last_task_id: null }),
+      ),
+    ).toEqual(['view', 'edit'])
+  })
+
+  it('periodic：两态都有启停；仅从未生成过任务可删（已触发过也保持）', () => {
+    expect(
+      scheduleActionKinds(
+        schedule({
+          kind: 'periodic',
+          enabled: true,
+          last_run_at: '2026-12-23T01:30:00.000Z',
+          last_task_id: null,
+        }),
+      ),
+    ).toEqual(['view', 'edit', 'toggle', 'delete'])
+    expect(
+      scheduleActionKinds(
+        schedule({
+          kind: 'periodic',
+          enabled: false,
+          last_run_at: null,
+          last_task_id: 't-sched',
+        }),
+      ),
+    ).toEqual(['view', 'edit', 'toggle'])
   })
 })
 
