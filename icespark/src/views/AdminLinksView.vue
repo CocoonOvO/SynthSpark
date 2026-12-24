@@ -771,7 +771,7 @@ function plate(i: number): string {
             取消
           </button>
           <button
-            class="btn focusable danger"
+            class="btn focusable danger confirm-ok"
             data-testid="link-del-confirm"
             type="button"
             :disabled="deleting"
@@ -919,12 +919,31 @@ function plate(i: number): string {
 }
 
 /*
- * 「删除」这类破坏性动作只让描边变品红：`--spark` 在白底上的对比度只有 ~2.9:1，
- * 当文字色不合格（与 `NotFoundView.vue` 那条注释同一个结论）。
+ * 内联否定动作回归普通按钮的蓝描边（`--spark` 只留给点赞/高亮等强调用法）；
+ * 破坏性确认弹窗的确认键另走深墨蓝实底反白。
  */
 .btn.danger {
   color: var(--blue-700);
-  border-color: var(--spark);
+  border-color: var(--blue-400);
+}
+
+/* 破坏性确认键：深墨蓝实底反白；聚焦时保持深底反白，焦点光标改反白 */
+.del-panel .btn.confirm-ok {
+  background-color: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.del-panel .btn.confirm-ok:hover,
+.del-panel .btn.confirm-ok:is(.is-focused, :focus-visible) {
+  background-color: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.del-panel .btn.confirm-ok:is(.is-focused, :focus-visible)::before,
+.del-panel .btn.confirm-ok:is(.is-focused, :focus-visible)::after {
+  background: var(--paper);
 }
 
 .btn.ghost {
@@ -959,7 +978,7 @@ function plate(i: number): string {
 }
 
 .err {
-  border-left: 8px solid var(--spark);
+  border-left: 8px solid var(--ink);
   color: var(--blue-700);
 }
 

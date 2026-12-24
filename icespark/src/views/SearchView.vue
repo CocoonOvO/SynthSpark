@@ -531,7 +531,7 @@ onUnmounted(stop)
 
 .form-note.err {
   color: var(--blue-700);
-  border-left: 3px solid var(--spark);
+  border-left: 3px solid var(--ink);
   padding-left: 8px;
 }
 

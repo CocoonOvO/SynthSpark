@@ -2756,7 +2756,7 @@ onUnmounted(() => {
           <button
             ref="confirmOkEl"
             type="button"
-            class="btn focusable danger"
+            class="btn focusable danger confirm-ok"
             data-testid="task-confirm-ok"
             :class="{ 'is-focused': confirmFocus === 1 }"
             :disabled="confirmBusy"
@@ -2895,7 +2895,26 @@ onUnmounted(() => {
 
 .btn.danger {
   color: var(--blue-700);
-  border-color: var(--spark);
+  border-color: var(--blue-400);
+}
+
+/* 破坏性确认键：深墨蓝实底反白；聚焦时保持深底反白，焦点光标改反白，不被全局浅蓝焦点底覆盖 */
+.confirm-panel .btn.confirm-ok {
+  background-color: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.confirm-panel .btn.confirm-ok:hover,
+.confirm-panel .btn.confirm-ok:is(.is-focused, :focus-visible) {
+  background-color: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.confirm-panel .btn.confirm-ok:is(.is-focused, :focus-visible)::before,
+.confirm-panel .btn.confirm-ok:is(.is-focused, :focus-visible)::after {
+  background: var(--paper);
 }
 
 .btn.mini {
@@ -2940,7 +2959,7 @@ onUnmounted(() => {
 }
 
 .err {
-  border-left: 8px solid var(--spark);
+  border-left: 8px solid var(--ink);
   color: var(--blue-700);
 }
 
@@ -3062,7 +3081,7 @@ onUnmounted(() => {
 }
 
 .badge.status-cancelled {
-  border-color: var(--spark);
+  border-color: var(--blue-300);
   background: var(--paper);
   color: var(--ink-soft);
 }

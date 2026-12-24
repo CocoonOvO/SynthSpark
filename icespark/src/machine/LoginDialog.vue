@@ -259,8 +259,8 @@ onUnmounted(() => {
   margin: 0;
   padding: 7px 10px;
   background: var(--blue-100);
-  border-left: 8px solid var(--spark);
-  color: var(--spark);
+  border-left: 8px solid var(--ink);
+  color: var(--blue-700);
   font-size: 12px;
 }
 

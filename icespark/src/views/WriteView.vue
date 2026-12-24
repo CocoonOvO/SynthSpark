@@ -2056,7 +2056,7 @@ onUnmounted(() => {
           </button>
           <button
             type="button"
-            class="chip is-danger focusable"
+            class="chip is-danger focusable confirm-ok"
             :class="{ 'is-focused': confirmFocus.index.value === 1 }"
             data-testid="write-confirm-ok"
             @mouseenter="confirmFocus.hover(1)"
@@ -2142,7 +2142,7 @@ onUnmounted(() => {
 
 .save-note.is-bad,
 .note.is-bad {
-  color: var(--spark);
+  color: var(--blue-700);
 }
 
 /* 面板容器拿原生焦点（为了 Tab 陷阱），但它不是可交互控件：不要画焦点环 */
@@ -2451,8 +2451,27 @@ onUnmounted(() => {
 }
 
 .chip.is-danger {
-  border-color: var(--spark);
-  color: var(--spark);
+  border-color: var(--blue-400);
+  color: var(--blue-700);
+}
+
+/* 破坏性确认键：深墨蓝实底反白；聚焦时保持深底反白，焦点光标改反白 */
+.confirm .chip.confirm-ok {
+  background-color: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.confirm .chip.confirm-ok:hover,
+.confirm .chip.confirm-ok:is(.is-focused, :focus-visible) {
+  background-color: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.confirm .chip.confirm-ok:is(.is-focused, :focus-visible)::before,
+.confirm .chip.confirm-ok:is(.is-focused, :focus-visible)::after {
+  background: var(--paper);
 }
 
 .field {
