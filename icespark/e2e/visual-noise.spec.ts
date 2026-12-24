@@ -31,18 +31,35 @@ async function cursorInfo(loc: Locator): Promise<{ before: string; after: string
   })
 }
 
-async function expectDarkConfirmFocused(loc: Locator, ink: string, paper: string): Promise<void> {
-  await expect(loc).toHaveClass(/is-focused/)
-  await expect(loc).toHaveCSS('background-color', ink)
-  await expect(loc).toHaveCSS('border-top-color', ink)
-  await expect(loc).toHaveCSS('color', paper)
-  const cursor = await cursorInfo(loc)
-  expect(cursor.content).not.toBe('none')
-  expect(cursor.before).toBe(paper)
-  expect(cursor.after).toBe(paper)
+async function expectConfirmIdle(
+  loc: Locator,
+  paper: string,
+  blue300: string,
+  blue700: string,
+): Promise<void> {
+  await expect(loc).toHaveCSS('background-color', paper)
+  await expect(loc).toHaveCSS('border-top-color', blue300)
+  await expect(loc).toHaveCSS('color', blue700)
 }
 
-test('任务板：否定动作蓝描边、已取消/已停用徽标降噪、错误条与确认键深墨蓝反白（含聚焦可读）', async ({
+async function expectConfirmFocused(
+  loc: Locator,
+  blue200: string,
+  blue300: string,
+  blue700: string,
+  blue500: string,
+): Promise<void> {
+  await expect(loc).toHaveClass(/is-focused/)
+  await expect(loc).toHaveCSS('background-color', blue200)
+  await expect(loc).toHaveCSS('border-top-color', blue300)
+  await expect(loc).toHaveCSS('color', blue700)
+  const cursor = await cursorInfo(loc)
+  expect(cursor.content).not.toBe('none')
+  expect(cursor.before).toBe(blue500)
+  expect(cursor.after).toBe(blue500)
+}
+
+test('任务板：否定动作蓝描边、已取消/已停用徽标降噪、错误条与确认键淡蓝边框（聚焦沿用 focusable）', async ({
   page,
 }) => {
   const state = await stubTaskBoard(page)
@@ -52,6 +69,7 @@ test('任务板：否定动作蓝描边、已取消/已停用徽标降噪、错�
   const blue400 = await tokenRgb(page, '--blue-400')
   const blue700 = await tokenRgb(page, '--blue-700')
   const blue200 = await tokenRgb(page, '--blue-200')
+  const blue500 = await tokenRgb(page, '--blue-500')
   const ink = await tokenRgb(page, '--ink')
   const inkSoft = await tokenRgb(page, '--ink-soft')
   const paper = await tokenRgb(page, '--paper')
@@ -111,27 +129,27 @@ test('任务板：否定动作蓝描边、已取消/已停用徽标降噪、错�
   await expect(cancel).toHaveCSS('color', blue700)
   await expect(cancel).toHaveClass(/is-focused/)
   await expect(cancel).toHaveCSS('background-color', blue200)
-  await expect(ok).toHaveCSS('background-color', ink)
-  await expect(ok).toHaveCSS('border-top-color', ink)
-  await expect(ok).toHaveCSS('color', paper)
+  await expectConfirmIdle(ok, paper, blue300, blue700)
 
   await press(page, 'ArrowRight')
-  await expectDarkConfirmFocused(ok, ink, paper)
+  await expectConfirmFocused(ok, blue200, blue300, blue700, blue500)
   await press(page, 'Enter')
   await expect(page.locator('[data-testid="task-confirm-dialog"]')).toHaveCount(0)
   await expect(page.locator('[data-testid="tasks-action-note"]')).toContainText('已取消任务')
   expect(state.writes.some((item) => item.path === '/api/admin/tasks/t-open/cancel')).toBe(true)
 })
 
-test('外链管理：内联删除蓝描边、删除确认键深墨蓝反白聚焦可读、失败错误条降噪', async ({
+test('外链管理：内联删除蓝描边、删除确认键淡蓝边框与聚焦、失败错误条降噪', async ({
   page,
 }) => {
   await stubTaskBoard(page)
   await page.goto('/admin/links')
   await booted(page)
+  const blue300 = await tokenRgb(page, '--blue-300')
   const blue400 = await tokenRgb(page, '--blue-400')
   const blue700 = await tokenRgb(page, '--blue-700')
   const blue200 = await tokenRgb(page, '--blue-200')
+  const blue500 = await tokenRgb(page, '--blue-500')
   const ink = await tokenRgb(page, '--ink')
   const paper = await tokenRgb(page, '--paper')
 
@@ -147,12 +165,10 @@ test('外链管理：内联删除蓝描边、删除确认键深墨蓝反白聚�
   await expect(cancel).toHaveCSS('color', blue700)
   await expect(cancel).toHaveClass(/is-focused/)
   await expect(cancel).toHaveCSS('background-color', blue200)
-  await expect(ok).toHaveCSS('background-color', ink)
-  await expect(ok).toHaveCSS('border-top-color', ink)
-  await expect(ok).toHaveCSS('color', paper)
+  await expectConfirmIdle(ok, paper, blue300, blue700)
 
   await press(page, 'ArrowRight')
-  await expectDarkConfirmFocused(ok, ink, paper)
+  await expectConfirmFocused(ok, blue200, blue300, blue700, blue500)
   await press(page, 'Enter')
   await expect(page.locator('[data-testid="link-del-dialog"]')).toHaveCount(0)
   const err = page.locator('[data-testid="link-action-error"]')
@@ -246,15 +262,16 @@ test('站点设置：关于/页脚删除按钮蓝描边、dirty 仍保留 spark�
   await expect(err).toHaveCSS('color', blue700)
 })
 
-test('写作页：删除确认键深墨蓝反白聚焦可读、取消键普通蓝描边', async ({ page }) => {
+test('写作页：删除确认键淡蓝边框与聚焦、取消键普通蓝描边', async ({ page }) => {
   await stubTaskBoard(page)
   await page.goto('/write/fixture-post')
   await booted(page)
   await expect(page.locator('[data-testid="write-title"]')).not.toHaveValue('')
+  const blue300 = await tokenRgb(page, '--blue-300')
   const blue400 = await tokenRgb(page, '--blue-400')
   const blue700 = await tokenRgb(page, '--blue-700')
   const blue200 = await tokenRgb(page, '--blue-200')
-  const ink = await tokenRgb(page, '--ink')
+  const blue500 = await tokenRgb(page, '--blue-500')
   const paper = await tokenRgb(page, '--paper')
 
   await page.click('[data-testid="write-open-meta"]')
@@ -266,12 +283,10 @@ test('写作页：删除确认键深墨蓝反白聚焦可读、取消键普通�
   await expect(cancel).toHaveCSS('color', blue700)
   await expect(cancel).toHaveClass(/is-focused/)
   await expect(cancel).toHaveCSS('background-color', blue200)
-  await expect(ok).toHaveCSS('background-color', ink)
-  await expect(ok).toHaveCSS('border-top-color', ink)
-  await expect(ok).toHaveCSS('color', paper)
+  await expectConfirmIdle(ok, paper, blue300, blue700)
 
   await press(page, 'ArrowRight')
-  await expectDarkConfirmFocused(ok, ink, paper)
+  await expectConfirmFocused(ok, blue200, blue300, blue700, blue500)
   await page.click('[data-testid="write-confirm-cancel"]')
   await expect(page.locator('[data-testid="write-confirm"]')).toHaveCount(0)
 })
