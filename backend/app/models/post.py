@@ -11,7 +11,7 @@ PostStatus = Literal["draft", "published", "archived"]
 class PostBase(BaseModel):
     """文章基础模型"""
     title: str = Field(..., min_length=1, max_length=200)
-    content: str = Field(..., min_length=1)
+    content: str = Field(default="", description="文章内容，草稿允许为空")
     introduction: Optional[str] = Field(None, max_length=500)
     cover_image: Optional[str] = None
     status: str = Field(default="draft")  # draft, published, archived
