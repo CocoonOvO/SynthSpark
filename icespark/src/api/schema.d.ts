@@ -2,7 +2,7 @@
  * 本文件由 openapi-typescript 生成，请勿手改。
  * 生成：npm run api:gen      校验：npm run api:check
  * 契约摘要：70 paths / 94 operations / 61 schemas
- * 契约指纹：sha256:273b4fde292a2de3
+ * 契约指纹：sha256:1c6959950b6b4374
  */
 
 export interface paths {
@@ -2399,7 +2399,11 @@ export interface components {
         Post: {
             /** Title */
             title: string;
-            /** Content */
+            /**
+             * Content
+             * @description 文章内容，草稿允许为空
+             * @default
+             */
             content: string;
             /** Introduction */
             introduction?: string | null;
@@ -2468,7 +2472,11 @@ export interface components {
         PostCreate: {
             /** Title */
             title: string;
-            /** Content */
+            /**
+             * Content
+             * @description 文章内容，草稿允许为空
+             * @default
+             */
             content: string;
             /** Introduction */
             introduction?: string | null;
