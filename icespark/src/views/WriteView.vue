@@ -2455,23 +2455,10 @@ onUnmounted(() => {
   color: var(--blue-700);
 }
 
-/* 破坏性确认键：深墨蓝实底反白；聚焦时保持深底反白，焦点光标改反白 */
+/* 破坏性确认键：只比取消/普通按钮（blue-400）淡一档边框；纸白底 + 普通蓝字，不加特殊填充/hover，聚焦沿用全站 .focusable */
 .confirm .chip.confirm-ok {
-  background-color: var(--ink);
-  border-color: var(--ink);
-  color: var(--paper);
-}
-
-.confirm .chip.confirm-ok:hover,
-.confirm .chip.confirm-ok:is(.is-focused, :focus-visible) {
-  background-color: var(--ink);
-  border-color: var(--ink);
-  color: var(--paper);
-}
-
-.confirm .chip.confirm-ok:is(.is-focused, :focus-visible)::before,
-.confirm .chip.confirm-ok:is(.is-focused, :focus-visible)::after {
-  background: var(--paper);
+  color: var(--blue-700);
+  border-color: var(--blue-300);
 }
 
 .field {
