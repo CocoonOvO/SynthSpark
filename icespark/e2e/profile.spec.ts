@@ -215,6 +215,14 @@ test('保存失败：后端 detail 原文（422 校验数组 / 500 字符串两�
   await expect(page.locator('[data-testid="profile-save-error"]')).toContainText(
     '不是合法的邮箱地址',
   )
+  await expect(page.locator('[data-testid="profile-save-error"]')).toHaveCSS(
+    'border-left-color',
+    'rgb(18, 58, 82)',
+  )
+  await expect(page.locator('[data-testid="profile-save-error"]')).toHaveCSS(
+    'color',
+    'rgb(27, 90, 125)',
+  )
 
   // 形状二：500，detail 是字符串
   stub.putReply = { status: 500, body: { detail: '数据库连接不可用' } }

@@ -215,6 +215,15 @@ test.describe('点赞（FE-06）', () => {
     await booted(page)
     await expect(page.locator('[data-testid="action-like"]')).toContainText('已点赞')
     await expect(page.locator('[data-testid="like-count"]')).toHaveText('5')
+    await expect(page.locator('[data-testid="action-like"]')).toHaveClass(/\bon\b/)
+    await expect(page.locator('[data-testid="action-like"]')).toHaveCSS(
+      'color',
+      'rgb(255, 92, 138)',
+    )
+    await expect(page.locator('[data-testid="action-like"]')).toHaveCSS(
+      'border-top-color',
+      'rgb(255, 92, 138)',
+    )
 
     await page.click('[data-testid="action-like"]')
     await expect(page.locator('[data-testid="action-like"]')).toContainText('点赞')
@@ -296,6 +305,15 @@ test.describe('点赞（FE-06）', () => {
     await expect(page.locator('[data-testid="like-error"]')).toContainText(
       '点赞太频繁，请稍后再试',
     )
+    await expect(page.locator('[data-testid="like-error"]')).toHaveCSS(
+      'border-left-color',
+      'rgb(18, 58, 82)',
+    )
+    await expect(page.locator('[data-testid="like-error"]')).toHaveCSS(
+      'border-left-width',
+      '3px',
+    )
+    await expect(page.locator('[data-testid="like-error"]')).toHaveCSS('color', 'rgb(27, 90, 125)')
     await expect(likeBtn).toContainText('点赞')
     await expect(page.locator('[data-testid="like-count"]')).toHaveText('2')
 
@@ -345,6 +363,18 @@ test.describe('评论（FE-06）', () => {
     await page.fill('[data-testid="comment-content"]', '路过留个脚印')
     await page.click('[data-testid="comment-submit"]')
     await expect(page.locator('[data-testid="comment-error"]')).toContainText('匿名评论需要填写称呼')
+    await expect(page.locator('[data-testid="comment-error"]')).toHaveCSS(
+      'border-left-color',
+      'rgb(18, 58, 82)',
+    )
+    await expect(page.locator('[data-testid="comment-error"]')).toHaveCSS(
+      'border-left-width',
+      '3px',
+    )
+    await expect(page.locator('[data-testid="comment-error"]')).toHaveCSS(
+      'color',
+      'rgb(27, 90, 125)',
+    )
     expect(posts).toHaveLength(0)
 
     await page.fill('[data-testid="comment-author-name"]', '路人甲')
