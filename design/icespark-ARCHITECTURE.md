@@ -5113,3 +5113,81 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
 - **`PUT` 已发布 once 的 `enabled` 省略语义**：省略时按 Pydantic 默认 `true` 视为再次发布；显式 `false` 400（契约要求）；失败请求逐字段零变更（含历史字段与 `updated_at`）。
 - **Mock 与真实后端**：前端独立探针的 `POST /api/groups|tags/`、`status` 过滤、once `run_at` 与已发布再次发布校验按契约实现，真实 PG/SQLite 行为由后端独立验证（task-15）承担；前端零 8002 依赖。
 - **既有边界沿用**：自适应分页/紧凑卡片定高 150px/行距 10px 与 CSS 联动、窄屏页码点裁剪、栅格卡片级焦点与键盘动作在详情底部、鼠标关闭模态共享焦点、resize 短暂 loading、操作提示条 34px 单行槽、`AboutView` `TAB_IDS` 边缘等沿用 §72.6/§72.3；仅超管管理页无 Agent 操作界面、调度器进程内轮询（默认 60 秒、触发延迟上限约一个间隔）、SQLite 单写者/多实例依赖 PG `FOR UPDATE` 行锁、契约快照历史值等沿用 §72.3/§72.7。
+
+---
+
+## 74. 2026-12-24 晚 视觉降噪：全站否定性样式统一
+
+> 问题：`--spark #FF5C8A` 是唯一强调色，却被 `.danger`/`.is-danger` 借作否定按钮整圈描边/文字色；任务板按钮与确认弹窗多，鲜红反复出现与克制的蓝调冲突。用户确认**方案 A + 全站 icespark 统一**：否定性动作回归蓝色系、`spark` 只保留非否定强调，不新增危险色；**不改调色板/tokens**（`src/styles/tokens.ts`、`src/styles/tokens.generated.css` 零改动、`tokens:check` PASS、`--spark #FF5C8A` 不变）。最终验证 **PASS** 并已合入 `integration/task-board-opts`（HEAD `ab9aec5c`）。**§73 及以前保持原值，其中视觉/预算/E2E 数字为当时口径；当前视觉规范与基线以本节与 `AGENTS.md`/`README.md` 为准。**
+
+### 74.1 问题与用户确认
+
+- **问题**：否定性动作（任务板取消/删除、外链删除、写作页删除、站点设置条目删除、破坏性确认弹窗确认键等）借用唯一强调色 `--spark #FF5C8A`（品红）整圈描边/文字色；全站以蓝调为主，任务板按钮与确认弹窗多，鲜红反复出现与克制的蓝调冲突。
+- **用户确认**：采用**方案 A + 全站统一**——否定性动作回归既有蓝色系（paper 底 + `blue-400` 边 + `blue-700` 字）；`spark` 只保留给非否定强调；破坏性确认弹窗确认键使用**纸白底 + 普通蓝字 + 更淡一档蓝边框**（最终口径，见 74.2 与迭代记录）。
+- **不改调色板的理由**：`--spark` 在点赞激活 `.act.on`、语法高亮 `.hljs-string`、404 glitch 刃边、About `.fact-icon`、暂停菜单提示、dirty/超限/diff-old 等 **14 处源码规则**（含说明注释，不含 tokens/样机）仍有非否定强调语义；全局换色或新增「危险色」token 会波及这些强调与全站配色，也破坏 `tokens:check` 的零漂移约束。方案 A 让否定动作只用既有蓝阶 + `--ink`，`spark` 语义收窄为纯强调，视觉不新增颜色。
+
+### 74.2 最终规则表（before → after）
+
+| 对象 | Before | After（最终口径） |
+|------|--------|------------------|
+| 内联否定动作按钮（`TasksView .btn.danger`、`AdminLinksView .btn.danger`、`WriteView .chip.is-danger`、`AdminSiteView .act-btn.is-danger`） | 用 `--spark` 品红描边/字（"破坏性动作只让描边变品红"） | **paper 底 + `blue-400` rgb(111,188,224) 边 + `blue-700` rgb(27,90,125) 字**，与同页普通按钮/chip 同款蓝描边；保留 class/testid/确认流程，不再用 spark |
+| 破坏性确认弹窗确认键（`task-confirm-ok`、`link-del-confirm`、`write-confirm-ok`） | 原为破坏性按钮/普通蓝描边；第一轮曾试作深墨蓝实底反白 + 白色焦点光标（已否决，见下） | **普通纸白底 `--paper` rgb(255,255,255) + `blue-700` rgb(27,90,125) 字 + 更淡一档边框 `blue-300` rgb(168,216,239)**；无特殊填充色、无深色 hover；文字对比度 **7.49**；键盘聚焦沿用全站 `.focusable`（bg `blue-200` rgb(214,236,248)、蓝字对比 **6.14**、边框保持 blue-300、`blue-500` rgb(61,155,208) 焦点光标可见）；取消键边框仍 `blue-400`（初始焦点在取消，两键以边框淡一档区分）；ESC 零请求、→+Enter 确认/取消路径不变 |
+| 错误提示（`.err`、`.form-note.err`、`.like-error`、`.save-note.is-bad`、`.note.is-bad`） | 用 spark 的左边线/文字 | `.err` 左边线 `--ink` rgb(18,58,82) **8px**；Search/PostDetail `.form-note.err`/`.like-error` 左边线 ink **3px**；文字统一 `blue-700`（Write `.save-note.is-bad`/`.note.is-bad` 文字 blue-700）；背景仍 `blue-100`；对比度 **7.09 / 7.49**；布局/语义/后端 detail 原文不变 |
+| 已取消/已停用徽标（`.badge.status-cancelled`） | spark 边框 | 边框 **`blue-300` rgb(168,216,239)** + paper 底 + `ink-soft` 字，区别于待接取/进行中/已完成（任务四态与排程三态两两可区分） |
+| 保留 `spark` 的非否定强调 | 点赞激活 `.act.on`、语法高亮 `.hljs-string`、404 glitch 刃边、About `.fact-icon`、暂停菜单提示 `.pause-hint`、AdminSite `.seg-count.is-dirty`/`.diff-old`、TextEditorDialog `.lt-count.over`、调色板/样机 | **不动**（源码 14 处规则，不含 tokens/样机；运行时 `--spark` 仍 rgb(255,92,138)） |
+
+- **确认键迭代记录（仅历史说明）**：视觉第一轮曾按早期方案试作深墨蓝实底反白（`--ink` 填底 + `--paper` 白字 + 白色焦点光标；`083fa604`/`c663afa2`，中间实测视觉探针 65/65）；主人看完后否决「不要特殊的填充色，只让边框淡一点」→ task-24（`26aa0ef3`/`cdcd246f`）改为当前**纸白底 + `blue-700` 字 + `blue-300` 淡边框无填充**，聚焦沿用全站 `.focusable`。**当前规范与基线只采用最终淡边框版本；深色初稿与其中间数字（65/65、60.28/1530.39 等）仅作历史记录，已被最终轮取代。**
+
+### 74.3 实现落点与文件清单
+
+- **视觉两轮共 8 个源码 + 5 个 E2E**（全部 `icespark/**`；tokens/后端/文档/契约未在实现轮改动）：
+  - 源码（8）：`src/views/TasksView.vue`、`src/views/AdminLinksView.vue`、`src/views/AdminSiteView.vue`、`src/views/WriteView.vue`、`src/views/ProfileView.vue`、`src/views/SearchView.vue`、`src/views/PostDetailView.vue`、`src/machine/LoginDialog.vue`。
+  - 测试（5）：新增 `e2e/visual-noise.spec.ts`（6 条计算样式/聚焦断言），更新 `e2e/article-interactions.spec.ts`、`e2e/pause.spec.ts`、`e2e/profile.spec.ts`、`e2e/search.spec.ts`（补计算样式断言）。
+- **视觉第一轮（`083fa604` style + `c663afa2` test）**：全站否定按钮蓝描边；错误条 ink 左边线 + blue-700；`.badge.status-cancelled` blue-300；保留 spark 强调；确认键加 `confirm-ok` 语义类并试作深色填充（后被否决）；旧「品红」注释清理；`visual-noise.spec.ts` 6 条 + 4 个既有 E2E 补断言。
+- **最终视觉修正 task-24（`26aa0ef3` style + `cdcd246f` test，`c663afa2..HEAD` 仅 4 文件）**：`TasksView.vue`/`AdminLinksView.vue`/`WriteView.vue`/`visual-noise.spec.ts`——删除确认键 ink 实底/反白/深色 hover/白色焦点光标规则，改为作用域内只声明 `.confirm-ok { color: var(--blue-700); border-color: var(--blue-300); }`（`.confirm-panel`/`.del-panel`/`.confirm` 容器保留；底色继承 `.btn`/`.chip` 的 paper，不再用高特异性背景压制全局焦点底）；保留 `confirm-ok` 语义类/testid/硬边尺寸/取消键规则；测试断言更新为 paper 底 + blue-700 字 + blue-300 边与全站 focusable（bg blue-200 + blue-500 光标），不含任何 ink 实底/白字/白光标断言。
+- **未改项**：`src/styles/tokens.ts`、`src/styles/tokens.generated.css` 零 diff（`tokens:check` PASS、运行时 `--spark #FF5C8A` 不变）；`src/api/schema.d.ts`/OpenAPI/后端零改动；class/testid 兼容（既有 `.btn.danger`/`.chip.is-danger`/`.act-btn.is-danger`/确认键 testid 保留）。
+
+### 74.4 焦点与对比度实测
+
+- **确认键常态**：bg `rgb(255,255,255)`（paper）、color `rgb(27,90,125)`（blue-700）、border `rgb(168,216,239)`（blue-300）；无 ink 实底、无 spark、无特殊填充；文字对比度 **7.49**；取消键 border `rgb(111,188,224)`（blue-400），更淡一档可区分；初始原生焦点在取消。
+- **确认键 hover**：无特殊深色/ink 填充；bg 为 paper 或 blue-200（鼠标进入触发共享焦点态）、color blue-700、border blue-300，对比度 **6.14**。
+- **确认键键盘聚焦**：bg `rgb(214,236,248)`（blue-200）、color `rgb(27,90,125)`（blue-700，非白字浅底）、border 仍 blue-300、无 spark；`::before/::after` 全局焦点光标 `rgb(61,155,208)`（blue-500）8×16 可见（沿用全站 `.focusable`）；取消键聚焦 border 仍 blue-400、bg blue-200、全局光标存在。
+- **键盘/确认路径**：ESC 关闭确认框且零请求；重开 →+Enter 分别触发任务删除/外链删除/文章删除并保持原移除/回新稿表单/提示与焦点回位流程。
+- **错误条对比度**：任务板/外链/站点设置/个人资料/登录 `.err` 左边线 ink 8px、文字 blue-700、bg blue-100，对比 **7.09**；Search `.form-note.err`、PostDetail `.like-error`+`.form-note.err` 左边线 ink 3px、blue-700，对比 **7.49**；Write `.save-note.is-bad`/`.note.is-bad` 文字 blue-700。
+- **徽标与保留项**：`.badge.status-cancelled` border blue-300、paper 底、ink-soft 字；任务四态与排程三态两两可区分；保留 spark 项（`.act.on`、`.hljs-string`、404 `.error-code::after`、`.fact-icon`、`.pause-hint`、`.is-dirty`/`.diff-old`、`.lt-count.over`）均为 spark，`.diff-new` 为 blue-700。
+
+### 74.5 独立探针与门禁、实测数字
+
+- **前端独立验收探针（自写 Playwright + 视觉 Mock，不依赖实现者用例）：189/189 PASS**：
+  - 视觉 controls **34/34**（三处确认键常态/悬停/键盘聚焦/取消键/ESC/→+Enter、内联否定按钮、cancelled 徽标、调色板 token 运行时）；
+  - errors-retained **35/35**（全站错误条/错误文字降噪 + 保留 spark 强调未误改）；
+  - 旧 6 探针回归 **120/120**（status-url 23/23、republish 21/21、inline-create 43/43、quantity 13/13、regression 16/16、filter-refresh 4/4）；
+  - 全部零 `pageerror`、零 8002 直连、零未定义接口。
+- **前端八段门禁（最终 HEAD `cdcd246f`，`NODE_ENV=production`）**：**exit 0 八段全绿**；独立性门 PASS、`tokens:check` PASS（tokens 零改动、配色无漂移）；`test:unit` **28 文件 / 299 条**（视觉批次未改单测数）；oxlint 0 warnings / 0 errors、eslint 0 errors；`api:check` 无漂移（**70 paths / 94 operations / 61 schemas**，契约指纹 `sha256:1ad3eecc87ddb8b7`，快照 sha256 `91e2dd2481b14a3e805a0414964fab2ba01e5406281d29410b13cc01c8a2ebc8` 未变）；`vue-tsc` PASS；`check:budget` 五项在回归线内：入口 JS **60.26/72 kB**、入口 CSS **4.33/8 kB**、最大懒加载块 **55.48/72 kB**（`MarkdownBody`；`TasksView` 块 **60.61 kB raw / 17.61 kB gzip**）、像素字体 **738.23/800 kB**、dist 总量 **1529.20/2048 kB**（**77 个懒加载块**）。
+- **前端 E2E**：`test:e2e:dev` **340 passed / 0 failed / 0 skipped（2.7m）**（**41 个 dev spec** = 上一轮 40 + 新增 `visual-noise.spec.ts` 6 条；无 `test.skip/only/fixme` 实际调用）；`test:e2e:preview` **7 passed（16.7s）**。
+- **后端/OpenAPI 不变**：后端默认门 538 passed / 38 deselected / 0 failed / 0 skipped（两轮 147.57s / 149.24s；任务板 99 条、HTTP 322/322、SQLite 168/168）；OpenAPI 70/94/61、指纹 `sha256:1ad3eecc87ddb8b7`、快照 `91e2dd24…` 与视觉前一致。
+- **历史中间值（已明确被取代，仅历史语境）**：视觉第一轮中间实测视觉探针 65/65（controls 30 + errors-retained 35）、入口 JS 60.28/72 kB、dist 1530.39/2048 kB；§73.5 的 40 dev spec / 334 passed、入口 JS 60.27 kB、dist 1528.87 kB、TasksView 60.59 raw / 17.60 gzip 为视觉前基线。当前基线全部采用最终值（189/189、41 spec/340 passed、60.26 kB、1529.20 kB、60.61/17.61）。
+
+### 74.6 提交指针
+
+- 基线：`1e23ce4314c728f54809a52493c85e7f871e0b0c`
+- 后端（不变）：`feat/task-board-opts-backend` HEAD `f065b8ee32abd5ec7ecc9cc8e24cf248d6a65d84`
+- 文档前序：`394533579592f10a7f57cbd1a498f4fd7f089817`（task-18 复核修订）
+- 前端 `feat/task-board-opts-frontend`，最终 HEAD `cdcd246f82dd1cba45cb296c0ca8756b2b63d8c3`（base 上共 8 提交无 merge）：
+  - 视觉第一轮（task-20）：`083fa604b9a8b59d36fc92da5a36b0d46053b8bc`（style: 全站否定按钮回归蓝描边、错误/取消徽标降噪；确认键初稿深色填充后被否决）、`c663afa26fcbd0537ea3c7883f8284e1c72badff`（test: 视觉降噪计算样式与确认键聚焦可读 E2E）
+  - 最终视觉修正（task-24）：`26aa0ef3852b7297594018b7d504cb8898162113`（style: 确认键改纸白底淡蓝边框并沿用全站焦点观感）、`cdcd246f82dd1cba45cb296c0ca8756b2b63d8c3`（test: 更新确认键计算样式断言为纸白底淡蓝边框与全站 focusable）
+- 集成 `integration/task-board-opts`，当前 HEAD `ab9aec5ca7669ac97735eba2f7822c2b94fecb2b`：
+  - `44a064255cc8c522d0681893dd2333b23bf68698`（merge: 集成任务板优化文档 task-18；父 `52a90a05` + `39453357`）
+  - `b10218b4f827933e12db010374409e332cc47554`（merge: 集成全站否定性视觉降噪 task-20；父 `44a06425` + `c663afa2`）
+  - `ab9aec5ca7669ac97735eba2f7822c2b94fecb2b`（merge: 集成确认键淡边框视觉修正 task-24；父 `b10218b4` + `cdcd246f`）
+- 文档：分支 `docs/task-board-opts-docs`（本工作项，基于 `1e23ce43` 只改 `AGENTS.md`、`SKILL.md`、`design/icespark-ARCHITECTURE.md`、`README.md`；SKILL 本轮未改）
+
+### 74.7 残余边界
+
+- **确认键淡边框依赖容器与 `confirm-ok` 约定**：三处确认键均在 `.confirm-panel`/`.del-panel`/`.confirm` 容器内通过 `.confirm-ok` 类声明 `color: blue-700; border-color: blue-300`，底色继承 `.btn`/`.chip` 的 paper；未来新增破坏性确认弹窗需沿用容器 + `confirm-ok` 类/注释约定，否则会退回普通按钮蓝描边或失去淡一档区分。
+- **聚焦沿用全站 `.focusable`**：确认/取消键聚焦均为 bg blue-200 + blue-500 焦点光标；光标对 blue-200 对比 **2.53:1** 为既有全局视觉规则（本轮不改）；文字 blue-700 对 blue-200 对比 **6.14** 可读，非白字浅底。
+- **颜色过渡**：全局 0.16s；探针在类/悬停切换后等待 320ms 取稳态；tasks 确认键 hover 命中共享焦点态 bg=blue-200 属既有交互，非特殊 hover 配色；Write 确认键仍是 `.chip`，hover 沿用全局普通 `.chip:hover`（blue-200），Tasks/AdminLinks 确认键无专属 hover。
+- **错误条背景**：仍为 `blue-100`（仅左边线与文字降噪）；后端 detail 原文展示、布局与语义不变。
+- **保留的 spark 项不动**：`--spark #FF5C8A` 及源码 14 处规则（点赞激活 `.act.on`、语法高亮 `.hljs-string`、404 glitch 刃边、About `.fact-icon`、暂停菜单提示、dirty/超限/diff-old 等，不含 tokens/样机）；后续若新增否定动作应使用既有蓝描边/确认键约定，不再借用 spark。
+- **历史口径**：初稿深色填充确认键与其中间探针/预算数字仅作历史记录，已明确被最终淡边框版本取代；§73 及以前的视觉/预算/E2E 数字为当时口径，当前视觉与基线以 §74 为准。
+- **既有边界沿用**：任务板/表单/筛选/键盘/自适应分页/错误提示/明细弹窗等交互边界沿用 §73.7；调色板/tokens 不改，`tokens:check` 继续作为配色漂移门；旧 120 回归全过（status-url 23、republish 21、inline-create 43、quantity 13、regression 16、filter-refresh 4），无行为/接口/testid 变化。
