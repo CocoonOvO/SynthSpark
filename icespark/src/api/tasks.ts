@@ -1,5 +1,5 @@
 import { apiPath, getJson, postJson, request } from './client'
-import type { components } from './schema'
+import type { components, operations } from './schema'
 
 /**
  * 任务板接口（契约驱动）。
@@ -79,21 +79,27 @@ export async function cancelTask(taskId: string): Promise<Task> {
   })
 }
 
+export type TaskScheduleListStatus = NonNullable<
+  NonNullable<
+    operations['list_schedules_api_admin_task_schedules_get']['parameters']['query']
+  >['status']
+>
+
 export interface TaskScheduleListQuery {
   kind?: ScheduleKind
-  enabled?: boolean
+  status?: TaskScheduleListStatus
   limit?: number
   offset?: number
 }
 
-/** 排程列表（按 created_at 倒序，可按 kind / enabled 过滤） */
+/** 排程列表（按 created_at 倒序，可按 kind / status 过滤；status=all 不传） */
 export async function fetchTaskSchedules(
   query: TaskScheduleListQuery = {},
 ): Promise<TaskScheduleListResponse> {
   return getJson<TaskScheduleListResponse>('/admin/task-schedules', {
     query: {
       kind: query.kind,
-      enabled: query.enabled,
+      status: query.status,
       limit: query.limit,
       offset: query.offset,
     },

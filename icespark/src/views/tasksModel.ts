@@ -73,9 +73,37 @@ export type TaskListCat = (typeof TASK_LIST_CATS)[number]
 export const TASK_LIST_STATUSES = ['all', 'open', 'in_progress', 'completed', 'cancelled'] as const
 export type TaskListTaskStatus = (typeof TASK_LIST_STATUSES)[number]
 
-export const SCHEDULE_LIST_STATUSES = ['all', 'enabled', 'disabled'] as const
-export type TaskListScheduleStatus = (typeof SCHEDULE_LIST_STATUSES)[number]
+export const ONCE_LIST_STATUSES = ['all', 'enabled', 'published', 'disabled'] as const
+export type TaskListOnceStatus = (typeof ONCE_LIST_STATUSES)[number]
+
+export const PERIODIC_LIST_STATUSES = ['all', 'enabled', 'disabled'] as const
+export type TaskListPeriodicStatus = (typeof PERIODIC_LIST_STATUSES)[number]
+
+export type TaskListScheduleStatus = TaskListOnceStatus | TaskListPeriodicStatus
 export type TaskListStatus = TaskListTaskStatus | TaskListScheduleStatus
+
+/** 排程派生状态（后端不返回状态字段，由 kind/enabled/last_run_at 派生） */
+export type ScheduleDisplayState = 'enabled' | 'published' | 'disabled'
+
+export const SCHEDULE_STATE_LABELS: Record<ScheduleDisplayState, string> = {
+  enabled: '启用中',
+  published: '已发布',
+  disabled: '已停用',
+}
+
+export function scheduleState(
+  schedule: Pick<TaskSchedule, 'kind' | 'enabled' | 'last_run_at'>,
+): ScheduleDisplayState {
+  if (schedule.enabled) return 'enabled'
+  if (
+    schedule.kind === 'once' &&
+    schedule.last_run_at !== null &&
+    schedule.last_run_at !== undefined
+  ) {
+    return 'published'
+  }
+  return 'disabled'
+}
 
 export interface TaskListUrlState {
   cat: TaskListCat
@@ -91,8 +119,13 @@ export function taskListStatusFor(cat: TaskListCat, value: unknown): TaskListSta
       ? (value as TaskListTaskStatus)
       : 'all'
   }
-  return typeof value === 'string' && (SCHEDULE_LIST_STATUSES as readonly string[]).includes(value)
-    ? (value as TaskListScheduleStatus)
+  if (cat === 'once') {
+    return typeof value === 'string' && (ONCE_LIST_STATUSES as readonly string[]).includes(value)
+      ? (value as TaskListOnceStatus)
+      : 'all'
+  }
+  return typeof value === 'string' && (PERIODIC_LIST_STATUSES as readonly string[]).includes(value)
+    ? (value as TaskListPeriodicStatus)
     : 'all'
 }
 
@@ -420,7 +453,8 @@ export function buildSchedulePayload(
       error: `${kind === 'once' ? '触发时间' : '首次触发时间'}必填（精确到分钟）`,
     }
   }
-  const mustBeFuture = kind === 'once' ? !editing || form.enabled : !editing
+  // 一次性定时任务在创建/编辑/已发布后再发布时都必须严格晚于当前时间；周期任务仅创建要求未来、编辑允许过去锚点
+  const mustBeFuture = kind === 'once' ? true : !editing
   if (mustBeFuture && Date.parse(runAt) <= now.getTime()) {
     return {
       ok: false,

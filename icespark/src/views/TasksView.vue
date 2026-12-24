@@ -19,9 +19,10 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { fetchGroups } from '@/api/groups'
+import { createGroup, fetchGroups } from '@/api/groups'
 import { fetchPost } from '@/api/posts'
-import { fetchTags } from '@/api/tags'
+import { createTag, fetchTags } from '@/api/tags'
+import { groupsResource, tagsResource } from '@/api/resources'
 import {
   cancelTask,
   createTask,
@@ -40,6 +41,7 @@ import {
   type TaskCreatePayload,
   type TaskSchedule,
   type TaskScheduleCreatePayload,
+  type TaskScheduleListStatus,
   type TaskStatus,
 } from '@/api/tasks'
 import type { Group, Tag } from '@/api/types'
@@ -70,7 +72,9 @@ import {
   parseCountText,
   parseTaskListQuery,
   scheduleResultLabel,
+  scheduleState,
   scheduleTogglePayload,
+  SCHEDULE_STATE_LABELS,
   SCHEDULE_UNIT_LABELS,
   TASK_STATUS_LABELS,
   taskListPageCount,
@@ -107,7 +111,14 @@ const TASK_FILTERS: { value: TaskFilterValue; label: string }[] = [
   { value: 'cancelled', label: '已取消' },
 ]
 
-const SCHEDULE_FILTERS: { value: TaskFilterValue; label: string }[] = [
+const ONCE_FILTERS: { value: TaskFilterValue; label: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'enabled', label: '启用中' },
+  { value: 'published', label: '已发布' },
+  { value: 'disabled', label: '已停用' },
+]
+
+const PERIODIC_FILTERS: { value: TaskFilterValue; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'enabled', label: '启用中' },
   { value: 'disabled', label: '已停用' },
@@ -124,7 +135,13 @@ const pageNumber = computed(() => listQuery.value.page)
 const scheduleKind = computed<ScheduleKind>(() =>
   category.value === 'periodic' ? 'periodic' : 'once',
 )
-const filterOptions = computed(() => (category.value === 'tasks' ? TASK_FILTERS : SCHEDULE_FILTERS))
+const filterOptions = computed(() =>
+  category.value === 'tasks'
+    ? TASK_FILTERS
+    : category.value === 'once'
+      ? ONCE_FILTERS
+      : PERIODIC_FILTERS,
+)
 
 function routeQueryFor(next: {
   cat?: Category
@@ -282,7 +299,10 @@ async function loadCurrent(seq: number): Promise<void> {
   try {
     const res = await fetchTaskSchedules({
       kind: cat,
-      enabled: snapshot.status === 'all' ? undefined : snapshot.status === 'enabled',
+      status:
+        snapshot.status === 'all'
+          ? undefined
+          : (snapshot.status as TaskScheduleListStatus),
       limit,
       offset,
     })
@@ -352,14 +372,20 @@ async function loadAssignableUsers(): Promise<void> {
   }
 }
 
+let groupsLoadSeq = 0
+let tagsLoadSeq = 0
+
 async function loadGroupsOptions(): Promise<void> {
+  const seq = ++groupsLoadSeq
   groupsState.value = 'loading'
   groupsError.value = ''
   try {
     const list = await fetchGroups()
+    if (seq !== groupsLoadSeq) return
     groups.value = list ?? []
     groupsState.value = groups.value.length ? 'ready' : 'empty'
   } catch (error) {
+    if (seq !== groupsLoadSeq) return
     groups.value = []
     groupsError.value = detailOf(error)
     groupsState.value = 'error'
@@ -367,13 +393,16 @@ async function loadGroupsOptions(): Promise<void> {
 }
 
 async function loadTagsOptions(): Promise<void> {
+  const seq = ++tagsLoadSeq
   tagsState.value = 'loading'
   tagsError.value = ''
   try {
     const list = await fetchTags()
+    if (seq !== tagsLoadSeq) return
     tags.value = list ?? []
     tagsState.value = tags.value.length ? 'ready' : 'empty'
   } catch (error) {
+    if (seq !== tagsLoadSeq) return
     tags.value = []
     tagsError.value = detailOf(error)
     tagsState.value = 'error'
@@ -414,22 +443,27 @@ function taskActions(task: Task): ActionDef[] {
   return list
 }
 
-function scheduleTriggered(schedule: TaskSchedule): boolean {
-  return (
-    schedule.kind === 'once' && schedule.last_run_at !== null && schedule.last_run_at !== undefined
-  )
-}
-
 function scheduleActions(schedule: TaskSchedule): ScheduleActionDef[] {
-  const list: ScheduleActionDef[] = [{ kind: 'view', label: '查看' }]
-  if (schedule.kind === 'periodic' || !scheduleTriggered(schedule)) {
-    list.push({ kind: 'edit', label: '编辑' })
+  const state = scheduleState(schedule)
+  const publishedOnce = schedule.kind === 'once' && state === 'published'
+  const list: ScheduleActionDef[] = [
+    { kind: 'view', label: '查看' },
+    { kind: 'edit', label: '编辑' },
+  ]
+  if (!publishedOnce) {
     list.push({ kind: 'toggle', label: schedule.enabled ? '停用' : '启用' })
   }
-  if (schedule.last_task_id === null || schedule.last_task_id === undefined) {
+  if (!publishedOnce && (schedule.last_task_id === null || schedule.last_task_id === undefined)) {
     list.push({ kind: 'delete', label: '删除' })
   }
   return list
+}
+
+function scheduleStateClass(schedule: TaskSchedule): string {
+  const state = scheduleState(schedule)
+  if (state === 'enabled') return 'status-open'
+  if (state === 'published') return 'status-completed'
+  return 'status-cancelled'
 }
 
 function taskDetailActions(task: Task): { kind: 'edit' | 'cancel' | 'delete'; label: string }[] {
@@ -900,11 +934,8 @@ function removeScheduleRow(id: string): void {
 }
 
 function scheduleMatchesFilter(schedule: TaskSchedule): boolean {
-  return (
-    currentFilter.value === 'all' ||
-    (currentFilter.value === 'enabled' && schedule.enabled) ||
-    (currentFilter.value === 'disabled' && !schedule.enabled)
-  )
+  if (currentFilter.value === 'all') return true
+  return scheduleState(schedule) === currentFilter.value
 }
 
 function applySavedSchedule(saved: TaskSchedule): void {
@@ -921,10 +952,20 @@ function afterListMutation(): void {
 
 async function toggleSchedule(schedule: TaskSchedule, index: number): Promise<void> {
   if (togglingId.value === schedule.id) return
-  togglingId.value = schedule.id
   actionError.value = ''
   actionNote.value = ''
   returnFocus.value = { zone: ZONE_GRID, index }
+  const enablingOnce =
+    schedule.kind === 'once' && !schedule.enabled && scheduleState(schedule) === 'disabled'
+  if (enablingOnce) {
+    const when = Date.parse(schedule.run_at)
+    if (!Number.isFinite(when) || when <= Date.now()) {
+      actionError.value = '触发时间已过：请先编辑该定时任务，把触发时间改到晚于当前时间后再启用'
+      restoreReturn()
+      return
+    }
+  }
+  togglingId.value = schedule.id
   try {
     const saved = await updateTaskSchedule(
       schedule.id,
@@ -949,11 +990,128 @@ async function toggleSchedule(schedule: TaskSchedule, index: number): Promise<vo
 const formOpen = ref(false)
 const formTarget = ref<FormTarget>('task')
 const editingId = ref<string | null>(null)
+const formPublishedOnce = ref(false)
 const form = reactive<TaskFormState>(emptyTaskForm())
 const formError = ref('')
 const saving = ref(false)
 const titleInput = ref<HTMLInputElement | null>(null)
 const formEl = ref<HTMLFormElement | null>(null)
+let formSession = 0
+
+/** 表单内就地新建分组 / 标签的临时状态（不跨模态残留） */
+const groupCreateOpen = ref(false)
+const groupCreateName = ref('')
+const groupCreating = ref(false)
+const groupCreateError = ref('')
+const groupInputEl = ref<HTMLInputElement | null>(null)
+const groupNewBtnEl = ref<HTMLButtonElement | null>(null)
+
+const tagInput = ref('')
+const tagCreating = ref(false)
+const tagCreateError = ref('')
+const tagInputEl = ref<HTMLInputElement | null>(null)
+
+function resetInlineCreates(): void {
+  groupCreateOpen.value = false
+  groupCreateName.value = ''
+  groupCreating.value = false
+  groupCreateError.value = ''
+  tagInput.value = ''
+  tagCreating.value = false
+  tagCreateError.value = ''
+}
+
+function toggleGroupCreate(): void {
+  if (groupCreating.value) return
+  groupCreateError.value = ''
+  if (groupCreateOpen.value) {
+    groupCreateOpen.value = false
+    return
+  }
+  groupCreateOpen.value = true
+  groupCreateName.value = ''
+  playSfx('confirm')
+  void nextTick(() => groupInputEl.value?.focus())
+}
+
+function cancelGroupCreate(): void {
+  if (groupCreating.value) return
+  groupCreateOpen.value = false
+  groupCreateName.value = ''
+  groupCreateError.value = ''
+  void nextTick(() => groupNewBtnEl.value?.focus())
+}
+
+async function runCreateGroup(): Promise<void> {
+  if (groupCreating.value) return
+  const name = groupCreateName.value.trim()
+  if (!name) return
+  const session = formSession
+  groupCreating.value = true
+  groupCreateError.value = ''
+  try {
+    const created = await createGroup(name)
+    groupsLoadSeq += 1
+    if (!groups.value.some((group) => group.id === created.id)) {
+      groups.value = [...groups.value, created]
+    }
+    groupsState.value = groups.value.length ? 'ready' : 'empty'
+    groupsError.value = ''
+    groupsResource.invalidate()
+    if (formOpen.value && session === formSession) {
+      form.targetGroupId = created.id
+      groupCreateName.value = ''
+      groupCreateOpen.value = false
+      playSfx('confirm')
+      void nextTick(() => groupNewBtnEl.value?.focus())
+    }
+  } catch (error) {
+    if (formOpen.value && session === formSession) groupCreateError.value = detailOf(error)
+  } finally {
+    if (session === formSession) groupCreating.value = false
+  }
+}
+
+function selectTag(name: string): void {
+  if (!form.targetTags.includes(name)) form.targetTags = [...form.targetTags, name]
+}
+
+async function commitTagCreate(): Promise<void> {
+  if (tagCreating.value) return
+  const name = tagInput.value.trim()
+  if (!name) return
+  const session = formSession
+  tagCreateError.value = ''
+  if (tagOptions.value.includes(name)) {
+    selectTag(name)
+    tagInput.value = ''
+    playSfx('confirm')
+    void nextTick(() => tagInputEl.value?.focus())
+    return
+  }
+  tagCreating.value = true
+  try {
+    const created = await createTag(name)
+    tagsLoadSeq += 1
+    const createdName = String(created.name ?? name).trim() || name
+    if (!tags.value.some((tag) => tag.name === createdName)) {
+      tags.value = [...tags.value, created]
+    }
+    tagsState.value = tags.value.length ? 'ready' : 'empty'
+    tagsError.value = ''
+    tagsResource.invalidate()
+    if (formOpen.value && session === formSession) {
+      selectTag(createdName)
+      tagInput.value = ''
+      playSfx('confirm')
+      void nextTick(() => tagInputEl.value?.focus())
+    }
+  } catch (error) {
+    if (formOpen.value && session === formSession) tagCreateError.value = detailOf(error)
+  } finally {
+    if (session === formSession) tagCreating.value = false
+  }
+}
 
 type DetailTarget =
   | { kind: 'task'; task: Task; index: number }
@@ -1024,6 +1182,8 @@ const requirementLimitLabel = computed(() =>
 )
 
 function openFormModal(): void {
+  formSession += 1
+  resetInlineCreates()
   formError.value = ''
   formOpen.value = true
   playSfx('confirm')
@@ -1035,6 +1195,7 @@ function openCreate(): void {
   returnFocus.value = currentReturn()
   formTarget.value = category.value === 'tasks' ? 'task' : category.value
   editingId.value = null
+  formPublishedOnce.value = false
   Object.assign(form, emptyTaskForm())
   openFormModal()
 }
@@ -1044,6 +1205,7 @@ function openEditTask(task: Task, index: number): void {
   returnFocus.value = { zone: ZONE_GRID, index }
   formTarget.value = 'task'
   editingId.value = task.id
+  formPublishedOnce.value = false
   Object.assign(form, formFromTask(task))
   openFormModal()
 }
@@ -1053,20 +1215,26 @@ function openEditSchedule(schedule: TaskSchedule, index: number): void {
   returnFocus.value = { zone: ZONE_GRID, index }
   formTarget.value = schedule.kind
   editingId.value = schedule.id
+  formPublishedOnce.value = schedule.kind === 'once' && scheduleState(schedule) === 'published'
   Object.assign(form, formFromSchedule(schedule))
+  if (formPublishedOnce.value) form.enabled = true
   openFormModal()
 }
 
 function closeForm(): void {
   if (!formOpen.value || saving.value) return
+  formSession += 1
   formOpen.value = false
   formError.value = ''
+  resetInlineCreates()
   restoreReturn()
 }
 
 function closeFormAfterSave(): void {
+  formSession += 1
   formOpen.value = false
   formError.value = ''
+  resetInlineCreates()
   restoreReturn()
 }
 
@@ -1271,6 +1439,7 @@ async function submitForm(): Promise<void> {
     }
     taskPayload = built.payload
   } else {
+    if (target === 'once' && formPublishedOnce.value) form.enabled = true
     const built = buildSchedulePayload(target, form, {
       now: new Date(),
       editing: editingId.value !== null,
@@ -1758,18 +1927,11 @@ onUnmounted(() => {
                 </span>
                 <span
                   class="badge px"
-                  :class="schedule.enabled ? 'status-open' : 'status-cancelled'"
+                  :class="scheduleStateClass(schedule)"
                   data-testid="schedule-state"
+                  :data-state="scheduleState(schedule)"
                 >
-                  {{ schedule.enabled ? '启用中' : '已停用' }}
-                </span>
-                <span
-                  v-if="schedule.kind === 'once'"
-                  class="badge px"
-                  :class="scheduleTriggered(schedule) ? 'status-completed' : 'status-open'"
-                  data-testid="schedule-triggered"
-                >
-                  {{ scheduleTriggered(schedule) ? '已触发' : '未触发' }}
+                  {{ SCHEDULE_STATE_LABELS[scheduleState(schedule)] }}
                 </span>
               </div>
               <div class="card-meta px hint">
@@ -1986,19 +2148,66 @@ onUnmounted(() => {
 
           <div class="field">
             <label class="field-cap" for="task-form-group-input">指定分组</label>
-            <select
-              id="task-form-group-input"
-              v-model="form.targetGroupId"
-              class="input"
-              data-testid="task-form-group"
-              name="target_group_id"
-            >
-              <option value="">不指定分组</option>
-              <option v-for="group in groups" :key="group.id" :value="group.id">
-                {{ group.name }}
-              </option>
-            </select>
+            <div class="inline-add-row">
+              <select
+                id="task-form-group-input"
+                v-model="form.targetGroupId"
+                class="input flex-input"
+                data-testid="task-form-group"
+                name="target_group_id"
+              >
+                <option value="">不指定分组</option>
+                <option v-for="group in groups" :key="group.id" :value="group.id">
+                  {{ group.name }}
+                </option>
+              </select>
+              <button
+                ref="groupNewBtnEl"
+                type="button"
+                class="btn mini focusable"
+                data-testid="task-group-new"
+                :aria-expanded="groupCreateOpen"
+                @click="toggleGroupCreate"
+              >
+                {{ groupCreateOpen ? '收起' : '＋ 新建分组' }}
+              </button>
+            </div>
           </div>
+          <div v-if="groupCreateOpen" class="inline-add-row" data-testid="group-create-row">
+            <input
+              ref="groupInputEl"
+              v-model="groupCreateName"
+              class="input flex-input"
+              data-testid="task-group-name"
+              type="text"
+              maxlength="50"
+              placeholder="新分组名（1–50 字）"
+              aria-label="新分组名"
+              @input="groupCreateError = ''"
+              @keydown.enter.prevent="runCreateGroup"
+            />
+            <button
+              type="button"
+              class="btn mini focusable primary"
+              data-testid="task-group-create"
+              :disabled="groupCreating"
+              @click="runCreateGroup"
+            >
+              {{ groupCreating ? '创建中…' : '建' }}
+            </button>
+            <button
+              type="button"
+              class="btn mini focusable ghost"
+              data-testid="task-group-cancel"
+              :disabled="groupCreating"
+              @click="cancelGroupCreate"
+            >
+              取消
+            </button>
+          </div>
+          <p v-if="groupCreateError" class="err" role="alert" data-testid="group-create-error">
+            ✕ {{ groupCreateError }}
+          </p>
           <p v-if="groupsState === 'loading'" class="hint">分组读取中 …</p>
           <div v-else-if="groupsState === 'error'" class="inline-error">
             <p class="err" role="alert" data-testid="groups-error">✕ {{ groupsError }}</p>
@@ -2014,6 +2223,32 @@ onUnmounted(() => {
 
           <fieldset class="fieldset" data-testid="task-form-tags">
             <legend class="field-cap">公共标签（可选）</legend>
+            <div class="inline-add-row">
+              <input
+                ref="tagInputEl"
+                v-model="tagInput"
+                class="input flex-input"
+                data-testid="task-tag-input"
+                type="text"
+                maxlength="50"
+                placeholder="新标签名（1–50 字，回车或「加」）"
+                aria-label="新增公共标签"
+                @input="tagCreateError = ''"
+                @keydown.enter.prevent="commitTagCreate"
+              />
+              <button
+                type="button"
+                class="btn mini focusable"
+                data-testid="task-tag-add"
+                :disabled="tagCreating"
+                @click="commitTagCreate"
+              >
+                {{ tagCreating ? '添加中…' : '加' }}
+              </button>
+            </div>
+            <p v-if="tagCreateError" class="err" role="alert" data-testid="tag-create-error">
+              ✕ {{ tagCreateError }}
+            </p>
             <p v-if="tagsState === 'loading'" class="hint" data-testid="tags-loading">
               读取标签 …
             </p>
@@ -2190,7 +2425,22 @@ onUnmounted(() => {
               </label>
             </template>
 
-            <label class="check-item">
+            <template v-if="formTarget === 'once' && formPublishedOnce">
+              <label class="check-item">
+                <input
+                  type="checkbox"
+                  data-testid="schedule-enabled"
+                  name="enabled"
+                  :checked="true"
+                  disabled
+                />
+                <span>启用</span>
+              </label>
+              <p class="hint" data-testid="schedule-republish-hint">
+                已发布：保存后按新触发时间再次发布
+              </p>
+            </template>
+            <label v-else class="check-item">
               <input
                 v-model="form.enabled"
                 type="checkbox"
@@ -2264,18 +2514,11 @@ onUnmounted(() => {
             </span>
             <span
               class="badge px"
-              :class="detailTarget.schedule.enabled ? 'status-open' : 'status-cancelled'"
+              :class="scheduleStateClass(detailTarget.schedule)"
               data-testid="schedule-detail-state"
+              :data-state="scheduleState(detailTarget.schedule)"
             >
-              {{ detailTarget.schedule.enabled ? '启用中' : '已停用' }}
-            </span>
-            <span
-              v-if="detailTarget.schedule.kind === 'once'"
-              class="badge px"
-              :class="scheduleTriggered(detailTarget.schedule) ? 'status-completed' : 'status-open'"
-              data-testid="schedule-detail-triggered"
-            >
-              {{ scheduleTriggered(detailTarget.schedule) ? '已触发' : '未触发' }}
+              {{ SCHEDULE_STATE_LABELS[scheduleState(detailTarget.schedule)] }}
             </span>
           </template>
           <button
@@ -2997,6 +3240,22 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.inline-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.flex-input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.inline-add-row .btn {
+  flex: 0 0 auto;
 }
 
 .field-cap {
