@@ -105,6 +105,28 @@ export function scheduleState(
   return 'disabled'
 }
 
+export type ScheduleActionKind = 'view' | 'edit' | 'toggle' | 'delete'
+
+/**
+ * 排程可用动作（卡片内联与详情底部共用一份表）。
+ *
+ * - 周期任务：查看 / 编辑 / 启停 / 删除（仅从未生成过任务）。
+ * - once 未触发过（last_run_at 为空）：查看 / 编辑 / 启停 / 删除（仅从未生成过任务）。
+ * - once 已触发过（last_run_at 非空，无论当前 enabled）：查看 / 编辑——已发布再次发布后
+ *   必须保持启用（契约 §1.4 / §4 裁定 b），不提供「停用」与「删除」。
+ */
+export function scheduleActionKinds(
+  schedule: Pick<TaskSchedule, 'kind' | 'last_run_at' | 'last_task_id'>,
+): ScheduleActionKind[] {
+  const kinds: ScheduleActionKind[] = ['view', 'edit']
+  const onceTriggered =
+    schedule.kind === 'once' && schedule.last_run_at !== null && schedule.last_run_at !== undefined
+  if (onceTriggered) return kinds
+  kinds.push('toggle')
+  if (schedule.last_task_id === null || schedule.last_task_id === undefined) kinds.push('delete')
+  return kinds
+}
+
 export interface TaskListUrlState {
   cat: TaskListCat
   status: TaskListStatus

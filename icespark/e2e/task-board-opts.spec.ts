@@ -58,6 +58,26 @@ function onceSchedules(): Record<string, unknown>[] {
   ]
 }
 
+function publishedOnceSchedules(): Record<string, unknown>[] {
+  const titles = ['opt-once-01', 'opt-once-06', 'opt-once-11', 'opt-once-16', 'opt-once-21']
+  const now = new Date()
+  return titles.map((title, index) =>
+    makeSchedule({
+      id: `s-${title}`,
+      kind: 'once',
+      title,
+      description: `${title} 已发布历史`,
+      run_at: isoFromNow(-48 * 60 - index * 60, now),
+      enabled: false,
+      next_run_at: null,
+      last_run_at: isoFromNow(-30 * 60 - index * 60, now),
+      last_task_id: 't-done',
+      last_result: 'created',
+      created_at: new Date(Date.UTC(2026, 11, 23, 10, 0, 0) - index * 60_000).toISOString(),
+    }),
+  )
+}
+
 test('新增分组：任务发布/编辑、定时新建/编辑、周期新建/编辑六类表单都可就地创建并自动选中', async ({
   page,
 }) => {
@@ -785,7 +805,17 @@ test('已发布 once 编辑：强制启用提示、旧时间/空时间拦截、�
   const movedA = allCards.filter({ hasText: '已发布A-改' })
   await expect(movedA.locator('[data-testid="schedule-state"]')).toHaveText('启用中')
   await expect(movedA).toContainText('created')
-  await expect(movedA.locator('[data-testid="schedule-toggle"]')).toHaveText('停用')
+  await expect(movedA.locator('[data-testid="schedule-view"]')).toHaveCount(1)
+  await expect(movedA.locator('[data-testid="schedule-edit"]')).toHaveCount(1)
+  await expect(movedA.locator('[data-testid="schedule-toggle"]')).toHaveCount(0)
+  await expect(movedA.locator('[data-testid="schedule-delete"]')).toHaveCount(0)
+  await movedA.locator('[data-testid="schedule-view"]').click()
+  await expect(page.locator('[data-testid="schedule-detail-dialog"]')).toBeVisible()
+  await expect(page.locator('[data-testid="schedule-detail-state"]')).toHaveText('启用中')
+  await expect(page.locator('[data-testid="schedule-detail-edit"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="schedule-detail-toggle"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="schedule-detail-delete"]')).toHaveCount(0)
+  await page.click('[data-testid="task-detail-close"]')
 
   const pubB = allCards.filter({ hasText: '已发布B' })
   await pubB.locator('[data-testid="schedule-edit"]').click()
@@ -794,12 +824,172 @@ test('已发布 once 编辑：强制启用提示、旧时间/空时间拦截、�
   await page.click('[data-testid="task-form-submit"]')
   await expect(page.locator('[data-testid="task-form-dialog"]')).toHaveCount(0)
   await expect(pubB.locator('[data-testid="schedule-state"]')).toHaveText('启用中')
+  await expect(pubB.locator('[data-testid="schedule-view"]')).toHaveCount(1)
+  await expect(pubB.locator('[data-testid="schedule-edit"]')).toHaveCount(1)
+  await expect(pubB.locator('[data-testid="schedule-toggle"]')).toHaveCount(0)
+  await expect(pubB.locator('[data-testid="schedule-delete"]')).toHaveCount(0)
   const savedB = state.schedules.find((item) => item.id === 's-pub-b') as Record<string, unknown>
   expect(savedB).toMatchObject({
     enabled: true,
     last_task_id: 't-done',
     last_result: 'skipped_unique',
   })
+  await page.click('[data-testid="filter-enabled"]')
+  await expect(page).toHaveURL(/\/tasks\?cat=once&status=enabled$/)
+  await expect(allCards).toHaveCount(2)
+  await expect(page.locator('[data-testid="schedule-toggle"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="schedule-delete"]')).toHaveCount(0)
+})
+
+test('已发布筛选再次发布（满页+下一页）：按当前筛选重拉补齐卡片、焦点回位且历史不增', async ({
+  page,
+}) => {
+  const state = await stubTaskBoard(page, { schedules: publishedOnceSchedules() })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/tasks?cat=once&status=published')
+  await booted(page)
+  const cards = page.locator('[data-testid="schedule-card"]')
+  await expect(cards).toHaveCount(4)
+  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 1 / 2')
+  await expect(page.locator('[data-testid="tasks-range"]')).toContainText('共 1-4 / 5')
+  const historyBefore = await page.evaluate(() => window.history.length)
+  const getCount = () =>
+    state.requests.filter(
+      (item) => item.method === 'GET' && item.path === '/api/admin/task-schedules',
+    )
+  const getsBefore = getCount().length
+
+  await cards.first().locator('[data-testid="schedule-edit"]').click()
+  await page.fill('[data-testid="schedule-run-at"]', futureInput(300))
+  await page.click('[data-testid="task-form-submit"]')
+  await expect(page.locator('[data-testid="task-form-dialog"]')).toHaveCount(0)
+  await expect(page).toHaveURL(/\/tasks\?cat=once&status=published$/)
+  await expect(cards).toHaveCount(4)
+  await expect(cards.locator('h2')).toHaveText([
+    'opt-once-06',
+    'opt-once-11',
+    'opt-once-16',
+    'opt-once-21',
+  ])
+  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 1 / 1')
+  await expect(page.locator('[data-testid="tasks-range"]')).toContainText('共 1-4 / 4')
+  await expect(cards.first()).toHaveClass(/is-focused/)
+  expect(await page.evaluate(() => window.history.length)).toBe(historyBefore)
+  const getsAfter = getCount()
+  expect(getsAfter).toHaveLength(getsBefore + 1)
+  const lastGet = getsAfter.slice(-1)[0]
+  expect(lastGet?.search).toContain('kind=once')
+  expect(lastGet?.search).toContain('status=published')
+  expect(lastGet?.search).toContain('limit=4')
+  expect(lastGet?.search).toContain('offset=0')
+  expect(
+    state.writes.filter(
+      (item) => item.method === 'PUT' && item.path === '/api/admin/task-schedules/s-opt-once-01',
+    ),
+  ).toHaveLength(1)
+  await expect(page.locator('[data-testid="tasks-action-note"]')).toContainText('已保存定时任务')
+})
+
+test('已发布筛选再次发布（末页单项越界）：replace 收敛第 1 页并只重拉一次', async ({ page }) => {
+  const state = await stubTaskBoard(page, { schedules: publishedOnceSchedules() })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/tasks?cat=once&status=published&page=2')
+  await booted(page)
+  const cards = page.locator('[data-testid="schedule-card"]')
+  await expect(cards).toHaveCount(1)
+  await expect(cards.locator('h2')).toHaveText(['opt-once-21'])
+  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 2 / 2')
+  await expect(page.locator('[data-testid="tasks-range"]')).toContainText('共 5-5 / 5')
+  const historyBefore = await page.evaluate(() => window.history.length)
+  const getCount = () =>
+    state.requests.filter(
+      (item) => item.method === 'GET' && item.path === '/api/admin/task-schedules',
+    )
+  const getsBefore = getCount().length
+
+  await cards.first().locator('[data-testid="schedule-edit"]').click()
+  await page.fill('[data-testid="schedule-run-at"]', futureInput(300))
+  await page.click('[data-testid="task-form-submit"]')
+  await expect(page.locator('[data-testid="task-form-dialog"]')).toHaveCount(0)
+  await expect(page).toHaveURL(/\/tasks\?cat=once&status=published$/)
+  await expect(cards).toHaveCount(4)
+  await expect(cards.locator('h2')).toHaveText([
+    'opt-once-01',
+    'opt-once-06',
+    'opt-once-11',
+    'opt-once-16',
+  ])
+  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 1 / 1')
+  await expect(page.locator('[data-testid="tasks-range"]')).toContainText('共 1-4 / 4')
+  await expect(cards.first()).toHaveClass(/is-focused/)
+  expect(await page.evaluate(() => window.history.length)).toBe(historyBefore)
+  const getsAfter = getCount()
+  expect(getsAfter).toHaveLength(getsBefore + 1)
+  const lastGet = getsAfter.slice(-1)[0]
+  expect(lastGet?.search).toContain('kind=once')
+  expect(lastGet?.search).toContain('status=published')
+  expect(lastGet?.search).toContain('limit=4')
+  expect(lastGet?.search).toContain('offset=0')
+  expect(state.schedules).toHaveLength(5)
+  expect(state.schedules.find((item) => item.id === 's-opt-once-21')).toMatchObject({
+    enabled: true,
+  })
+})
+
+test('筛选页启停移出（满页+下一页）：按当前筛选重拉补齐卡片并保持焦点', async ({ page }) => {
+  const now = new Date()
+  const periodic = Array.from({ length: 5 }, (_, index) =>
+    makeSchedule({
+      id: `s-per-${index + 1}`,
+      kind: 'periodic',
+      title: `周期任务 ${index + 1}`,
+      description: `周期描述 ${index + 1}`,
+      run_at: isoFromNow(180, now),
+      interval: 1,
+      unit: 'day',
+      unique: false,
+      enabled: true,
+      next_run_at: isoFromNow(180, now),
+      last_run_at: null,
+      last_task_id: null,
+      last_result: null,
+      created_at: new Date(Date.UTC(2026, 11, 23, 10, 0, 0) - index * 60_000).toISOString(),
+    }),
+  )
+  const state = await stubTaskBoard(page, { schedules: periodic })
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/tasks?cat=periodic&status=enabled')
+  await booted(page)
+  const cards = page.locator('[data-testid="schedule-card"]')
+  await expect(cards).toHaveCount(4)
+  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 1 / 2')
+  await expect(page.locator('[data-testid="tasks-range"]')).toContainText('共 1-4 / 5')
+  const getCount = () =>
+    state.requests.filter(
+      (item) => item.method === 'GET' && item.path === '/api/admin/task-schedules',
+    )
+  const getsBefore = getCount().length
+
+  await cards.first().locator('[data-testid="schedule-toggle"]').click()
+  await expect(cards).toHaveCount(4)
+  await expect(cards.locator('h2')).toHaveText([
+    '周期任务 2',
+    '周期任务 3',
+    '周期任务 4',
+    '周期任务 5',
+  ])
+  await expect(page).toHaveURL(/\/tasks\?cat=periodic&status=enabled$/)
+  await expect(page.locator('[data-testid="tasks-page-info"]')).toHaveText('PAGE 1 / 1')
+  await expect(page.locator('[data-testid="tasks-range"]')).toContainText('共 1-4 / 4')
+  await expect(cards.first()).toHaveClass(/is-focused/)
+  await expect(page.locator('[data-testid="tasks-action-note"]')).toContainText('已停用')
+  const getsAfter = getCount()
+  expect(getsAfter).toHaveLength(getsBefore + 1)
+  const lastGet = getsAfter.slice(-1)[0]
+  expect(lastGet?.search).toContain('kind=periodic')
+  expect(lastGet?.search).toContain('status=enabled')
+  expect(lastGet?.search).toContain('limit=4')
+  expect(lastGet?.search).toContain('offset=0')
 })
 
 test('已发布 once 再次发布的后端错误原文留在表单，不改卡片', async ({ page }) => {

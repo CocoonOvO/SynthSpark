@@ -72,6 +72,8 @@ import {
   parseCountText,
   parseTaskListQuery,
   scheduleResultLabel,
+  scheduleActionKinds,
+  type ScheduleActionKind,
   scheduleState,
   scheduleTogglePayload,
   SCHEDULE_STATE_LABELS,
@@ -429,7 +431,7 @@ interface ActionDef {
 }
 
 interface ScheduleActionDef {
-  kind: 'view' | 'edit' | 'toggle' | 'delete'
+  kind: ScheduleActionKind
   label: string
 }
 
@@ -444,19 +446,19 @@ function taskActions(task: Task): ActionDef[] {
 }
 
 function scheduleActions(schedule: TaskSchedule): ScheduleActionDef[] {
-  const state = scheduleState(schedule)
-  const publishedOnce = schedule.kind === 'once' && state === 'published'
-  const list: ScheduleActionDef[] = [
-    { kind: 'view', label: '查看' },
-    { kind: 'edit', label: '编辑' },
-  ]
-  if (!publishedOnce) {
-    list.push({ kind: 'toggle', label: schedule.enabled ? '停用' : '启用' })
-  }
-  if (!publishedOnce && (schedule.last_task_id === null || schedule.last_task_id === undefined)) {
-    list.push({ kind: 'delete', label: '删除' })
-  }
-  return list
+  return scheduleActionKinds(schedule).map((kind) => ({
+    kind,
+    label:
+      kind === 'toggle'
+        ? schedule.enabled
+          ? '停用'
+          : '启用'
+        : kind === 'view'
+          ? '查看'
+          : kind === 'edit'
+            ? '编辑'
+            : '删除',
+  }))
 }
 
 function scheduleStateClass(schedule: TaskSchedule): string {
@@ -943,11 +945,15 @@ function applySavedSchedule(saved: TaskSchedule): void {
   else removeScheduleRow(saved.id)
 }
 
-/** 列表就地变更后的收敛：焦点夹回有效范围；当前页越界时 replace 到末页 */
-function afterListMutation(): void {
+/** 列表就地变更后的收敛：焦点夹回有效范围；当前页越界时 replace 到末页（返回是否已交给路由重拉） */
+function afterListMutation(): boolean {
   clampGridFocus()
   const pages = pageCount.value
-  if (pageNumber.value > pages) replaceView({ page: pages })
+  if (pageNumber.value > pages) {
+    replaceView({ page: pages })
+    return true
+  }
+  return false
 }
 
 async function toggleSchedule(schedule: TaskSchedule, index: number): Promise<void> {
@@ -971,10 +977,12 @@ async function toggleSchedule(schedule: TaskSchedule, index: number): Promise<vo
       schedule.id,
       scheduleTogglePayload(schedule, !schedule.enabled),
     )
+    const removed = !scheduleMatchesFilter(saved)
     applySavedSchedule(saved)
     actionNote.value = `已${saved.enabled ? '启用' : '停用'}「${saved.title}」`
     restoreReturn()
-    afterListMutation()
+    const redirected = afterListMutation()
+    if (removed && !redirected) syncAndLoad()
   } catch (error) {
     actionError.value = detailOf(error)
     restoreReturn()
@@ -1472,10 +1480,12 @@ async function submitForm(): Promise<void> {
       const id = editingId.value
       if (id) {
         const saved = await updateTaskSchedule(id, schedulePayload)
+        const removed = !scheduleMatchesFilter(saved)
         applySavedSchedule(saved)
         actionNote.value = `已保存${label}「${saved.title}」`
         closeFormAfterSave()
-        afterListMutation()
+        const redirected = afterListMutation()
+        if (removed && !redirected) syncAndLoad()
       } else {
         const saved = await createTaskSchedule(schedulePayload)
         actionNote.value = `已创建${label}「${saved.title}」`

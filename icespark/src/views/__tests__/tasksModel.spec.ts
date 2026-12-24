@@ -18,6 +18,7 @@ import {
   parseCountText,
   parseIntervalText,
   parseTaskListQuery,
+  scheduleActionKinds,
   scheduleResultLabel,
   scheduleState,
   SCHEDULE_STATE_LABELS,
@@ -733,6 +734,73 @@ describe('scheduleState（三态派生）', () => {
       published: '已发布',
       disabled: '已停用',
     })
+  })
+})
+
+describe('scheduleActionKinds（动作表）', () => {
+  it('once 首次待触发（last_run_at 空）：启用中/已停用都有启停；从未生成任务才可删', () => {
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: true, last_run_at: null, last_task_id: null }),
+      ),
+    ).toEqual(['view', 'edit', 'toggle', 'delete'])
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: true, last_run_at: null, last_task_id: 't-done' }),
+      ),
+    ).toEqual(['view', 'edit', 'toggle'])
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: false, last_run_at: null, last_task_id: null }),
+      ),
+    ).toEqual(['view', 'edit', 'toggle', 'delete'])
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: false, last_run_at: null, last_task_id: 't-done' }),
+      ),
+    ).toEqual(['view', 'edit', 'toggle'])
+  })
+
+  it('once 已触发过（last_run_at 非空）：已发布与再次发布后的启用中都只留查看/编辑，无停用与删除', () => {
+    const lastRunAt = '2026-12-23T01:30:00.000Z'
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: false, last_run_at: lastRunAt, last_task_id: 't-done' }),
+      ),
+    ).toEqual(['view', 'edit'])
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: true, last_run_at: lastRunAt, last_task_id: 't-done' }),
+      ),
+    ).toEqual(['view', 'edit'])
+    expect(
+      scheduleActionKinds(
+        schedule({ kind: 'once', enabled: true, last_run_at: lastRunAt, last_task_id: null }),
+      ),
+    ).toEqual(['view', 'edit'])
+  })
+
+  it('periodic：两态都有启停；仅从未生成过任务可删（已触发过也保持）', () => {
+    expect(
+      scheduleActionKinds(
+        schedule({
+          kind: 'periodic',
+          enabled: true,
+          last_run_at: '2026-12-23T01:30:00.000Z',
+          last_task_id: null,
+        }),
+      ),
+    ).toEqual(['view', 'edit', 'toggle', 'delete'])
+    expect(
+      scheduleActionKinds(
+        schedule({
+          kind: 'periodic',
+          enabled: false,
+          last_run_at: null,
+          last_task_id: 't-sched',
+        }),
+      ),
+    ).toEqual(['view', 'edit', 'toggle'])
   })
 })
 
