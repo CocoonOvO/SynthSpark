@@ -408,3 +408,198 @@ async def test_sqlite_assignable_users_and_update_delete(client: AsyncClient, sq
     removed = await client.delete(f"/api/admin/task-schedules/{schedule['id']}", headers=admin["headers"])
     assert removed.status_code == 204 and removed.content == b""
     assert (await client.get(f"/api/admin/task-schedules/{schedule['id']}", headers=admin["headers"])).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_sqlite_schedule_status_filters_and_published_once_republish(
+    client: AsyncClient, sqlite_env
+):
+    """SQLite 方言：status 过滤（与 kind/enabled 交集）与已发布 once 再次发布"""
+    adapter, _ = sqlite_env
+    admin = await _make_account(client, adapter, "sq3_admin", is_superuser=True)
+    base = future_time(2).replace(microsecond=0)
+
+    async def create(payload: dict) -> dict:
+        response = await client.post(
+            "/api/admin/task-schedules", json=payload, headers=admin["headers"]
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    async def query(**params) -> dict:
+        response = await client.get(
+            "/api/admin/task-schedules",
+            params={"limit": 100, **params},
+            headers=admin["headers"],
+        )
+        assert response.status_code == 200, (params, response.text)
+        return response.json()
+
+    once_published = await create(schedule_payload(base, title="SQLite 待发布 once"))
+    assert (await TaskScheduler().run_once(now=base))["created"] >= 1
+    published_row = await fetch_schedule_row(adapter, once_published["id"])
+    assert published_row["enabled"] is False and published_row["last_run_at"] is not None
+    first_task_id = published_row["last_task_id"]
+
+    # 已发布 once 更新约束（SQLite 路径）
+    past = datetime.now(UTC) - timedelta(minutes=5)
+    kind_rejected = await client.put(
+        f"/api/admin/task-schedules/{once_published['id']}",
+        json=schedule_payload(
+            future_time(5), kind="periodic", interval=1, unit="hour", title="改周期"
+        ),
+        headers=admin["headers"],
+    )
+    assert kind_rejected.status_code == 409, kind_rejected.text
+    assert "已发布的一次性定时任务不能改为周期任务" in kind_rejected.json()["detail"]
+    enabled_rejected = await client.put(
+        f"/api/admin/task-schedules/{once_published['id']}",
+        json=schedule_payload(future_time(5), title="想停用", enabled=False),
+        headers=admin["headers"],
+    )
+    assert enabled_rejected.status_code == 400, enabled_rejected.text
+    assert "必须保持启用" in enabled_rejected.json()["detail"]
+    run_at_rejected = await client.put(
+        f"/api/admin/task-schedules/{once_published['id']}",
+        json=schedule_payload(past, title="过去时间"),
+        headers=admin["headers"],
+    )
+    assert run_at_rejected.status_code == 400, run_at_rejected.text
+    assert "晚于当前时间" in run_at_rejected.json()["detail"]
+
+    # 再次发布：enabled=true/next_run_at=run_at，保留 last_run_at/last_task_id/last_result
+    republish_at = base + timedelta(hours=1)
+    republished = await client.put(
+        f"/api/admin/task-schedules/{once_published['id']}",
+        json=schedule_payload(republish_at, title="SQLite 再次发布"),
+        headers=admin["headers"],
+    )
+    assert republished.status_code == 200, republished.text
+    republished_body = republished.json()
+    assert republished_body["enabled"] is True
+    assert as_dt(republished_body["run_at"]) == republish_at
+    assert as_dt(republished_body["next_run_at"]) == republish_at
+    assert as_dt(republished_body["last_run_at"]) == base
+    assert republished_body["last_task_id"] == first_task_id
+    assert republished_body["last_result"] == "created"
+    assert once_published["id"] not in {
+        item["id"] for item in (await query(status="published"))["items"]
+    }
+    assert once_published["id"] in {
+        item["id"] for item in (await query(status="enabled"))["items"]
+    }
+
+    # 到点再次触发：新任务按新模板创建，排程回“已发布”
+    assert (await TaskScheduler().run_once(now=republish_at))["created"] >= 1
+    row2 = await fetch_schedule_row(adapter, once_published["id"])
+    assert row2["enabled"] is False and row2["next_run_at"] is None
+    assert as_dt(row2["last_run_at"]) == republish_at
+    assert row2["last_task_id"] != first_task_id and row2["last_result"] == "created"
+    second_task = await fetch_task_row(adapter, row2["last_task_id"])
+    assert second_task["title"] == "SQLite 再次发布"
+    assert second_task["schedule_id"] == once_published["id"]
+    assert first_task_id == (await fetch_task_row(adapter, first_task_id))["id"]
+    assert await adapter.count_tasks_by_schedule(once_published["id"]) == 2
+
+    # 其他状态样本（启用中的排程触发时间都安排在本次调度之后，避免被一并触发）
+    once_enabled = await create(
+        schedule_payload(base + timedelta(hours=10), title="SQLite 启用 once")
+    )
+    once_disabled = await create(
+        schedule_payload(base + timedelta(hours=3), title="SQLite 停用 once", enabled=False)
+    )
+    periodic_enabled = await create(
+        schedule_payload(
+            base + timedelta(hours=11),
+            kind="periodic",
+            interval=1,
+            unit="hour",
+            title="SQLite 启用周期",
+        )
+    )
+    periodic_disabled = await create(
+        schedule_payload(
+            base + timedelta(hours=5),
+            kind="periodic",
+            interval=1,
+            unit="day",
+            title="SQLite 停用周期",
+            enabled=False,
+        )
+    )
+    periodic_triggered = await create(
+        schedule_payload(
+            base + timedelta(hours=6),
+            kind="periodic",
+            interval=1,
+            unit="hour",
+            title="SQLite 触发后停用周期",
+        )
+    )
+    assert (await TaskScheduler().run_once(now=base + timedelta(hours=6)))["created"] >= 1
+    disabled_periodic = await client.put(
+        f"/api/admin/task-schedules/{periodic_triggered['id']}",
+        json=schedule_payload(
+            base + timedelta(hours=6),
+            kind="periodic",
+            interval=1,
+            unit="hour",
+            title="SQLite 触发后停用周期",
+            enabled=False,
+        ),
+        headers=admin["headers"],
+    )
+    assert disabled_periodic.status_code == 200, disabled_periodic.text
+    assert disabled_periodic.json()["last_run_at"] is not None
+
+    def ids(body: dict) -> set:
+        return {item["id"] for item in body["items"]}
+
+    expected_all = {
+        once_published["id"],
+        once_enabled["id"],
+        once_disabled["id"],
+        periodic_enabled["id"],
+        periodic_disabled["id"],
+        periodic_triggered["id"],
+    }
+    assert ids(await query()) == expected_all
+    assert ids(await query(status="all")) == expected_all
+    assert ids(await query(status="enabled")) == {once_enabled["id"], periodic_enabled["id"]}
+    assert ids(await query(status="published")) == {once_published["id"]}
+    assert ids(await query(status="disabled")) == {
+        once_disabled["id"],
+        periodic_disabled["id"],
+        periodic_triggered["id"],
+    }
+    assert ids(await query(kind="once", status="published")) == {once_published["id"]}
+    assert ids(await query(kind="once", status="enabled")) == {once_enabled["id"]}
+    assert ids(await query(kind="once", status="disabled")) == {once_disabled["id"]}
+    assert ids(await query(kind="periodic", status="enabled")) == {periodic_enabled["id"]}
+    assert ids(await query(kind="periodic", status="disabled")) == {
+        periodic_disabled["id"],
+        periodic_triggered["id"],
+    }
+    periodic_published = await query(kind="periodic", status="published")
+    assert periodic_published["items"] == [] and periodic_published["total"] == 0
+    enabled_published = await query(enabled="true", status="published")
+    assert enabled_published["items"] == [] and enabled_published["total"] == 0
+
+    disabled_all = await query(status="disabled")
+    assert disabled_all["total"] == len(disabled_all["items"]) == 3
+    pages = [
+        await query(status="disabled", limit=1, offset=offset) for offset in range(4)
+    ]
+    assert all(page["total"] == 3 for page in pages)
+    assert [page["items"][0]["id"] for page in pages[:3]] == [
+        item["id"] for item in disabled_all["items"]
+    ]
+    assert pages[3]["items"] == []
+
+    for bad_status in ("bad", "allx"):
+        response = await client.get(
+            "/api/admin/task-schedules",
+            params={"status": bad_status},
+            headers=admin["headers"],
+        )
+        assert response.status_code == 422

@@ -134,8 +134,11 @@ def _validate_schedule_rules(
     if for_create:
         if run_at <= now:
             raise HTTPException(status_code=400, detail="run_at 必须晚于当前时间")
-    elif payload.kind == "once" and payload.enabled and run_at <= now:
-        raise HTTPException(status_code=400, detail="启用的一次性定时任务 run_at 必须晚于当前时间")
+    elif payload.kind == "once" and run_at <= now:
+        # 一次性定时任务无论启用/停用/再次发布，run_at 都必须严格晚于当前时间
+        raise HTTPException(
+            status_code=400, detail="一次性定时任务的 run_at 必须晚于当前时间"
+        )
     return run_at
 
 
@@ -553,12 +556,13 @@ async def list_schedules(
     *,
     kind: Optional[str],
     enabled: Optional[bool],
+    status: Optional[str],
     limit: int,
     offset: int,
 ) -> TaskScheduleListResponse:
     adapter = _get_adapter()
     result = await adapter.list_schedules(
-        kind=kind, enabled=enabled, limit=limit, offset=offset
+        kind=kind, enabled=enabled, status=status, limit=limit, offset=offset
     )
     items = await _hydrate_schedules(adapter, result.get("items") or [])
     return TaskScheduleListResponse(items=items, total=int(result.get("total", 0)))
@@ -579,11 +583,24 @@ async def update_schedule(schedule_id: str, payload: TaskScheduleCreate) -> Task
         existing = await adapter.lock_schedule_row(schedule_id)
         if existing is None:
             raise HTTPException(status_code=404, detail="定时任务排程不存在")
-        if existing.get("last_run_at") is not None and (
-            existing.get("kind") == "once" or payload.kind == "once"
-        ):
+        existing_is_published_once = (
+            existing.get("kind") == "once" and existing.get("last_run_at") is not None
+        )
+        if existing_is_published_once:
+            # 已发布的一次性排程：保存即按新触发时间再次发布（kind 保持 once、必须启用）
+            if payload.kind != "once":
+                raise HTTPException(
+                    status_code=409, detail="已发布的一次性定时任务不能改为周期任务"
+                )
+            if not payload.enabled:
+                raise HTTPException(
+                    status_code=400,
+                    detail="已发布的一次性定时任务保存即再次发布，必须保持启用",
+                )
+        elif existing.get("last_run_at") is not None and payload.kind == "once":
+            # 已触发过的周期排程仍不可改为一次性（既有约束保留）
             raise HTTPException(
-                status_code=409, detail="已触发的一次性定时任务排程不可编辑"
+                status_code=409, detail="已触发过的周期任务排程不可改为一次性定时任务"
             )
         _validate_template_business_rules(payload)
         await _validate_template_references(adapter, payload)

@@ -460,3 +460,47 @@ def test_schedule_create_defaults():
     assert payload.post_requirements == []
     assert payload.allowed_user_ids == []
     assert payload.unique is False and payload.enabled is True
+
+
+def test_quantity_zero_and_boundaries_for_task_and_schedule_models():
+    """文章数量回归：默认 1、允许 0–10000/null，越界 422（模板由服务层校验 0 时要求为空）"""
+    assert TaskCreate(title="T", description="D", target_post_count=0).target_post_count == 0
+    assert TaskCreate(title="T", description="D", target_post_count=10000).target_post_count == 10000
+    assert TaskCreate(title="T", description="D", target_post_count=None).target_post_count is None
+    zero_schedule = TaskScheduleCreate(
+        kind="once",
+        title="T",
+        description="D",
+        run_at="2026-12-25T00:00:00Z",
+        target_post_count=0,
+    )
+    assert zero_schedule.target_post_count == 0
+    max_schedule = TaskScheduleCreate(
+        kind="periodic",
+        title="T",
+        description="D",
+        run_at="2026-12-25T00:00:00Z",
+        interval=1,
+        unit="hour",
+        target_post_count=10000,
+    )
+    assert max_schedule.target_post_count == 10000
+    null_schedule = TaskScheduleCreate(
+        kind="once",
+        title="T",
+        description="D",
+        run_at="2026-12-25T00:00:00Z",
+        target_post_count=None,
+    )
+    assert null_schedule.target_post_count is None
+    for bad_count in (-1, 10001):
+        with pytest.raises(ValidationError):
+            TaskCreate(title="T", description="D", target_post_count=bad_count)
+        with pytest.raises(ValidationError):
+            TaskScheduleCreate(
+                kind="once",
+                title="T",
+                description="D",
+                run_at="2026-12-25T00:00:00Z",
+                target_post_count=bad_count,
+            )

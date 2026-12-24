@@ -20,7 +20,7 @@ from .task import (
     TaskListResponse, TaskProgressUpdate, TaskCompleteRequest,
     AssignableUser, AssignableUserListResponse,
     TaskScheduleCreate, TaskSchedule, TaskScheduleListResponse,
-    TaskStatus, TaskScope, ScheduleKind, ScheduleUnit,
+    TaskStatus, TaskScope, ScheduleKind, ScheduleUnit, ScheduleStatusFilter,
 )
 
 __all__ = [
@@ -39,5 +39,5 @@ __all__ = [
     "TaskListResponse", "TaskProgressUpdate", "TaskCompleteRequest",
     "AssignableUser", "AssignableUserListResponse",
     "TaskScheduleCreate", "TaskSchedule", "TaskScheduleListResponse",
-    "TaskStatus", "TaskScope", "ScheduleKind", "ScheduleUnit",
+    "TaskStatus", "TaskScope", "ScheduleKind", "ScheduleUnit", "ScheduleStatusFilter",
 ]
