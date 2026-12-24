@@ -190,6 +190,11 @@ test('登录：密码错误时框不关（错误留在框里），取消后菜�
   await page.click('[data-testid="login-submit"]')
 
   await expect(page.locator('[data-testid="login-error"]')).toBeVisible()
+  await expect(page.locator('[data-testid="login-error"]')).toHaveCSS(
+    'border-left-color',
+    'rgb(18, 58, 82)',
+  )
+  await expect(page.locator('[data-testid="login-error"]')).toHaveCSS('color', 'rgb(27, 90, 125)')
   await expect(page.locator('[data-testid="login-dialog"]')).toBeVisible()
   await expect(page.locator('[data-testid="pause"]')).toHaveCount(0)
 

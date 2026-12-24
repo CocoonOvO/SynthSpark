@@ -214,6 +214,18 @@ test.describe('搜索页：空态 / 校验 / 错误重试 / 竞态', () => {
     await expect(page.locator('[data-testid="search-query-error"]')).toContainText(
       '请输入搜索关键词',
     )
+    await expect(page.locator('[data-testid="search-query-error"]')).toHaveCSS(
+      'border-left-color',
+      'rgb(18, 58, 82)',
+    )
+    await expect(page.locator('[data-testid="search-query-error"]')).toHaveCSS(
+      'border-left-width',
+      '3px',
+    )
+    await expect(page.locator('[data-testid="search-query-error"]')).toHaveCSS(
+      'color',
+      'rgb(27, 90, 125)',
+    )
     expect(calls).toBe(0)
 
     await page.goto(`/search?q=${'a'.repeat(101)}`)

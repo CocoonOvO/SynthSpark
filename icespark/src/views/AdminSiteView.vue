@@ -2136,8 +2136,8 @@ watch(
 }
 
 .act-btn.is-danger {
-  color: var(--spark);
-  border-color: var(--spark);
+  color: var(--blue-700);
+  border-color: var(--blue-400);
 }
 
 .about-body-edit {
@@ -2455,13 +2455,13 @@ watch(
   line-height: 1.7;
 }
 
-/* 失败提示：后端 detail 原文 + 本地校验的人话，共用同一条「硬边 + 品红刃」语言 */
+/* 失败提示：后端 detail 原文 + 本地校验的人话，统一「硬边 + 深墨蓝左边线」语言 */
 .err {
   margin: 0;
   padding: 6px 10px;
   background: var(--blue-100);
-  border-left: 8px solid var(--spark);
-  color: var(--spark);
+  border-left: 8px solid var(--ink);
+  color: var(--blue-700);
   font-family: 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif;
   font-size: 13px;
   line-height: 1.7;

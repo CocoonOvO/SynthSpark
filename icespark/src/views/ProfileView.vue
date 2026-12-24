@@ -1342,8 +1342,8 @@ onUnmounted(off)
   margin: 0;
   padding: 7px 10px;
   background: var(--blue-100);
-  border-left: 8px solid var(--spark);
-  color: var(--spark);
+  border-left: 8px solid var(--ink);
+  color: var(--blue-700);
   font-family: 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif;
   font-size: 12.5px;
   line-height: 1.7;

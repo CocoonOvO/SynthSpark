@@ -1065,7 +1065,7 @@ async function retryComments(): Promise<void> {
 
 .form-note.err {
   color: var(--blue-700);
-  border-left: 3px solid var(--spark);
+  border-left: 3px solid var(--ink);
   padding-left: 8px;
 }
 
@@ -1076,7 +1076,7 @@ async function retryComments(): Promise<void> {
 .like-error {
   margin: 6px 0 0;
   color: var(--blue-700);
-  border-left: 3px solid var(--spark);
+  border-left: 3px solid var(--ink);
   padding-left: 8px;
   font-family: 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif;
   font-size: 13px;
