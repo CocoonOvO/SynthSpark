@@ -14,6 +14,7 @@ from .. import task_board as task_service
 from ..models.task import (
     AssignableUserListResponse,
     ScheduleKind,
+    ScheduleStatusFilter,
     Task,
     TaskCompleteRequest,
     TaskCreate,
@@ -196,12 +197,15 @@ async def list_schedules(
     current_user: Annotated[User, Depends(get_current_active_superuser)],
     kind: Optional[ScheduleKind] = Query(None, description="类型筛选"),
     enabled: Optional[bool] = Query(None, description="启用状态筛选"),
+    status_filter: Optional[ScheduleStatusFilter] = Query(
+        None, alias="status", description="状态筛选（all/enabled/published/disabled）"
+    ),
     limit: int = Query(20, ge=1, le=100, description="返回数量"),
     offset: int = Query(0, ge=0, description="偏移量"),
 ) -> TaskScheduleListResponse:
     """获取排程列表（按 created_at 倒序）"""
     return await task_service.list_schedules(
-        kind=kind, enabled=enabled, limit=limit, offset=offset
+        kind=kind, enabled=enabled, status=status_filter, limit=limit, offset=offset
     )
 
 

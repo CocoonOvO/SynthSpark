@@ -2307,10 +2307,11 @@ class SQLiteBizAdapter(BaseAdapter):
         *,
         kind: Optional[str] = None,
         enabled: Optional[bool] = None,
+        status: Optional[str] = None,
         limit: int = 20,
         offset: int = 0,
     ) -> dict[str, Any]:
-        """按类型/启用状态分页查询排程（created_at 倒序），返回 {"items", "total"}"""
+        """按类型/启用状态/派生状态分页查询排程（created_at 倒序），返回 {"items", "total"}"""
         conditions: List[str] = []
         params: List[Any] = []
         if kind is not None:
@@ -2319,6 +2320,16 @@ class SQLiteBizAdapter(BaseAdapter):
         if enabled is not None:
             conditions.append("enabled = ?")
             params.append(1 if enabled else 0)
+        if status == "enabled":
+            conditions.append("enabled = 1")
+        elif status == "published":
+            conditions.append("(kind = 'once' AND enabled = 0 AND last_run_at IS NOT NULL)")
+        elif status == "disabled":
+            conditions.append(
+                "(enabled = 0 AND NOT (kind = 'once' AND last_run_at IS NOT NULL))"
+            )
+        elif status not in (None, "all"):
+            raise ValueError(f"无效的排程状态筛选: {status!r}")
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         count_row = await self._fetchrow(
             f"SELECT COUNT(*) AS count FROM task_schedules {where_clause}", *params

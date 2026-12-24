@@ -16,6 +16,7 @@ TaskScope = Literal["default", "claimable", "unclaimed", "mine", "all"]
 ScheduleKind = Literal["once", "periodic"]
 ScheduleUnit = Literal["hour", "day", "week"]
 ScheduleLastResult = Literal["created", "skipped_unique"]
+ScheduleStatusFilter = Literal["all", "enabled", "published", "disabled"]
 
 
 def _normalize_tags(value, *, max_items: int, field_label: str) -> List[str]:
