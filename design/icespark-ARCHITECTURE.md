@@ -5027,3 +5027,89 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
 - 契约影响：该改动使 OpenAPI 的 `Post`/`PostCreate` 中 `content` 由必填 `minLength: 1` 变为可选默认空串，契约指纹由 `sha256:273b4fde292a2de3` 变为 **`sha256:1c6959950b6b4374`**（仍 70 paths / 94 operations / 61 schemas；合并后快照 sha256 `a44b125bd73a3e4e9e5f003a844c7da07f0a0c8f0908d1a9a6cd343e52c8770d`）。按预期重新生成 `icespark/src/api/schema.d.ts`（6749→6757 行）并提交；`SKILL.md` 的创建文章 `content` 口径与 `AGENTS.md`/`README.md` 当前基线指纹同步更新。
 - 合并后复跑（2026-12-24，合并内容）：后端默认门干净独立 PG 库一次 **532 passed / 38 deselected / 0 failed / 0 skipped（144.12s）**；前端 `ICESPARK_OPENAPI=<合并后快照> npm run check` 八段全绿（单测 27 文件 / 289 条、`api:check` 无漂移、预算五项在回归线内：入口 JS 60.25/72 kB、入口 CSS 4.33/8 kB、最大懒加载块 55.48/72 kB、字体 738.23/800 kB、dist 1524.42/2048 kB、77 个懒加载块）。
 - 说明：§72.4/§72.6 的旧指纹与旧快照哈希是任务板交付当时的历史实测；当前基线以本节与 `AGENTS.md` §6 的 `sha256:1c6959950b6b4374` 为准。
+
+---
+
+## 73. 任务板优化批次：排程三态与再次发布、表单内联新建分组/标签（2026-12-24）
+
+> 用户验收后提出优化（表单内新建分组/标签、文章数量 0 回归、一次性定时任务三态与再次发布、时间校验）。本批只改任务板排程查询/状态机与 icespark 任务板表单/列表交互；后端独立验证与前端独立验证均 **PASS**，已合入集成分支 `integration/task-board-opts`（HEAD `52a90a05`）。**§72.x（含 §72.7 的 `532`/`289`/`1c6959950b6b4374`/`a44b125…` 等，以及 §72.6 的 `317`/`39 spec`/`1524.18` 等）均为当时历史口径；当前基线以本节与 `AGENTS.md` §6/§7.9/§7.10、`README.md` 验证块为准。**
+
+### 73.1 用户需求与确认口径（2026-12-24）
+
+- **新增分组/标签**：三类任务表单（发布/编辑普通任务、新建/编辑定时任务、新建/编辑周期任务）都支持；沿用写作页内联交互（分组「＋ 新建分组」就地输入创建并自动选中；公共标签输入框 Enter/「加」创建并自动勾选，新标签同步出现在单篇要求候选）；复用现有 `POST /api/groups/`、`POST /api/tags/`。
+- **文章数量**：保持默认 1、允许 0（0 时单篇要求必须为空）；行为不变，仅补回归测试钉住。
+- **已发布状态**：仅一次性定时任务（once）设三态：`启用中` / `已发布` / `已停用`；周期任务保持 `启用中` / `已停用`。
+- **再次发布**：已发布（已触发）的一次性定时任务支持编辑，保存即作为新一轮排程重新生效（回「启用中」），到点再次触发回「已发布」；保留上次触发/任务历史；已生成过任务的排程仍不可删除。
+- **时间校验**：一次性定时任务在创建、编辑、已发布后再发布时都要求触发时间严格晚于当前时间（前后端都校验）；周期任务保持现状（创建须晚于当前，编辑可保留过去锚点）。
+
+### 73.2 后端契约变更（`feat/task-board-opts-backend`）
+
+- **`GET /api/admin/task-schedules` 新增 `status` 查询参数**：`status` ∈ `all|enabled|published|disabled`（可选；省略等同 `all`；非法值 422）；旧 `kind`/`enabled`/`limit`/`offset` 保留，`status` 与 `kind`/`enabled` 取交集（AND）。过滤语义：
+  - `enabled`：`enabled = true`；
+  - `published`：`kind = 'once' AND enabled = false AND last_run_at IS NOT NULL`；
+  - `disabled`：`enabled = false AND NOT (kind = 'once' AND last_run_at IS NOT NULL)`；
+  - `all`/省略：不追加状态过滤。
+  - `total` 与 `items` 同过滤口径（独立 COUNT）；`kind=periodic&status=published` 合法但结果为空（不报错）；响应字段集合仍为 22 键、**无新增 `status`/`state` 字段**；PostgreSQL 与 SQLite 双方言一致。
+- **排程状态派生（只读语义，客户端派生）**：
+
+  | 类型 | 条件 | 派生状态 |
+  |---|---|---|
+  | once | `enabled = true` | 启用中 |
+  | once | `enabled = false` 且 `last_run_at != null` | 已发布 |
+  | once | `enabled = false` 且 `last_run_at == null` | 已停用 |
+  | periodic | `enabled = true` | 启用中 |
+  | periodic | `enabled = false` | 已停用 |
+
+- **`once` 的 `run_at` 校验**：创建与更新（含未触发编辑、停用态、已发布再次发布）时，`kind == 'once'` 的 `run_at` 一律必须严格晚于当前时间（`run_at <= now` → 400，清晰中文 detail；naive 按 UTC）；`periodic` 保持：创建要求 `run_at > now`、更新允许过去锚点（`enabled=true` 时 `next_run_at` 重算为严格晚于当前时间的锚点周期点，`enabled=false` 时 `next_run_at=null`）。
+- **已发布 once 的编辑与再次发布（`PUT /api/admin/task-schedules/{id}` 整体替换）**：当现有排程为已发布 once（`kind='once'` 且 `last_run_at != null`，无论当前 `enabled`）时：允许编辑模板字段与 `run_at`；`payload.kind` 必须仍为 `once`（否则 **409**「已发布的一次性定时任务不能改为周期任务」）；`payload.enabled` 必须为 `true`（显式 `false` → **400**「已发布的一次性定时任务保存即再次发布，必须保持启用」；省略时按 Pydantic 默认 `true` 视为再次发布）；`run_at` 须严格晚于当前时间（否则 400）。保存结果：`enabled=true`、`next_run_at=run_at`、保留 `last_run_at`/`last_task_id`/`last_result` 历史、`updated_at=now`（状态回「启用中」）；再次到点触发沿用既有调度器（行锁 + 单事务），创建新任务（新模板、`publisher_id`=创建者、`schedule_id`、`status=open`）后置 `enabled=false`、`next_run_at=null`、`last_run_at=now`、`last_task_id=新任务`、`last_result=created`（回「已发布」）；旧任务内容不变；已生成过任务的排程删除仍 **409**（`last_task_id` 非空）；失败请求逐字段零变更。已触发过的周期排程仍不可改为 once（409）。
+- **数量 0 回归**：`TaskCreate`/`TaskScheduleCreate` 的 `target_post_count` 默认 1、允许 0–10000 或 `null`（不限制）；0 时 `post_requirements` 必须为空；0 篇任务接取后必须空提交完成、带文章提交 400 `COUNT_MISMATCH`；once/periodic 模板规则一致；本次行为不变，测试钉住。
+- **实现落点**：`backend/app/models/task.py`（`ScheduleStatusFilter`）、`app/routers/tasks.py`（`status` query 别名）、`app/task_board.py`（`_validate_schedule_rules`、`list_schedules`、`update_schedule` 再次发布分支）、`app/adapter/postgres_adapter.py` 与 `app/adapter/sqlite_biz.py`（`list_schedules` 状态过滤）；测试补充/调整 `test_task_rules.py`、`test_task_schedules.py`、`test_task_sqlite.py`（新增 7 个测试函数、替换 1 个旧语义用例，净 +6）。最终 OpenAPI 快照：**70 paths / 94 operations / 61 schemas**，文件 sha256 `91e2dd2481b14a3e805a0414964fab2ba01e5406281d29410b13cc01c8a2ebc8`，规范化指纹 `sha256:1ad3eecc87ddb8b7`（仅新增 `GET /api/admin/task-schedules` 的 `status` query 枚举 `all|enabled|published|disabled`；无新响应字段）。
+
+### 73.3 前端实现落点（`feat/task-board-opts-frontend`，4 提交 11 文件）
+
+- `icespark/src/api/schema.d.ts`：按最终 OpenAPI 快照重新生成（未手改；`status?: ("all" | "enabled" | "published" | "disabled") | null`）；`api/tags.ts` 新增 `createTag(name)`（`POST /api/tags/`，JSON、带鉴权）；`api/tasks.ts` 的 `fetchTaskSchedules` 改传 `status`（`status=all` 不传），不再发送 `enabled`。
+- `icespark/src/views/tasksModel.ts`：`ONCE_LIST_STATUSES`（all/enabled/published/disabled）与 `PERIODIC_LIST_STATUSES`（all/enabled/disabled）；`taskListStatusFor` 按分类校验/归一；`scheduleState` + `SCHEDULE_STATE_LABELS`（只读派生三态/两态）；`scheduleActionKinds`（卡片与详情共用的动作表，含裁定 b）；`buildSchedulePayload` 中 once 的 `run_at` 始终要求未来（periodic 仅创建要求未来、编辑允许过去锚点）；数量 0 语义保持不变。
+- `icespark/src/views/TasksView.vue`：
+  - **内联新建分组/标签**：六类表单（任务/定时/周期 × 创建/编辑）共用；分组「＋ 新建分组」就地展开输入（trim 非空、≤50；空串不提交；Enter/「建」提交、取消/收起回位），成功后新分组加入选项并自动选中、收起输入、回位焦点、`groupsResource.invalidate()`；失败（重名等 400）显示后端 detail 原文、保留输入与行。公共标签输入框 +「加」（Enter 提交）：与现有标签同名直接本地勾选（零 POST）；否则 `createTag` 成功后新标签加入公共复选区与所有单篇要求候选、自动勾选 `target_tags`、清空输入保持焦点、`tagsResource.invalidate()`；失败显示原文、不清空输入；无 hover-only，Tab/Shift+Tab 焦点陷阱与 ESC 两段式不回归；创建后在 `/posts` 重新读取可见（SPA 往返验证）。
+  - **三态、筛选与 URL**：once 卡片/详情使用单一状态徽标（启用中/已发布/已停用），移除旧「已停用 + 已触发/未触发」双徽标；periodic 两态；筛选标签：任务 5 档不变、once 4 档（全部/启用中/已发布/已停用）、periodic 3 档（全部/启用中/已停用）；URL `status` 按分类取值（once 四值、periodic 三值，不适用/非法归一 `all`），默认省略/显式默认 replace 归一/切分类或筛选回第 1 页/用户动作 push/越界收敛末页/非超管带参不归一等规则沿用 §72.6；列表请求按分类走 `status`，不再传 `enabled`。
+  - **动作矩阵（含验收裁定 b）**：once 首次待触发启用中（`last_run_at` 空）＝查看/编辑/停用/删除（仅 `last_task_id` 空）；once 已触发过且启用中（`last_run_at` 非空且 `enabled`）＝**仅查看/编辑**；once 已发布＝查看/编辑；once 已停用＝查看/编辑/启用/删除（仅 `last_task_id` 空）；periodic＝查看/编辑/启用或停用/删除（仅 `last_task_id` 空）；卡片内联与详情底部共用 `scheduleActionKinds` 同一份表。
+  - **已发布 once 编辑/再次发布**：`openEditSchedule` 置 `formPublishedOnce=true` 并强制 `form.enabled=true`；表单显示禁用的启用勾选 + 提示「已发布：保存后按新触发时间再次发布」；`buildSchedulePayload` 校验 `run_at` 必须晚于当前时间（旧过去时间/空时间本地报错、零请求）；PUT 成功后回「启用中」，保留历史；当前筛选为「已发布」时保存后若不再匹配则按当前筛选/URL 重拉（`afterListMutation()` 返回是否已 replace，否则 `syncAndLoad()`），满页/末页单项均补齐且历史不增、焦点回位；「全部」筛选下原位更新且动作变为仅查看/编辑。后端 400/409 原文留在表单、不改卡片。
+  - **停用 once 启用与时间校验**：停用态 once 点「启用」若 `run_at` 已不晚于当前时间，前端先提示并拦截（零请求）；后端仍 400 兜底并显示原文；未来时间启用成功后 `next_run_at=run_at`。周期创建须未来、编辑允许过去锚点（停用周期启用不被 once 规则拦截）。
+  - **筛选页启停移出重拉**：排程编辑保存/启停导致移出当前筛选时，按当前筛选/URL 重拉补齐（不再只本地移除导致缺卡）；任务删除/取消与排程删除仍沿用本地移除不补位边界。
+  - **数量 0 回归**：任务/定时/周期表单默认 1、0 可提交（payload `target_post_count=0` + 空要求、卡片显示 0 篇）、0+单篇要求本地拦截零 POST、有限数量上限与不限制不变。
+- **测试**：单测 `tasksModel.spec.ts` 34→41（+7）、`api/tasks.spec.ts` 12→13（+1）、新增 `api/tags.spec.ts` 2 条（共 28 文件 / 299 条）；E2E 新增 `task-board-opts.spec.ts` 17 条，`task-board.spec.ts`（19 条）仅适配单徽标/动作，`task-board-fixtures.ts` 扩展桩。
+
+### 73.4 验收裁定与首轮修复（2026-12-24）
+
+- **裁定 a（筛选页再次发布后刷新）**：已发布 once 编辑保存即再次发布后，必须按当前筛选/URL 重新请求列表（不能仅本地移除卡片导致缺项）；URL/PAGE/总数/卡片数一致、历史不增、越界页码收敛、焦点回位。首轮独立探针（已发布再次发布）在该点失败 1 项（5 条已发布、每页 4，第 1 页再次发布后仅本地移除 → `共 1-4 / 4` 却只显示 3 卡且未按 `status=published` 重拉）。frontend-impl 在 `35c76557` 修复：`afterListMutation()` 返回是否已 replace；`!scheduleMatchesFilter(saved)` 且未越界时 `syncAndLoad()` 重拉，启停同规则；复验：已发布再次发布 21/21、筛选刷新 4/4。
+- **裁定 b（再次发布后的启用中 once 动作边界：前端收敛）**：已触发过（`last_run_at != null`）且 `enabled=true` 的 once（即已发布后编辑再次发布、等待新触发时间）按后端约束（保存即再次发布、保持启用）必须保持启用，卡片/详情动作**不提供「停用」与「删除」**，仅查看/编辑；首次待触发（`last_run_at == null`）的启用中 once 仍为查看/编辑/停用/删除（仅 `last_task_id` 空）；已停用与已发布动作同契约。理由：再次发布期间若允许停用/删除，会绕过「保存即再次发布、保持启用」与历史保留语义，并与后端显式 `enabled=false` 400、`last_task_id` 非空删除 409 的约束不一致；前端在 `scheduleActionKinds` / `scheduleDetailActions` 共用一份动作表收敛，单测/E2E/独立探针覆盖。
+
+### 73.5 门禁与实测数字
+
+- 后端默认门（干净独立 PG 库、无 8002/`SMOKE_*`/遗留 `config.db`，连续两轮一致）：**538 passed / 38 deselected / 0 failed / 0 skipped**（147.57s / 149.24s；`--collect-only` 实测 538/576 collected；上一基线 532 = 基础 439 + 任务板 93，本批新增 7 个测试函数、替换 1 个旧语义用例，净 +6；任务板测试合计 **99 条**；无 `pytest.skip`/xfail/弱断言）；`live` 仍只选中 `test_smoke.py` 38 条。
+- 后端独立探针：**HTTP 322/322**（status 过滤五口径 + 派生成员 + 与 kind/enabled 15 组交集 + `periodic+published` 空 + `total`/分页/排序 + 非法 422 + 权限/404/503；已发布 once 再次发布与约束/零变更/二次触发新任务/旧任务不变/删除 409；once `run_at` 全路径；periodic 不回归；数量 0；响应仍 22 键）；**SQLite 方言 168/168**（与 PG 同口径的 status 过滤/派生/再次发布/约束/run_at/数量 0）；静态检查：无 `print`/旧命名/调试残留，OpenAPI 重导逐字节一致、`status` 枚举精确、响应无新字段。
+- 前端八段门禁（`ICESPARK_OPENAPI=<快照> npm run check`，`NODE_ENV=production`）：**exit 0 八段全绿**；独立性门 9 条 PASS、`tokens:check` PASS；`test:unit` **28 个测试文件 / 299 条**（tasksModel 41 + api/tasks 13 + api/tags 2）；oxlint 0 warnings / 0 errors、eslint 0 errors；`api:check` 无漂移（**70 paths / 94 operations / 61 schemas**，契约指纹 `sha256:1ad3eecc87ddb8b7`，快照 sha256 `91e2dd2481b14a3e805a0414964fab2ba01e5406281d29410b13cc01c8a2ebc8`）；`vue-tsc` PASS；`check:budget` 五项在回归线内：入口 JS **60.27/72 kB**、入口 CSS **4.33/8 kB**、最大懒加载块 **55.48/72 kB**（`MarkdownBody`；`TasksView` 块 **60.59 kB raw / 17.60 kB gzip**）、像素字体 **738.23/800 kB**、dist 总量 **1528.87/2048 kB**（**77 个懒加载块**）。
+- 前端 E2E：`test:e2e:dev` **334 passed / 0 failed / 0 skipped（2.4m）**（**40 个 dev spec** = 基线 37 + `task-board.spec.ts` 19 条 + `task-board-layout.spec.ts` 15 条 + 新增 `task-board-opts.spec.ts` **17 条**；无 `test.skip/only/fixme` 实际调用）；`test:e2e:preview` **7 passed（17.7s）**。
+- 前端独立验收探针（自写契约级 Mock + 6 套 Playwright 探针，不依赖实现者夹具）：`status/url` 23/23、`republish` 21/21、`inline-create` 43/43、`quantity` 13/13、`regression` 16/16、`filter-refresh` 4/4，合计 **120/120 断言 PASS**；全部 `pageerrors=[]`、8002 直连 0、未定义接口 0。
+- 独立验证报告（后端 `task-15`、前端 `task-17`）结论均为 **PASS**；文档由本工作项（`task-18`）同步，待 docs-verify 独立核验。
+
+### 73.6 提交指针
+
+- 基线：`1e23ce4314c728f54809a52493c85e7f871e0b0c`
+- 后端（`feat/task-board-opts-backend`，HEAD `f065b8ee32abd5ec7ecc9cc8e24cf248d6a65d84`，2 提交无 merge）：`7bba07f578a6a25d1111f27a1968195e916199a7`（`feat: 排程列表状态筛选与已发布 once 再次发布（task-14）`）、`f065b8ee32abd5ec7ecc9cc8e24cf248d6a65d84`（`test: 补充排程状态筛选、再次发布与数量 0 回归测试（task-14）`）
+- 前端（`feat/task-board-opts-frontend`，HEAD `35c7655789cdde4421d0533f0e4d5f0454d67be4`，4 提交无 merge）：`bb05d3fe80d5258b0d145ae142fffac9d58e61ad`（chore: 按任务板优化 OpenAPI 重新生成契约类型）、`03a32924b449d23031c1b51fbf608e7fd71303f3`（feat: 任务板表单支持新增分组/标签与定时任务三态/再次发布）、`f3407496a7fb5656b6e4c381c68df43d445a5233`（test: 补充任务板优化单测与夹具化 E2E）、`35c7655789cdde4421d0533f0e4d5f0454d67be4`（fix: 修正再次发布后的筛选刷新与已触发 once 动作边界）
+- 集成（`integration/task-board-opts`，HEAD `52a90a05f355cbb0157f559dd03f743cc476d532`）：`cecd555953c78a28bd72a46b64016164eeb53ec0`（`merge: 集成任务板优化后端（task-14）`；父 `1e23ce43` + `f065b8ee`）、`52a90a05f355cbb0157f559dd03f743cc476d532`（`merge: 集成任务板优化前端（task-16）`；父 `cecd5559` + `35c76557`）
+- 文档：分支 `docs/task-board-opts-docs`（本工作项，基于 `1e23ce43` 只改 `AGENTS.md`、`SKILL.md`、`design/icespark-ARCHITECTURE.md`、`README.md`）
+
+### 73.7 残余边界
+
+- **删除/取消不补位（既有边界部分保留）**：排程编辑保存/启停导致移出当前筛选已改为按当前筛选重拉补齐（裁定 a 修复，筛选刷新探针 4/4）；但任务删除/取消、排程删除仍是本地移除（满页时当页少 1 张，`共 x-y / total` 与页数更新，刷新/翻页恢复），本轮未改。
+- **分组重名 vs 标签重名口径**：分组重名走后端 `POST /api/groups/` 返回 400（前端显示 detail 原文、保留输入与行）；标签与现有同名直接本地勾选、零 POST；若业务期望「分组同名也不发 POST」需另定口径。
+- **前端时钟判定**：once 未来时间校验、停用过期启用拦截基于浏览器 `Date.now()`；时钟偏差/竞态由后端 400 原文兜底（探针用拦截桩验证 400 展示路径）。
+- **已发布 once 编辑预填旧时间**：按契约预填旧（过去）`run_at`，保存前必须改为未来（旧/空本地报错零请求）；再次发布后状态「启用中」但按验收裁定 b 不提供停用/删除（仅查看/编辑），后续如需支持停用/删除需另定契约。
+- **资源缓存同步方式**：创建成功后 `groupsResource`/`tagsResource` 失效，下次读取重新拉取（SPA 往返 `/posts` 已验证刷新出现新项）；已挂在别的页面内存中的旧数组不会主动推送。
+- **越界页码首访**：仍按原页码发一次请求后再 replace 收敛并重拉（既有边界，多一次无害请求）。
+- **非超管带参直访**：仅显示「仅超管可见」、零任务请求、URL 不归一（既有口径）。
+- **`PUT` 已发布 once 的 `enabled` 省略语义**：省略时按 Pydantic 默认 `true` 视为再次发布；显式 `false` 400（契约要求）；失败请求逐字段零变更（含历史字段与 `updated_at`）。
+- **Mock 与真实后端**：前端独立探针的 `POST /api/groups|tags/`、`status` 过滤、once `run_at` 与已发布再次发布校验按契约实现，真实 PG/SQLite 行为由后端独立验证（task-15）承担；前端零 8002 依赖。
+- **既有边界沿用**：自适应分页/紧凑卡片定高 150px/行距 10px 与 CSS 联动、窄屏页码点裁剪、栅格卡片级焦点与键盘动作在详情底部、鼠标关闭模态共享焦点、resize 短暂 loading、操作提示条 34px 单行槽、`AboutView` `TAB_IDS` 边缘等沿用 §72.6/§72.3；仅超管管理页无 Agent 操作界面、调度器进程内轮询（默认 60 秒、触发延迟上限约一个间隔）、SQLite 单写者/多实例依赖 PG `FOR UPDATE` 行锁、契约快照历史值等沿用 §72.3/§72.7。
