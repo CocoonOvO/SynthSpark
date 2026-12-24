@@ -5019,3 +5019,11 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
   - **resize 结算**：resize 采用 80ms 防抖 + `.app` 高度与视口一致保护，约 0.1–0.2s 内稳定并重拉，期间可能短暂显示 loading。
   - **操作提示条**：`tasks-action-note/error` 固定 34px 单行槽，超长后端错误可在槽内纵向滚动（不影响列表页整体无滚动）。
   - 其余既有边界（仅超管管理页无 Agent UI、调度器进程内轮询、SQLite 单写者/多实例行锁、AboutView `TAB_IDS` 边缘等）沿用 §72.3。
+
+
+### 72.7 合并远端「草稿允许空 content」修复与契约重生成（2026-12-24）
+
+- 远端 `master` 在任务板交付后新增 `d168a77b fix(post): 草稿允许空 content（放开 content min_length=1，默认空串）`（仅 `backend/app/models/post.py`：`PostBase.content` 由必填 `min_length=1` 改为 `default=""`）。本地推送被拒后 fetch 并以合并提交 `8806cbda` 合入本地 `master`（与任务板批次无文件重叠、无冲突）。
+- 契约影响：该改动使 OpenAPI 的 `Post`/`PostCreate` 中 `content` 由必填 `minLength: 1` 变为可选默认空串，契约指纹由 `sha256:273b4fde292a2de3` 变为 **`sha256:1c6959950b6b4374`**（仍 70 paths / 94 operations / 61 schemas；合并后快照 sha256 `a44b125bd73a3e4e9e5f003a844c7da07f0a0c8f0908d1a9a6cd343e52c8770d`）。按预期重新生成 `icespark/src/api/schema.d.ts`（6749→6757 行）并提交；`SKILL.md` 的创建文章 `content` 口径与 `AGENTS.md`/`README.md` 当前基线指纹同步更新。
+- 合并后复跑（2026-12-24，合并内容）：后端默认门干净独立 PG 库一次 **532 passed / 38 deselected / 0 failed / 0 skipped（144.12s）**；前端 `ICESPARK_OPENAPI=<合并后快照> npm run check` 八段全绿（单测 27 文件 / 289 条、`api:check` 无漂移、预算五项在回归线内：入口 JS 60.25/72 kB、入口 CSS 4.33/8 kB、最大懒加载块 55.48/72 kB、字体 738.23/800 kB、dist 1524.42/2048 kB、77 个懒加载块）。
+- 说明：§72.4/§72.6 的旧指纹与旧快照哈希是任务板交付当时的历史实测；当前基线以本节与 `AGENTS.md` §6 的 `sha256:1c6959950b6b4374` 为准。

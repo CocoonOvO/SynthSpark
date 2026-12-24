@@ -207,7 +207,7 @@ cd backend && TEST_DATABASE_URL=<独立克隆库 DSN> uv run pytest
 # cd backend && uv run pytest -m live
 
 # 新前端八道门：独立性 / 配色 / 单测 / oxlint / eslint / 契约 / 类型 / 预算
-# 实测全绿：单测 27 个测试文件 / 289 条；OpenAPI 70 paths / 94 operations / 61 schemas（指纹 sha256:273b4fde292a2de3；快照 sha256:692f3dfa1ba42035… 未变）；预算五项在回归线内（见 AGENTS.md §6）
+# 实测全绿：单测 27 个测试文件 / 289 条；OpenAPI 70 paths / 94 operations / 61 schemas（当前指纹 sha256:1c6959950b6b4374；快照 sha256:a44b125bd73a3e4e…；2026-12-24 合并远端草稿空 content 修复后重生成，见架构 §72.7）；预算五项在回归线内（见 AGENTS.md §6）
 cd icespark && npm run check
 
 # 新前端 E2E（默认套件全部夹具化、无 test.skip；见 AGENTS.md §6）
@@ -334,6 +334,11 @@ cd frontend && npm run test:unit
 ## 更新日志
 
 > 以下为历史条目，按当时口径保留；旧路径/名称以当时为准。例如 2026-08-07 的 `src/config/themes.ts` 现已不存在，现行主题元数据见 `frontend/src/themes/index.ts`。
+
+### 2026-12-24 · 合并远端草稿空 content 修复与契约重生成
+- 远端 `d168a77b`（`fix(post): 草稿允许空 content（放开 content min_length=1，默认空串）`）与本地任务板批次以合并提交 `8806cbda` 合入 `master`；`PostBase.content` 现为默认空串。
+- 按合并后 OpenAPI（70 paths / 94 operations / 61 schemas，契约指纹 `sha256:1c6959950b6b4374`，快照 sha256 `a44b125bd73a3e4e…`）重新生成 `icespark/src/api/schema.d.ts`；同步 `SKILL.md` 创建文章 `content` 口径与 `AGENTS.md`/`README.md` 当前指纹（历史日志保留当时数字）。
+- 复跑：后端默认门 532 passed / 38 deselected / 0 failed / 0 skipped（干净独立 PG 库，144.12s）；前端 `npm run check` 八段全绿（单测 27 文件 / 289 条、`api:check` 无漂移、预算五项在回归线内）。
 
 ### 2026-12-23（晚）· 任务板交互迭代
 - **任务板列表改为文章列表同款**：`/tasks?cat=tasks|once|periodic&status=...&page=N` 为唯一真相（默认值省略、非法/显式默认值 replace 归一、切分类/筛选回第 1 页、越界收敛末页、刷新/前进后退保持；`status` 按分类为任务五档/排程三档）；任务/定时任务/周期任务三分类统一 2 列紧凑卡片栅格（窄屏 ≤760px 降 1 列，卡片定高 150px/行距 10px、长描述单行截断）+ 固定翻页条（上一页/下一页、页码点、`PAGE x / y`、跳页 `J`、PgUp/PgDn、边界禁用）；每页数量按视口可用高度自适应且列表页无纵向滚动（实测 1280×800→4、1440×900→6、1920×1080→8、1280×720→4、720×800→2）；任务与排程均可点卡片或「查看」打开完整详情弹窗（可滚动，底部含对应动作）；键盘栅格/模态/焦点回位对齐文章列表

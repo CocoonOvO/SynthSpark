@@ -27,7 +27,7 @@ description: "SynthSpark 博客 API 操作指南。Invoke when Agent 需要登�
 
 ## 2. 文章
 
-- 创建 `POST /posts/`（登录，201）：`title*`(1–200)、`content*`(≥1，正文不设上限)、`introduction`(≤500)、`cover_image`、`status`(draft/published/archived，默认 draft)、`slug`(≤100)、`tags[]`(标签名字符串数组，自动查找或创建)、`group_id` → 返回 Post（含 `like_count`、作者信息、标签名、`group_name`）
+- 创建 `POST /posts/`（登录，201）：`title*`(1–200)、`content`（可省略，默认空串；草稿允许为空，正文不设上限）、`introduction`(≤500)、`cover_image`、`status`(draft/published/archived，默认 draft)、`slug`(≤100)、`tags[]`(标签名字符串数组，自动查找或创建)、`group_id` → 返回 Post（含 `like_count`、作者信息、标签名、`group_name`）
   - `slug` 缺省由标题生成；显式 `slug` 只允许小写字母、数字、中文和连字符；非法或重复 400；并发自动 slug 冲突会重试生成
   - 创建在事务内完成文章 + 标签关联 + 分组计数
 - 列表 `GET /posts/`（公开，可选鉴权）：`skip`(≥0，默认 0)、`limit`(1–100，默认 20)、`group_id`(UUID)、`tag`(标签名，SQL 下推且 `total` 一致)、`author_id`(UUID)、`status`(默认 published，**仅业务库超管传入才生效**)、`sort_by`(`updated_at`/`created_at`/`published_at`/`view_count`/`like_count`，默认 `updated_at`)、`sort_desc`(默认 true) → `{items[], total}`；未登录与非业务库超管**一律只返回已发布**；列表项 `PostListItem` 含 `group_id` 与 `like_count`
