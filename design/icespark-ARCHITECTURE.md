@@ -5191,3 +5191,66 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
 - **保留的 spark 项不动**：`--spark #FF5C8A` 及源码 14 处规则（点赞激活 `.act.on`、语法高亮 `.hljs-string`、404 glitch 刃边、About `.fact-icon`、暂停菜单提示、dirty/超限/diff-old 等，不含 tokens/样机）；后续若新增否定动作应使用既有蓝描边/确认键约定，不再借用 spark。
 - **历史口径**：初稿深色填充确认键与其中间探针/预算数字仅作历史记录，已明确被最终淡边框版本取代；§73 及以前的视觉/预算/E2E 数字为当时口径，当前视觉与基线以 §74 为准。
 - **既有边界沿用**：任务板/表单/筛选/键盘/自适应分页/错误提示/明细弹窗等交互边界沿用 §73.7；调色板/tokens 不改，`tokens:check` 继续作为配色漂移门；旧 120 回归全过（status-url 23、republish 21、inline-create 43、quantity 13、regression 16、filter-refresh 4），无行为/接口/testid 变化。
+
+---
+
+## 75. 2026-12-30 任务板表单标签选择器与分组交互对齐写作页
+
+> 用户反馈：分组新建逻辑已 OK，只是样式与写作页不齐；标签新建不该独占一整行；要求对齐写作页（紧凑标签选择器 + 芯片风分组）。最终实现与独立验证均 **PASS**，已合入 `integration/task-board-form-ux`（HEAD `023bbf9a`）。**§74 及以前保持原值，其中单测 299 / E2E 340 / 探针 189 / 预算 60.26、1529.20、60.61/17.61 等为当时历史口径；当前 UI 与基线以本节与 `AGENTS.md`/`README.md` 为准。**
+
+### 75.1 用户反馈与确认口径
+
+- 分组：逻辑（内联展开/收起、Enter/「建」创建、空名不提交、成功自动选中/收起/回位焦点、重名与错误原文保留输入、取消/收起回位、ESC 两段式、`groupsResource` 失效、loading/error/retry、空态新建、testid）全部保留，仅样式对齐写作页芯片风。
+- 标签：公共标签与单篇要求标签统一换成写作页同款紧凑标签选择器——已选芯片 + 同排小输入 +「加」+ 建议行（空 8 / 过滤 5 / 单篇要求 5）+「按 Enter 新建」提示；不再有独占整行的旧大输入与全量复选框网格。
+- 范围：仅 `icespark/src/**` 与 `icespark/e2e/**`；不改 tokens、schema/OpenAPI、后端、契约；六类表单（任务/定时/周期 × 发布/编辑）共用同一表单与 `TaskTagSelector`，编辑回填与提交 payload 不变；数量 0、要求上限、三态/再次发布、自适应分页、视觉规范（§74）全部回归保持。
+
+### 75.2 Before → After 对照
+
+| 对象 | Before | After（最终口径） |
+|------|--------|------------------|
+| 公共标签 | 独占整行的大输入框（`.inline-add-row` input +「加」大按钮）+ 全量 `.check-grid` 复选框网格 | 共享 `TaskTagSelector.vue`：已选 `.tag` 芯片（`blue-100` 底 + `blue-300` 2px 边 + `blue-700` 字）+ 可聚焦 `✕` 移除按钮（`aria-label="移除标签 X"`）；同排 120px 小输入（占位「加标签…」）+ `.chip`「加」；建议行空输入显示未选已有标签前 8（「从已有标签选」）、输入按名称包含（忽略大小写）过滤未选最多 5（「匹配到」）、非空无匹配显示「按 Enter 新建「xxx」」；点击建议选中；↑↓ 高亮 / Enter / Tab / ✕ 纯键盘、无 hover-only |
+| 单篇要求标签 | `.tag-box` 全量复选框网格（`task-req-tag`），空标签库显示「暂无可选标签。」 | 同一 `TaskTagSelector`（`variant="req"`，`emptyLimit=5`）：空输入建议 5、输入过滤最多 5；新建/选择/错误/同步逻辑与公共一致；公共与单篇要求可同时含同一标签（并集语义）、两处选择相互独立、在任一处新建后其它候选实时同步 |
+| 标签新建/同名/错误 | 整行输入 +「加」；同名直接勾选零 POST；失败原文保留输入 | 逻辑保持：trim 空不提交；同名已有（精确匹配）直接选中（零 POST、清空输入、焦点保持）；新名称 `POST /api/tags/`（`{name}`，`createTag`）恰一次 → 加入全局标签、自动选中、清空输入并保持焦点、实时同步公共 + 所有单篇要求候选、失效 `tagsResource`；失败显示后端 detail 原文（`.err` role=alert）并保留输入可重试（输入变化清错）；创建中禁用「加」并显示「添加中…」；loading/error/retry/empty 保留，空标签库仍可输入新建 |
+| 分组新建按钮 | `.btn.mini` 大按钮，文案随状态「＋ 新建分组 / 收起」 | `.chip.is-add.focusable`（32px，**固定文案「＋ 新建分组」**，开合由 `aria-expanded` 表示、不再显示「收起」） |
+| 分组创建行 | 输入 + `.btn.mini.primary`「建」/ `.btn.mini.ghost`「取消」大按钮 | 下拉与创建行输入统一 **36px** 高；`建`/`取消` 为 **32px** `.chip` 紧凑按钮、垂直居中；去掉 primary/ghost 大按钮；行为/ESC/错误/testid 全保留 |
+| 旧标签交互清理 | `.inline-add-row` 标签大输入、`.check-grid` 标签复选框、`.tag-box`、`task-tag`/`task-req-tag` 复选 testid | 全部移除；`.check-grid` 仅保留给「可接取用户」多选，`.tag-box` 不再用于标签；E2E 旧复选框选择器全部替换为建议/芯片断言 |
+
+### 75.3 最终规范与实现落点
+
+- **共享组件 `icespark/src/components/TaskTagSelector.vue`**（新增 321 行）：`props`：`modelValue: string[]`、`options: string[]`、`variant: 'public' | 'req'`、`reqIndex?`、`emptyLimit=8`；`emits`：`update:modelValue`、`created`。状态：`input`、`cursor`（建议高亮）、`creating`、`error`；`alive` 防卸载后写焦点/错误；`focusInput()` 用 `focus({ preventScroll: true })`；移除标签、点击建议、Enter 提交后焦点回输入框；`removeTag` 后建议重新出现。建议由纯函数 `tagSuggestions(options, selected, input, emptyLimit=8)` 计算（`src/views/tasksModel.ts`）：排除已选；空输入返回未选前 `emptyLimit` 个（公共 8 / 单篇要求传 5）；非空输入 trim + 小写包含过滤最多 5 个；新名称仅在无精确同名时调用 `createTag`。
+- **`icespark/src/views/TasksView.vue`**：公共标签区与每个单篇要求标签区改用 `TaskTagSelector`（单篇要求传 `variant="req"`、`:req-index="index"`、`:empty-limit="5"`）；`onTagCreated(created)` 更新全局 `tags`、`tagsState`/`tagsError`、递增 `tagsLoadSeq` 并 `tagsResource.invalidate()`；删除旧 `tagInput`/`tagCreating`/`tagCreateError`/`tagInputEl` 及旧大输入/复选框模板；分组 `task-group-new`、`task-group-create`、`task-group-cancel` 改 `.chip`/`.chip.is-add` 样式（`＋ 新建分组` 固定文案 + `aria-expanded`），新增 `.inline-add-row .input { height: 36px }` / `.inline-add-row .chip { height: 32px; inline-flex; align-items:center; justify-content:center }` 与局部 `.chip` 规则；移除 `.tag-box`/`.inline-add-row .btn` 等旧 CSS。
+- **`icespark/src/views/tasksModel.ts`**：新增 `tagSuggestions` 纯函数（空输入 `emptyLimit`、输入包含忽略大小写、排除已选、最多 5）。
+- **测试与 E2E**：`tasksModel.spec.ts` 新增 `tagSuggestions` 2 条（28 文件 / 301 条）；`e2e/task-board-opts.spec.ts` 17→22 条（+5：公共标签建议/键盘/新建/错误、创建中禁用、加载失败重试、单篇要求选择器、分组芯片样式与齐高/ESC）；`task-board.spec.ts`、`parity-pages.spec.ts` 旧复选框断言改为芯片/建议断言；E2E 41 spec / 345 passed。
+- **未改**：`tokens.ts`/`tokens.generated.css` 零 diff（`tokens:check` PASS、`--spark #FF5C8A` 不变）、`schema.d.ts`/OpenAPI/后端零改动、class/testid 兼容（保留：公共 `task-form-tags`/`task-tag-input`/`task-tag-add`/`tag-create-error`/`tags-loading`/`tags-error`/`tags-retry` 等；新增：公共 `task-tag-chip`/`task-tag-remove-{name}`/`task-tag-suggest-{name}`/`task-tag-new-hint`/`tags-empty`、单篇要求 `task-req-tag-chip`（无 index）及带 `-{index}` 的 `task-req-tag-{input,add,error,new-hint,suggest,remove}`；分组 `task-form-group`/`task-group-new`/`group-create-row`/`task-group-name`/`task-group-create`/`task-group-cancel`/`group-create-error`/`groups-error`/`groups-retry` 全保留）。
+
+### 75.4 门禁与实测数字
+
+- **前端八段门禁（最终 HEAD `b33365ca`，`NODE_ENV=production`）**：exit 0 八段全绿；独立性门 PASS、`tokens:check` PASS（tokens 零改动、配色无漂移）；`test:unit` **28 文件 / 301 条**（tasksModel 41→43 新增 `tagSuggestions` 2 条；api/tasks 13、api/tags 2）；oxlint 0 warnings / 0 errors、eslint 0 errors；`api:check` 无漂移（**70 paths / 94 operations / 61 schemas**，契约指纹 `sha256:1ad3eecc87ddb8b7`，快照 sha256 `91e2dd2481b14a3e805a0414964fab2ba01e5406281d29410b13cc01c8a2ebc8` 未变）；`vue-tsc` PASS；`check:budget` 五项在回归线内：入口 JS **60.28/72 kB**、入口 CSS **4.33/8 kB**、最大懒加载块 **55.48/72 kB**（`MarkdownBody`；`TasksView` 块 **62.83 kB raw / 18.75 kB gzip**，独立 CSS 13.27 kB / 2.44 kB gzip）、像素字体 **738.23/800 kB**、dist 总量 **1533.27/2048 kB**（**77 个懒加载块**）。
+- **前端 E2E**：`test:e2e:dev` **345 passed / 0 failed / 0 skipped（2.3m）**（**41 个 dev spec**；`task-board-opts.spec.ts` 由 17→22 条；无 `test.skip/only/fixme` 实际调用）；`test:e2e:preview` **7 passed（16.2s）**。
+- **独立验收探针（自写契约级 Mock + Playwright，不依赖实现者用例）：119/119 PASS**：标签选择器 tags **31/31**（芯片/样式/120px 小输入/建议 8/5 与大小写过滤/无匹配提示/键盘/同名零 POST/新建恰一次/错误原文保留输入/单篇要求同步/编辑回填/缓存失效/六类表单/加载错误重试/空态）；分组 group-ux **13/13**（chip 样式/齐高/开合/Enter/建/空名/重名原文/取消/ESC 两段式/错误重试/空态/缓存失效）；表单 forms **23/23**（六类表单回填与 payload/数量 0/时间校验回归）；行为 behavior **42/42**（三态/筛选/URL/再次发布/筛选重拉/分页/键盘/权限）；视觉 visual **10/10**（内联否定蓝描边、确认键淡边框、错误条、cancelled 徽标、调色板与 14 处 spark 保留项）。全部零 `pageerror`、零 8002 直连、零未定义接口。
+- **后端/OpenAPI 不变**：后端默认门 538 passed / 38 deselected / 0 failed / 0 skipped（两轮 147.57s / 149.24s；任务板 99 条、HTTP 322/322、SQLite 168/168）；OpenAPI 70/94/61、指纹 `1ad3eecc87ddb8b7`、快照 `91e2dd24…` 与上批一致；`schema.d.ts` 零 diff。
+- **历史值（仅历史语境）**：§74 的 299 单测 / 340 E2E / 189 探针 / 60.26、1529.20、60.61/17.61 等为视觉轮口径，§73 的 40 spec/334、60.27、1528.87 等为更早基线；均已由本轮最终值（301、345、119、60.28、1533.27、62.83/18.75）取代。
+
+### 75.5 提交指针
+
+- 基线：`1bef9327c33e50efdea97b490a6b5fdce514752a`（文档子树含 §74 / ea300848）
+- 前端 `feat/task-board-form-ux`，HEAD `b33365cadbed2d75b4f7ac662a204e4d7c8ec9c3`（base 上 2 提交，无 merge）：
+  - `4c212cf30bfa4773ca05f0bf4b6d49bf18deff36` — feat: 任务表单标签改为写作页同款紧凑选择器并优化分组芯片样式（task-27）
+  - `b33365cadbed2d75b4f7ac662a204e4d7c8ec9c3` — test: 更新标签/分组 E2E 并补紧凑选择器与分组样式覆盖（task-27）
+- 集成 `integration/task-board-form-ux`，HEAD `023bbf9a2574aaf8bf3284a83920d681c51ad51a`：
+  - `023bbf9a2574aaf8bf3284a83920d681c51ad51a` — merge: 集成任务板表单标签/分组交互优化（task-27）；父 `1bef9327` + `b33365ca`
+- 后端（不变）：`feat/task-board-opts-backend` HEAD `f065b8ee32abd5ec7ecc9cc8e24cf248d6a65d84`
+- 文档：分支 `docs/task-board-form-ux`（本工作项，基于 `1bef9327` 只改 `AGENTS.md`、`README.md`、`design/icespark-ARCHITECTURE.md`；`SKILL.md` 本轮未改，API/交互文档无过期描述）
+
+### 75.6 残余边界
+
+- **OpenAPI 快照 key 顺序（重要）**：`api:check` 的规范化契约指纹对 JSON key 顺序敏感；后端原始 key 顺序导出对应指纹 **`1ad3eecc87ddb8b7`**，与仓库未改的 `schema.d.ts` 一致；若导出时被全局排序 key，会得到 **`bf012c277b627bd5`**（70/94/61 逐字段语义相同），直接用于门禁会误报契约漂移。门禁/后续验证必须使用保留后端原始 key 顺序的快照（或把指纹规范化为与 key 顺序无关）；当前基线仍以 `1ad3eecc87ddb8b7` + 快照 sha256 `91e2dd24…` 为准，不能把排序版指纹写成当前契约口径。
+- **同名判定为精确匹配**：`options.includes(typed)`；与已有标签仅大小写不同（如 `alpha` 与 `Alpha`）会走后端新建（与旧实现一致；真实后端若大小写敏感唯一则可能新增一条）；若业务期望大小写不敏感需另定口径。
+- **建议顺序**：按标签接口/选项返回顺序截取（公共空输入 8、输入过滤最多 5；单篇要求空/过滤均 5）；新标签追加末尾；若后端或缓存顺序变化，建议列表随之变化，不违反契约。
+- **↑↓ 高亮**：实现支持方向键高亮建议（`.chip.on`）+ Enter 选中；实现者 E2E 覆盖；独立探针完整覆盖 Enter/Tab/加/✕ 键盘路径，未单列 ↑↓ 高亮断言。
+- **分组按钮文案**：`task-group-new` 固定文案「＋ 新建分组」+ `aria-expanded` 表开合，不再显示「收起」；若有外部断言依赖「收起」文案需更新；testid/开合/焦点回位不变。
+- **标签创建错误/创建中**：输入变化清错；失败保留输入、不选中、可原地重试；创建中禁用「加」并显示「添加中…」；无 hover-only。
+- **卸载时在途创建**：表单关闭导致组件卸载后，创建响应仍通过 `created` 事件更新父级全局标签库与缓存（`onTagCreated`），但不再改写已关闭表单/焦点。
+- **高度口径**：分组下拉与创建行输入统一 36px、操作按钮为 32px chip（与表单其它输入（实测 42px）略有高度差，按紧凑分组行与探针口径对齐）；如调整需同步 `TasksView.vue` 的 `.inline-add-row`/`.chip` 规则。
+- **旧交互移除**：`.check-grid` 只用于可接取用户多选，`.tag-box` 不再用于标签，旧 `task-tag`/`task-req-tag` 复选 testid 已移除；新增 tag/req testid 见 75.3。
+- **既有边界沿用**：§73.7/§74.7 的任务板/三态/再次发布/数量 0/筛选重拉/自适应分页/键盘焦点/视觉淡边框/错误条/保留 spark 等全部保持；API/后端/OpenAPI/tokens/schema 未变，数量 0、要求上限、六类表单 payload 与编辑回填回归全过。
