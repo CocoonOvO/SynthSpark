@@ -21,7 +21,7 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { createGroup, fetchGroups } from '@/api/groups'
 import { fetchPost } from '@/api/posts'
-import { createTag, fetchTags } from '@/api/tags'
+import { fetchTags } from '@/api/tags'
 import { groupsResource, tagsResource } from '@/api/resources'
 import {
   cancelTask,
@@ -52,6 +52,7 @@ import { onPad, type PadAction } from '@/input/pad'
 import { pageModalOpen } from '@/input/scopes'
 import { playSfx } from '@/input/sfx'
 import SceneHead from '@/machine/SceneHead.vue'
+import TaskTagSelector from '@/components/TaskTagSelector.vue'
 import { useStatusBar } from '@/scene/clock'
 import { canGoBack, goBack, goTab } from '@/scene/nav'
 import { scrollScreenTop } from '@/scene/screen'
@@ -1014,19 +1015,11 @@ const groupCreateError = ref('')
 const groupInputEl = ref<HTMLInputElement | null>(null)
 const groupNewBtnEl = ref<HTMLButtonElement | null>(null)
 
-const tagInput = ref('')
-const tagCreating = ref(false)
-const tagCreateError = ref('')
-const tagInputEl = ref<HTMLInputElement | null>(null)
-
 function resetInlineCreates(): void {
   groupCreateOpen.value = false
   groupCreateName.value = ''
   groupCreating.value = false
   groupCreateError.value = ''
-  tagInput.value = ''
-  tagCreating.value = false
-  tagCreateError.value = ''
 }
 
 function toggleGroupCreate(): void {
@@ -1080,45 +1073,15 @@ async function runCreateGroup(): Promise<void> {
   }
 }
 
-function selectTag(name: string): void {
-  if (!form.targetTags.includes(name)) form.targetTags = [...form.targetTags, name]
-}
-
-async function commitTagCreate(): Promise<void> {
-  if (tagCreating.value) return
-  const name = tagInput.value.trim()
-  if (!name) return
-  const session = formSession
-  tagCreateError.value = ''
-  if (tagOptions.value.includes(name)) {
-    selectTag(name)
-    tagInput.value = ''
-    playSfx('confirm')
-    void nextTick(() => tagInputEl.value?.focus())
-    return
+function onTagCreated(created: Tag): void {
+  tagsLoadSeq += 1
+  const createdName = String(created.name ?? '').trim()
+  if (createdName && !tags.value.some((tag) => tag.name === createdName)) {
+    tags.value = [...tags.value, created]
   }
-  tagCreating.value = true
-  try {
-    const created = await createTag(name)
-    tagsLoadSeq += 1
-    const createdName = String(created.name ?? name).trim() || name
-    if (!tags.value.some((tag) => tag.name === createdName)) {
-      tags.value = [...tags.value, created]
-    }
-    tagsState.value = tags.value.length ? 'ready' : 'empty'
-    tagsError.value = ''
-    tagsResource.invalidate()
-    if (formOpen.value && session === formSession) {
-      selectTag(createdName)
-      tagInput.value = ''
-      playSfx('confirm')
-      void nextTick(() => tagInputEl.value?.focus())
-    }
-  } catch (error) {
-    if (formOpen.value && session === formSession) tagCreateError.value = detailOf(error)
-  } finally {
-    if (session === formSession) tagCreating.value = false
-  }
+  tagsState.value = tags.value.length ? 'ready' : 'empty'
+  tagsError.value = ''
+  tagsResource.invalidate()
 }
 
 type DetailTarget =
@@ -2174,12 +2137,12 @@ onUnmounted(() => {
               <button
                 ref="groupNewBtnEl"
                 type="button"
-                class="btn mini focusable"
+                class="chip is-add focusable"
                 data-testid="task-group-new"
                 :aria-expanded="groupCreateOpen"
                 @click="toggleGroupCreate"
               >
-                {{ groupCreateOpen ? '收起' : '＋ 新建分组' }}
+                ＋ 新建分组
               </button>
             </div>
           </div>
@@ -2198,7 +2161,7 @@ onUnmounted(() => {
             />
             <button
               type="button"
-              class="btn mini focusable primary"
+              class="chip focusable"
               data-testid="task-group-create"
               :disabled="groupCreating"
               @click="runCreateGroup"
@@ -2207,7 +2170,7 @@ onUnmounted(() => {
             </button>
             <button
               type="button"
-              class="btn mini focusable ghost"
+              class="chip focusable"
               data-testid="task-group-cancel"
               :disabled="groupCreating"
               @click="cancelGroupCreate"
@@ -2233,32 +2196,12 @@ onUnmounted(() => {
 
           <fieldset class="fieldset" data-testid="task-form-tags">
             <legend class="field-cap">公共标签（可选）</legend>
-            <div class="inline-add-row">
-              <input
-                ref="tagInputEl"
-                v-model="tagInput"
-                class="input flex-input"
-                data-testid="task-tag-input"
-                type="text"
-                maxlength="50"
-                placeholder="新标签名（1–50 字，回车或「加」）"
-                aria-label="新增公共标签"
-                @input="tagCreateError = ''"
-                @keydown.enter.prevent="commitTagCreate"
-              />
-              <button
-                type="button"
-                class="btn mini focusable"
-                data-testid="task-tag-add"
-                :disabled="tagCreating"
-                @click="commitTagCreate"
-              >
-                {{ tagCreating ? '添加中…' : '加' }}
-              </button>
-            </div>
-            <p v-if="tagCreateError" class="err" role="alert" data-testid="tag-create-error">
-              ✕ {{ tagCreateError }}
-            </p>
+            <TaskTagSelector
+              v-model="form.targetTags"
+              :options="tagOptions"
+              variant="public"
+              @created="onTagCreated"
+            />
             <p v-if="tagsState === 'loading'" class="hint" data-testid="tags-loading">
               读取标签 …
             </p>
@@ -2273,19 +2216,9 @@ onUnmounted(() => {
                 重试
               </button>
             </div>
-            <p v-else-if="tagsState === 'empty'" class="hint">还没有可选标签。</p>
-            <div v-else class="check-grid">
-              <label v-for="tag in tagOptions" :key="tag" class="check-item">
-                <input
-                  v-model="form.targetTags"
-                  type="checkbox"
-                  data-testid="task-tag"
-                  :data-tag="tag"
-                  :value="tag"
-                />
-                <span>{{ tag }}</span>
-              </label>
-            </div>
+            <p v-else-if="tagsState === 'empty'" class="hint" data-testid="tags-empty">
+              还没有可选标签；可直接输入新建。
+            </p>
           </fieldset>
 
           <div class="field">
@@ -2354,19 +2287,17 @@ onUnmounted(() => {
                   placeholder="可空：与提交文章标题完全一致"
                 />
               </label>
-              <div v-if="tagOptions.length" class="tag-box">
-                <label v-for="tag in tagOptions" :key="tag" class="check-item">
-                  <input
-                    v-model="req.tags"
-                    type="checkbox"
-                    data-testid="task-req-tag"
-                    :data-tag="tag"
-                    :value="tag"
-                  />
-                  <span>{{ tag }}</span>
-                </label>
+              <div class="field">
+                <span class="field-cap">标签（可选）</span>
+                <TaskTagSelector
+                  v-model="req.tags"
+                  :options="tagOptions"
+                  variant="req"
+                  :req-index="index"
+                  :empty-limit="5"
+                  @created="onTagCreated"
+                />
               </div>
-              <p v-else class="hint">暂无可选标签。</p>
             </div>
             <button
               type="button"
@@ -3270,8 +3201,36 @@ onUnmounted(() => {
   min-width: 0;
 }
 
-.inline-add-row .btn {
+/* 分组行紧凑对齐：下拉与新建输入同高，芯片按钮贴齐行高且不超过 32px */
+.inline-add-row .input {
+  height: 36px;
+}
+
+.inline-add-row .chip {
   flex: 0 0 auto;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.chip {
+  font: inherit;
+  font-size: 12px;
+  background: var(--paper);
+  color: var(--blue-700);
+  border: 2px solid var(--blue-400);
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.chip:hover {
+  background: var(--blue-200);
+}
+
+.chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .field-cap {
@@ -3337,14 +3296,6 @@ onUnmounted(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 6px 14px;
-}
-
-.tag-box {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  border: var(--border-thin) solid var(--blue-200);
-  padding: 6px 8px;
 }
 
 .check-item {

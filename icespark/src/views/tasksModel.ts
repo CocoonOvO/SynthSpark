@@ -284,6 +284,20 @@ export function normalizeTagList(values: readonly string[]): string[] {
   return out
 }
 
+/** 标签选择器建议：输入为空取未选前 emptyLimit 个；有输入按名称包含（忽略大小写）过滤并最多 5 个 */
+export function tagSuggestions(
+  options: readonly string[],
+  selected: readonly string[],
+  input: string,
+  emptyLimit = 8,
+): string[] {
+  const chosen = new Set(selected)
+  const pool = options.filter((name) => !chosen.has(name))
+  const q = input.trim().toLowerCase()
+  if (!q) return pool.slice(0, Math.max(0, emptyLimit))
+  return pool.filter((name) => name.toLowerCase().includes(q)).slice(0, 5)
+}
+
 function pad2(value: number): string {
   return String(value).padStart(2, '0')
 }

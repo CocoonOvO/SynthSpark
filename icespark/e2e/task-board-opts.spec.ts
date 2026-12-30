@@ -78,6 +78,17 @@ function publishedOnceSchedules(): Record<string, unknown>[] {
   )
 }
 
+function manyTags(names: string[]): Record<string, unknown>[] {
+  return names.map((name, index) => ({
+    id: `t-${index + 1}`,
+    name,
+    description: null,
+    color: null,
+    post_count: 0,
+    created_at: '2026-12-20T00:00:00Z',
+  }))
+}
+
 test('新增分组：任务发布/编辑、定时新建/编辑、周期新建/编辑六类表单都可就地创建并自动选中', async ({
   page,
 }) => {
@@ -281,10 +292,12 @@ test('选项为空态时仍可就地新建分组/标签：恢复为可选并自�
     page.locator('[data-testid="task-form-group"] option', { hasText: '空态分组' }),
   ).toHaveCount(1)
   await expect(page.locator('[data-testid="groups-retry"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="tags-empty"]')).toBeVisible()
   await page.fill('[data-testid="task-tag-input"]', '空态标签')
   await press(page, 'Enter')
-  await expect(page.locator('[data-testid="task-tag"][data-tag="空态标签"]')).toBeChecked()
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="空态标签"]')).toHaveCount(1)
   await expect(page.locator('[data-testid="task-tag-input"]')).toHaveValue('')
+  await expect(page.locator('[data-testid="tags-empty"]')).toHaveCount(0)
   await page.click('[data-testid="task-form-submit"]')
   await expect(page.locator('[data-testid="task-form-dialog"]')).toHaveCount(0)
   const taskPost = state.writes.find(
@@ -297,10 +310,10 @@ test('选项为空态时仍可就地新建分组/标签：恢复为可选并自�
   })
 })
 
-test('新增标签：Enter/「加」新建并自动勾选、已有标签直接勾选不重复创建、错误原文保留输入、进入单篇要求候选', async ({
+test('公共标签选择器：建议点击/移除、Enter 与「加」新建、同名零 POST、错误原文保留输入、单篇要求候选同步', async ({
   page,
 }) => {
-  let failName = '隐藏撞名标签'
+  const failName = '隐藏撞名标签'
   const state = await stubTaskBoard(page, {
     onRequest: ({ method, path, body }) => {
       if (
@@ -319,33 +332,57 @@ test('新增标签：Enter/「加」新建并自动勾选、已有标签直接�
   await page.click('[data-testid="tasks-new"]')
   await page.fill('[data-testid="task-form-title"]', '标签任务')
   await page.fill('[data-testid="task-form-description"]', '新增标签交互')
+  const publicField = page.locator('[data-testid="task-form-tags"]')
+  await expect(publicField.locator('.tag-suggest-note')).toHaveText('从已有标签选')
+  await expect(page.locator('[data-testid^="task-tag-suggest-"]')).toHaveCount(3)
+
+  await page.click('[data-testid="task-tag-suggest-像素"]')
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="像素"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="task-tag-suggest-像素"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="task-tag-input"]')).toHaveValue('')
+
+  await page.click('[data-testid="task-tag-remove-像素"]')
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="像素"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="task-tag-suggest-像素"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="task-tag-input"]')).toBeFocused()
 
   await page.fill('[data-testid="task-tag-input"]', '新标签甲')
+  await expect(page.locator('[data-testid="task-tag-new-hint"]')).toContainText(
+    '按 Enter 新建「新标签甲」',
+  )
   await press(page, 'Enter')
-  await expect(page.locator('[data-testid="task-tag"][data-tag="新标签甲"]')).toBeChecked()
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="新标签甲"]')).toHaveCount(1)
   await expect(page.locator('[data-testid="task-tag-input"]')).toHaveValue('')
   await expect(page.locator('[data-testid="task-tag-input"]')).toBeFocused()
 
   await page.fill('[data-testid="task-tag-input"]', '新标签乙')
   await page.click('[data-testid="task-tag-add"]')
-  await expect(page.locator('[data-testid="task-tag"][data-tag="新标签乙"]')).toBeChecked()
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="新标签乙"]')).toHaveCount(1)
   await expect(page.locator('[data-testid="task-tag-input"]')).toHaveValue('')
   await expect(page.locator('[data-testid="task-tag-input"]')).toBeFocused()
-
   const tagPostsBefore = state.optionRequests.filter(
     (item) => item.method === 'POST' && item.path === '/api/tags/',
   )
   expect(tagPostsBefore).toHaveLength(2)
-  expect(tagPostsBefore.map((item) => item.path)).toEqual(['/api/tags/', '/api/tags/'])
-  const tagWrites = state.writes.filter(
-    (item) => item.method === 'POST' && item.path === '/api/tags/',
-  )
-  expect(tagWrites.map((item) => item.body?.name)).toEqual(['新标签甲', '新标签乙'])
+  expect(
+    state.writes
+      .filter((item) => item.method === 'POST' && item.path === '/api/tags/')
+      .map((item) => item.body?.name),
+  ).toEqual(['新标签甲', '新标签乙'])
+
+  await page.fill('[data-testid="task-tag-input"]', '排')
+  await expect(publicField.locator('.tag-suggest-note')).toHaveText('匹配到')
+  await expect(page.locator('[data-testid="task-tag-suggest-排版"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid^="task-tag-suggest-"]')).toHaveCount(1)
+  await page.click('[data-testid="task-tag-suggest-排版"]')
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="排版"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="task-tag-input"]')).toHaveValue('')
 
   await page.fill('[data-testid="task-tag-input"]', '像素')
   await press(page, 'Enter')
-  await expect(page.locator('[data-testid="task-tag"][data-tag="像素"]')).toBeChecked()
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="像素"]')).toHaveCount(1)
   await expect(page.locator('[data-testid="task-tag-input"]')).toHaveValue('')
+  await expect(page.locator('[data-testid="task-tag-input"]')).toBeFocused()
   expect(
     state.optionRequests.filter((item) => item.method === 'POST' && item.path === '/api/tags/'),
   ).toHaveLength(2)
@@ -359,29 +396,48 @@ test('新增标签：Enter/「加」新建并自动勾选、已有标签直接�
 
   await page.fill('[data-testid="task-tag-input"]', failName)
   await press(page, 'Enter')
-  await expect(page.locator('[data-testid="tag-create-error"]')).toContainText('标签名已存在')
+  const createError = page.locator('[data-testid="tag-create-error"]')
+  await expect(createError).toContainText('标签名已存在')
+  await expect(createError).toHaveAttribute('role', 'alert')
   await expect(page.locator('[data-testid="task-tag-input"]')).toHaveValue(failName)
-  await expect(page.locator('[data-testid="task-tag"][data-tag="隐藏撞名标签"]')).toHaveCount(0)
-  failName = ''
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="隐藏撞名标签"]')).toHaveCount(
+    0,
+  )
   await page.fill('[data-testid="task-tag-input"]', '恢复标签')
   await press(page, 'Enter')
-  await expect(page.locator('[data-testid="task-tag"][data-tag="恢复标签"]')).toBeChecked()
-  await expect(page.locator('[data-testid="tag-create-error"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="恢复标签"]')).toHaveCount(1)
+  await expect(createError).toHaveCount(0)
+  await expect(page.locator('[data-testid="task-tag-input"]')).toBeFocused()
 
   await page.fill('[data-testid="task-count"]', '2')
   await page.click('[data-testid="task-req-add"]')
   const req = page.locator('[data-testid="task-req-item"]').first()
-  await expect(req.locator('[data-testid="task-req-tag"][data-tag="新标签甲"]')).toHaveCount(1)
-  await expect(req.locator('[data-testid="task-req-tag"][data-tag="恢复标签"]')).toHaveCount(1)
-  await req.locator('[data-testid="task-req-tag"][data-tag="新标签甲"]').check()
+  await expect(req.locator('[data-testid^="task-req-tag-suggest-0-"]')).toHaveCount(5)
+  await req.locator('[data-testid="task-req-tag-input-0"]').fill('新标签甲')
+  await expect(
+    req.locator('[data-testid="task-req-tag-suggest-0-新标签甲"]'),
+  ).toHaveCount(1)
+  await req.locator('[data-testid="task-req-tag-suggest-0-新标签甲"]').click()
+  await expect(
+    req.locator('[data-testid="task-req-tag-chip"][data-tag="新标签甲"]'),
+  ).toHaveCount(1)
+  await req.locator('[data-testid="task-req-tag-input-0"]').fill('恢复')
+  await expect(
+    req.locator('[data-testid="task-req-tag-suggest-0-恢复标签"]'),
+  ).toHaveCount(1)
+  await req.locator('[data-testid="task-req-tag-input-0"]').fill('')
   await page.click('[data-testid="task-form-submit"]')
   await expect(page.locator('[data-testid="task-form-dialog"]')).toHaveCount(0)
   const taskPost = state.writes
     .filter((item) => item.method === 'POST' && item.path === '/api/admin/tasks')
     .slice(-1)[0]
-  expect(taskPost?.body?.target_tags).toEqual(
-    expect.arrayContaining(['新标签甲', '新标签乙', '像素', '恢复标签']),
-  )
+  expect(taskPost?.body?.target_tags).toEqual([
+    '新标签甲',
+    '新标签乙',
+    '排版',
+    '像素',
+    '恢复标签',
+  ])
   expect(taskPost?.body?.post_requirements).toEqual([
     { title: null, tags: ['新标签甲'] },
   ])
@@ -434,7 +490,7 @@ test('新增分组/标签纯键盘：Enter 建分组、回位、Tab 到标签输
   await expect(page.locator('[data-testid="task-tag-input"]')).toBeFocused()
   await page.keyboard.type('键盘标签')
   await press(page, 'Enter')
-  await expect(page.locator('[data-testid="task-tag"][data-tag="键盘标签"]')).toBeChecked()
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="键盘标签"]')).toHaveCount(1)
   await expect(page.locator('[data-testid="task-tag-input"]')).toBeFocused()
   await expect(page.locator('[data-testid="task-tag-input"]')).toHaveValue('')
 
@@ -464,6 +520,281 @@ test('新增分组/标签纯键盘：Enter 建分组、回位、Tab 到标签输
   })
 })
 
+test('公共标签选择器：空输入建议 8、输入过滤最多 5 且忽略大小写、键盘高亮选择、移除与新建', async ({
+  page,
+}) => {
+  const tags = manyTags([
+    'Alpha',
+    'beta',
+    'Gamma',
+    'delta',
+    'Epsilon',
+    'Zeta',
+    'Eta',
+    'Theta',
+    'Iota',
+    'Kappa',
+  ])
+  const state = await stubTaskBoard(page, { tags })
+  await page.goto('/tasks')
+  await booted(page)
+  await page.click('[data-testid="tasks-new"]')
+  const publicField = page.locator('[data-testid="task-form-tags"]')
+  const suggestions = page.locator('[data-testid^="task-tag-suggest-"]')
+  const input = page.locator('[data-testid="task-tag-input"]')
+
+  await expect(suggestions).toHaveCount(8)
+  await expect(publicField.locator('.tag-suggest-note')).toHaveText('从已有标签选')
+  await expect(suggestions).toHaveText([
+    'Alpha',
+    'beta',
+    'Gamma',
+    'delta',
+    'Epsilon',
+    'Zeta',
+    'Eta',
+    'Theta',
+  ])
+  await expect(input).toHaveAttribute('placeholder', '加标签…')
+  const inputWidth = await input.evaluate((el) => el.getBoundingClientRect().width)
+  expect(inputWidth).toBeGreaterThanOrEqual(110)
+  expect(inputWidth).toBeLessThanOrEqual(140)
+
+  await input.fill('a')
+  await expect(publicField.locator('.tag-suggest-note')).toHaveText('匹配到')
+  await expect(suggestions).toHaveCount(5)
+  await expect(page.locator('[data-testid="task-tag-suggest-Alpha"]')).toHaveCount(1)
+
+  await page.click('[data-testid="task-tag-suggest-Alpha"]')
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="Alpha"]')).toContainText(
+    'Alpha',
+  )
+  await page.click('[data-testid="task-tag-remove-Alpha"]')
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="Alpha"]')).toHaveCount(0)
+  await expect(input).toBeFocused()
+
+  await input.fill('IOTA')
+  await expect(page.locator('[data-testid="task-tag-suggest-Iota"]')).toHaveCount(1)
+  await press(page, 'ArrowDown')
+  await expect(page.locator('[data-testid="task-tag-suggest-Iota"]')).toHaveClass(/\bon\b/)
+  await press(page, 'Enter')
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="Iota"]')).toHaveCount(1)
+  await expect(input).toHaveValue('')
+  await expect(input).toBeFocused()
+
+  await input.fill('不存在XYZ')
+  await expect(suggestions).toHaveCount(0)
+  await expect(page.locator('[data-testid="task-tag-new-hint"]')).toContainText(
+    '按 Enter 新建「不存在XYZ」',
+  )
+  await press(page, 'Enter')
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="不存在XYZ"]')).toHaveCount(1)
+  await expect(input).toHaveValue('')
+  await expect(input).toBeFocused()
+  const created = state.writes.filter(
+    (item) => item.method === 'POST' && item.path === '/api/tags/',
+  )
+  expect(created).toHaveLength(1)
+  expect(created[0]?.body?.name).toBe('不存在XYZ')
+
+  await input.fill('Gamma')
+  await page.click('[data-testid="task-tag-add"]')
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="Gamma"]')).toHaveCount(1)
+  await expect(input).toHaveValue('')
+  expect(
+    state.writes.filter((item) => item.method === 'POST' && item.path === '/api/tags/'),
+  ).toHaveLength(1)
+})
+
+test('公共标签创建中：禁用「加」并显示处理中，成功后清空输入并回位焦点', async ({ page }) => {
+  await stubTaskBoard(page)
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  await page.route('**/api/tags/', async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fallback()
+      return
+    }
+    await gate
+    await route.fallback()
+  })
+  await page.goto('/tasks')
+  await booted(page)
+  await page.click('[data-testid="tasks-new"]')
+  await page.fill('[data-testid="task-form-title"]', '创建中状态')
+  await page.fill('[data-testid="task-form-description"]', '验证创建中按钮状态')
+  const input = page.locator('[data-testid="task-tag-input"]')
+  const add = page.locator('[data-testid="task-tag-add"]')
+  await input.fill('慢标签')
+  await press(page, 'Enter')
+  await expect(add).toBeDisabled()
+  await expect(add).toHaveText('添加中…')
+  await expect(input).toHaveValue('慢标签')
+  release()
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="慢标签"]')).toHaveCount(1)
+  await expect(add).toBeEnabled()
+  await expect(add).toHaveText('加')
+  await expect(input).toHaveValue('')
+  await expect(input).toBeFocused()
+})
+
+test('公共标签加载失败：保留错误原文与重试，选择器仍可用，重试后建议恢复', async ({ page }) => {
+  await stubTaskBoard(page)
+  let fail = true
+  await page.route('**/api/tags/', async (route) => {
+    if (route.request().method() === 'GET' && fail) {
+      fail = false
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ detail: '标签读取夹具失败' }),
+      })
+      return
+    }
+    await route.fallback()
+  })
+  await page.goto('/tasks')
+  await booted(page)
+  await page.click('[data-testid="tasks-new"]')
+  await expect(page.locator('[data-testid="tags-error"]')).toContainText('标签读取夹具失败')
+  await expect(page.locator('[data-testid="tags-retry"]')).toBeVisible()
+  await expect(page.locator('[data-testid="task-tag-input"]')).toBeVisible()
+  await expect(page.locator('[data-testid="task-tag-input"]')).toHaveAttribute(
+    'placeholder',
+    '加标签…',
+  )
+  await page.click('[data-testid="tags-retry"]')
+  await expect(page.locator('[data-testid="tags-error"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid^="task-tag-suggest-"]')).toHaveCount(3)
+})
+
+test('单篇要求标签选择器：空输入建议 5、筛选/新建/错误原文与公共候选实时同步', async ({
+  page,
+}) => {
+  const failName = '要求撞名'
+  const state = await stubTaskBoard(page, {
+    tags: manyTags(['标签1', '标签2', '标签3', '标签4', '标签5', '标签6', '标签7', '标签8']),
+    onRequest: ({ method, path, body }) =>
+      method === 'POST' &&
+      path === '/api/tags/' &&
+      body?.name === failName
+        ? { status: 400, body: { detail: '标签名已存在' } }
+        : null,
+  })
+  await page.goto('/tasks')
+  await booted(page)
+  await page.click('[data-testid="tasks-new"]')
+  await page.fill('[data-testid="task-form-title"]', '要求标签任务')
+  await page.fill('[data-testid="task-form-description"]', '单篇要求标签交互')
+  await page.fill('[data-testid="task-count"]', '2')
+  await page.click('[data-testid="task-req-add"]')
+  const req = page.locator('[data-testid="task-req-item"]').first()
+  const reqSuggestions = req.locator('[data-testid^="task-req-tag-suggest-0-"]')
+  await expect(reqSuggestions).toHaveCount(5)
+  await expect(req.locator('.tag-suggest-note')).toHaveText('从已有标签选')
+
+  await req.locator('[data-testid="task-req-tag-input-0"]').fill('标签')
+  await expect(req.locator('.tag-suggest-note')).toHaveText('匹配到')
+  await expect(reqSuggestions).toHaveCount(5)
+  await req.locator('[data-testid="task-req-tag-suggest-0-标签1"]').click()
+  await expect(req.locator('[data-testid="task-req-tag-chip"][data-tag="标签1"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="task-tag-chip"]')).toHaveCount(0)
+  await req.locator('[data-testid="task-req-tag-remove-0-标签1"]').click()
+  await expect(req.locator('[data-testid="task-req-tag-chip"]')).toHaveCount(0)
+  await expect(req.locator('[data-testid="task-req-tag-input-0"]')).toBeFocused()
+
+  await req.locator('[data-testid="task-req-tag-input-0"]').fill('要求新标签')
+  await press(page, 'Enter')
+  await expect(
+    req.locator('[data-testid="task-req-tag-chip"][data-tag="要求新标签"]'),
+  ).toHaveCount(1)
+  await expect(req.locator('[data-testid="task-req-tag-input-0"]')).toHaveValue('')
+  await expect(req.locator('[data-testid="task-req-tag-input-0"]')).toBeFocused()
+  expect(
+    state.writes
+      .filter((item) => item.method === 'POST' && item.path === '/api/tags/')
+      .map((item) => item.body?.name),
+  ).toEqual(['要求新标签'])
+
+  await page.fill('[data-testid="task-tag-input"]', '要求')
+  await expect(page.locator('[data-testid="task-tag-suggest-要求新标签"]')).toHaveCount(1)
+  await page.click('[data-testid="task-tag-suggest-要求新标签"]')
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="要求新标签"]')).toHaveCount(1)
+
+  await page.click('[data-testid="task-req-add"]')
+  const req2 = page.locator('[data-testid="task-req-item"]').nth(1)
+  await req2.locator('[data-testid="task-req-tag-input-1"]').fill('要求')
+  await expect(
+    req2.locator('[data-testid="task-req-tag-suggest-1-要求新标签"]'),
+  ).toHaveCount(1)
+  await req2.locator('[data-testid="task-req-tag-input-1"]').fill(failName)
+  await press(page, 'Enter')
+  const reqError = req2.locator('[data-testid="task-req-tag-error-1"]')
+  await expect(reqError).toContainText('标签名已存在')
+  await expect(reqError).toHaveAttribute('role', 'alert')
+  await expect(req2.locator('[data-testid="task-req-tag-input-1"]')).toHaveValue(failName)
+  await expect(
+    req2.locator('[data-testid="task-req-tag-chip"][data-tag="要求撞名"]'),
+  ).toHaveCount(0)
+  await req2.locator('[data-testid="task-req-tag-input-1"]').fill('')
+  await expect(reqError).toHaveCount(0)
+
+  await req2.locator('[data-testid="task-req-remove"]').click()
+  await page.click('[data-testid="task-form-submit"]')
+  await expect(page.locator('[data-testid="task-form-dialog"]')).toHaveCount(0)
+  const taskPost = state.writes
+    .filter((item) => item.method === 'POST' && item.path === '/api/admin/tasks')
+    .slice(-1)[0]
+  expect(taskPost?.body).toMatchObject({
+    target_tags: ['要求新标签'],
+    post_requirements: [{ title: null, tags: ['要求新标签'] }],
+  })
+})
+
+test('分组新建芯片样式：chip is-add、紧凑创建行与 select 齐高、按钮为 chip、ESC 两段式', async ({
+  page,
+}) => {
+  await stubTaskBoard(page)
+  await page.goto('/tasks')
+  await booted(page)
+  await page.click('[data-testid="tasks-new"]')
+
+  const groupNew = page.locator('[data-testid="task-group-new"]')
+  await expect(groupNew).toHaveClass(/chip/)
+  await expect(groupNew).toHaveClass(/is-add/)
+  await expect(groupNew).not.toHaveClass(/\bbtn\b/)
+  await expect(groupNew).toHaveCSS('border-top-color', 'rgb(111, 188, 224)')
+  await expect(groupNew).toHaveCSS('color', 'rgb(27, 90, 125)')
+  await expect(groupNew).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+
+  await groupNew.click()
+  const row = page.locator('[data-testid="group-create-row"]')
+  await expect(row).toBeVisible()
+  const input = page.locator('[data-testid="task-group-name"]')
+  await expect(input).toBeFocused()
+  const heights = await page.evaluate(() => {
+    const inputEl = document.querySelector('[data-testid="task-group-name"]') as HTMLElement
+    const selectEl = document.querySelector('[data-testid="task-form-group"]') as HTMLElement
+    return { input: inputEl.getBoundingClientRect().height, select: selectEl.getBoundingClientRect().height }
+  })
+  expect(Math.abs(heights.input - heights.select)).toBeLessThanOrEqual(1)
+  for (const testid of ['task-group-create', 'task-group-cancel']) {
+    const button = page.locator(`[data-testid="${testid}"]`)
+    await expect(button).toHaveClass(/chip/)
+    await expect(button).not.toHaveClass(/\bbtn\b/)
+    await expect(button).not.toHaveClass(/primary|ghost/)
+  }
+
+  await press(page, 'Escape')
+  await expect(page.locator('[data-testid="task-form-dialog"]')).toBeVisible()
+  await expect(input).not.toBeFocused()
+  await press(page, 'Escape')
+  await expect(page.locator('[data-testid="task-form-dialog"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="pause"]')).toHaveCount(0)
+})
+
 test('编辑排程时新增标签：保留原有勾选并追加到单篇要求候选与提交 payload', async ({ page }) => {
   const schedule = makeSchedule({
     id: 's-tag-edit',
@@ -483,14 +814,21 @@ test('编辑排程时新增标签：保留原有勾选并追加到单篇要求�
   await booted(page)
   await page.locator('[data-testid="schedule-edit"]').click()
   await expect(page.locator('[data-testid="task-form-dialog"] h2')).toHaveText('编辑周期任务')
-  await expect(page.locator('[data-testid="task-tag"][data-tag="像素"]')).toBeChecked()
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="像素"]')).toHaveCount(1)
   await page.fill('[data-testid="task-tag-input"]', '编辑新标签')
   await press(page, 'Enter')
-  await expect(page.locator('[data-testid="task-tag"][data-tag="编辑新标签"]')).toBeChecked()
-  await expect(page.locator('[data-testid="task-tag"][data-tag="像素"]')).toBeChecked()
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="编辑新标签"]')).toHaveCount(1)
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="像素"]')).toHaveCount(1)
   const req = page.locator('[data-testid="task-req-item"]').first()
-  await expect(req.locator('[data-testid="task-req-tag"][data-tag="编辑新标签"]')).toHaveCount(1)
-  await req.locator('[data-testid="task-req-tag"][data-tag="编辑新标签"]').check()
+  await expect(req.locator('[data-testid="task-req-tag-chip"][data-tag="像素"]')).toHaveCount(1)
+  await req.locator('[data-testid="task-req-tag-input-0"]').fill('编辑')
+  await expect(
+    req.locator('[data-testid="task-req-tag-suggest-0-编辑新标签"]'),
+  ).toHaveCount(1)
+  await req.locator('[data-testid="task-req-tag-suggest-0-编辑新标签"]').click()
+  await expect(
+    req.locator('[data-testid="task-req-tag-chip"][data-tag="编辑新标签"]'),
+  ).toHaveCount(1)
   await page.click('[data-testid="task-form-submit"]')
   await expect(page.locator('[data-testid="task-form-dialog"]')).toHaveCount(0)
   const put = state.writes
@@ -543,7 +881,7 @@ test('新增分组/标签同步资源缓存：写作页重新读取分组与标�
   ).toHaveCount(1)
   await page.fill('[data-testid="task-tag-input"]', '缓存标签')
   await press(page, 'Enter')
-  await expect(page.locator('[data-testid="task-tag"][data-tag="缓存标签"]')).toBeChecked()
+  await expect(page.locator('[data-testid="task-tag-chip"][data-tag="缓存标签"]')).toHaveCount(1)
   await page.click('[data-testid="task-form-cancel"]')
 
   await page.goto('/write')
