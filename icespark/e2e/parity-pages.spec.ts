@@ -649,7 +649,7 @@ test('纯鼠标：任务板点分类、点开表单并发布（零键盘）', as
   await expect(page.locator('[data-testid="task-form-dialog"]')).toBeVisible()
   await page.fill('[data-testid="task-form-title"]', '鼠标发布任务')
   await page.fill('[data-testid="task-form-description"]', '只点鼠标也能发布')
-  await page.check('[data-testid="task-tag"][data-tag="像素"]')
+  await page.click('[data-testid="task-tag-suggest-像素"]')
   await page.click('[data-testid="task-form-submit"]')
   await expect(page.locator('[data-testid="task-form-dialog"]')).toHaveCount(0)
   await expect(page.locator('[data-testid="task-card"]')).toHaveCount(4)

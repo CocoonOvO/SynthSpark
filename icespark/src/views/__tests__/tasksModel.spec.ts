@@ -28,6 +28,7 @@ import {
   taskListPageCount,
   taskListQueryParams,
   taskListStatusFor,
+  tagSuggestions,
 } from '@/views/tasksModel'
 
 function task(over: Partial<Task> = {}): Task {
@@ -124,6 +125,48 @@ describe('normalizeTagList / parse', () => {
     expect(parseIntervalText('10000')).toBe(10000)
     expect(parseIntervalText('0')).toBeNull()
     expect(parseIntervalText('1.5')).toBeNull()
+  })
+})
+
+describe('tagSuggestions（标签选择器建议）', () => {
+  const options = [
+    'Alpha',
+    'beta',
+    'Gamma',
+    'delta',
+    'Epsilon',
+    'Zeta',
+    'Eta',
+    'Theta',
+    'Iota',
+    'Kappa',
+  ]
+
+  it('空输入：未选标签前 8 个；单篇要求可传 5 个；输入空白视为空', () => {
+    expect(tagSuggestions(options, [], '')).toEqual([
+      'Alpha',
+      'beta',
+      'Gamma',
+      'delta',
+      'Epsilon',
+      'Zeta',
+      'Eta',
+      'Theta',
+    ])
+    expect(tagSuggestions(options, ['Alpha', 'beta'], '  ', 5)).toEqual([
+      'Gamma',
+      'delta',
+      'Epsilon',
+      'Zeta',
+      'Eta',
+    ])
+  })
+
+  it('非空输入：按名称包含忽略大小写过滤、已选排除、最多 5 个', () => {
+    expect(tagSuggestions(options, [], 'a')).toEqual(['Alpha', 'beta', 'Gamma', 'delta', 'Zeta'])
+    expect(tagSuggestions(options, ['Alpha'], 'a')).toEqual(['beta', 'Gamma', 'delta', 'Zeta', 'Eta'])
+    expect(tagSuggestions(options, [], 'IOTA')).toEqual(['Iota'])
+    expect(tagSuggestions(options, [], '不存在')).toEqual([])
   })
 })
 
