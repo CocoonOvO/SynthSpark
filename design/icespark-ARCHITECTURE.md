@@ -5221,7 +5221,7 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
 - **`icespark/src/views/TasksView.vue`**：公共标签区与每个单篇要求标签区改用 `TaskTagSelector`（单篇要求传 `variant="req"`、`:req-index="index"`、`:empty-limit="5"`）；`onTagCreated(created)` 更新全局 `tags`、`tagsState`/`tagsError`、递增 `tagsLoadSeq` 并 `tagsResource.invalidate()`；删除旧 `tagInput`/`tagCreating`/`tagCreateError`/`tagInputEl` 及旧大输入/复选框模板；分组 `task-group-new`、`task-group-create`、`task-group-cancel` 改 `.chip`/`.chip.is-add` 样式（`＋ 新建分组` 固定文案 + `aria-expanded`），新增 `.inline-add-row .input { height: 36px }` / `.inline-add-row .chip { height: 32px; inline-flex; align-items:center; justify-content:center }` 与局部 `.chip` 规则；移除 `.tag-box`/`.inline-add-row .btn` 等旧 CSS。
 - **`icespark/src/views/tasksModel.ts`**：新增 `tagSuggestions` 纯函数（空输入 `emptyLimit`、输入包含忽略大小写、排除已选、最多 5）。
 - **测试与 E2E**：`tasksModel.spec.ts` 新增 `tagSuggestions` 2 条（28 文件 / 301 条）；`e2e/task-board-opts.spec.ts` 17→22 条（+5：公共标签建议/键盘/新建/错误、创建中禁用、加载失败重试、单篇要求选择器、分组芯片样式与齐高/ESC）；`task-board.spec.ts`、`parity-pages.spec.ts` 旧复选框断言改为芯片/建议断言；E2E 41 spec / 345 passed。
-- **未改**：`tokens.ts`/`tokens.generated.css` 零 diff（`tokens:check` PASS、`--spark #FF5C8A` 不变）、`schema.d.ts`/OpenAPI/后端零改动、class/testid 兼容（新 testid：公共 `task-form-tags`/`task-tag-chip`/`task-tag-remove-{name}`/`task-tag-input`/`task-tag-add`/`task-tag-suggest-{name}`/`task-tag-new-hint`/`tag-create-error`/`tags-empty`，单篇要求 `task-req-tag-*`；分组 `task-form-group`/`task-group-new`/`group-create-row`/`task-group-name`/`task-group-create`/`task-group-cancel`/`group-create-error`/`groups-error`/`groups-retry` 全保留）。
+- **未改**：`tokens.ts`/`tokens.generated.css` 零 diff（`tokens:check` PASS、`--spark #FF5C8A` 不变）、`schema.d.ts`/OpenAPI/后端零改动、class/testid 兼容（保留：公共 `task-form-tags`/`task-tag-input`/`task-tag-add`/`tag-create-error`/`tags-loading`/`tags-error`/`tags-retry` 等；新增：公共 `task-tag-chip`/`task-tag-remove-{name}`/`task-tag-suggest-{name}`/`task-tag-new-hint`/`tags-empty`、单篇要求 `task-req-tag-chip`（无 index）及带 `-{index}` 的 `task-req-tag-{input,add,error,new-hint,suggest,remove}`；分组 `task-form-group`/`task-group-new`/`group-create-row`/`task-group-name`/`task-group-create`/`task-group-cancel`/`group-create-error`/`groups-error`/`groups-retry` 全保留）。
 
 ### 75.4 门禁与实测数字
 
@@ -5251,6 +5251,6 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
 - **分组按钮文案**：`task-group-new` 固定文案「＋ 新建分组」+ `aria-expanded` 表开合，不再显示「收起」；若有外部断言依赖「收起」文案需更新；testid/开合/焦点回位不变。
 - **标签创建错误/创建中**：输入变化清错；失败保留输入、不选中、可原地重试；创建中禁用「加」并显示「添加中…」；无 hover-only。
 - **卸载时在途创建**：表单关闭导致组件卸载后，创建响应仍通过 `created` 事件更新父级全局标签库与缓存（`onTagCreated`），但不再改写已关闭表单/焦点。
-- **高度口径**：分组下拉与创建行输入统一 36px、操作按钮为 32px chip（与表单其它 44px 输入略有高度差，按紧凑分组行与探针口径对齐）；如调整需同步 `TasksView.vue` 的 `.inline-add-row`/`.chip` 规则。
+- **高度口径**：分组下拉与创建行输入统一 36px、操作按钮为 32px chip（与表单其它输入（实测 42px）略有高度差，按紧凑分组行与探针口径对齐）；如调整需同步 `TasksView.vue` 的 `.inline-add-row`/`.chip` 规则。
 - **旧交互移除**：`.check-grid` 只用于可接取用户多选，`.tag-box` 不再用于标签，旧 `task-tag`/`task-req-tag` 复选 testid 已移除；新增 tag/req testid 见 75.3。
 - **既有边界沿用**：§73.7/§74.7 的任务板/三态/再次发布/数量 0/筛选重拉/自适应分页/键盘焦点/视觉淡边框/错误条/保留 spark 等全部保持；API/后端/OpenAPI/tokens/schema 未变，数量 0、要求上限、六类表单 payload 与编辑回填回归全过。
