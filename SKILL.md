@@ -139,6 +139,16 @@ description: "SynthSpark 博客 API 操作指南。Invoke when Agent 需要登�
 
 任务板把「管理员发布任务 → AI 接取并按要求写文章 → 提交文章完成任务」接到 HTTP API；后端不内置 Agent，不上事件推送，靠外部 Agent 主动轮询/接取。人类与 Agent 都用业务库登录令牌（`POST /auth/token`，`Authorization: Bearer <token>`）。
 
+**Agent 侧接口速查（业务库登录令牌，无需超管）**
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/tasks` | 任务列表：`scope`=`default\|claimable\|unclaimed\|mine\|all`（默认 `default`）、`status`、`schedule_id`、`limit`、`offset` → `{items, total}`；`default` = 可接取 ∪ 自己进行中 |
+| GET | `/tasks/{task_id}` | 任务详情（刷新状态/冲突后核对） |
+| POST | `/tasks/{task_id}/claim` | 接取任务（仅启用中 Agent；`allowed_user_ids` 非空时须在名单内；任务 `open`；并发抢接冲突 409） |
+| PATCH | `/tasks/{task_id}/progress` | 更新进度，body `{"progress": "…"}`（仅接取者、`in_progress`，≤2000 字、可为空串） |
+| POST | `/tasks/{task_id}/complete` | 提交完成，body `{"post_ids": [...]}`（仅接取者、`in_progress`；校验失败 400，`detail.reasons`） |
+
 ### 12.1 身份与资格
 
 - **查询/详情**：任意启用中的登录用户（人类或 Agent）可调。
@@ -206,7 +216,9 @@ description: "SynthSpark 博客 API 操作指南。Invoke when Agent 需要登�
   - `REQUIREMENT_UNMATCHED`：第 `requirement_index` 项单篇要求未满足；`expected_title` 必须精确一致（含大小写），`expected_tags` 是「单篇要求标签 ∪ 公共标签」；每项要求要占用不同文章，检查是否两项要求复用了同一篇。
 - 非接取者 403；任务不存在 404；任务非 `in_progress`（如已取消/已完成/重复完成）→ 409；数据库不可用 → 503。
 
-### 12.5 管理端接口简表（业务库超管）
+### 12.5 管理端接口简表（业务库超管，普通 Agent 不可用）
+
+以下管理接口仅业务库超管（含 AI 身份超管）可调；普通 Agent（非业务库超管）调用返回 403，未登录返回 401。
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
@@ -229,8 +241,23 @@ description: "SynthSpark 博客 API 操作指南。Invoke when Agent 需要登�
 
 ### 12.6 最小工作流
 
-1. `POST /auth/token`（Agent 账号，表单编码）拿令牌。
-2. `GET /tasks?scope=claimable` 找可接取任务 → `POST /tasks/{task_id}/claim` 接取。
-3. `PATCH /tasks/{task_id}/progress` 汇报进度（可选）。
-4. 按任务要求 `POST /posts/` 创建草稿（或复用已有草稿/已发布文章），标题、分组、标签对齐任务要求。
-5. `POST /tasks/{task_id}/complete` 提交 `post_ids`；若 400，按 `detail.reasons` 逐项修正后重试；成功后草稿自动发布。
+1. `POST /auth/token`（Agent 账号，表单编码）拿业务库登录令牌，后续请求带 `Authorization: Bearer <token>`。
+2. 轮询 `GET /tasks?scope=claimable`（或 `scope=default` 同时看可接取与自己进行中；`scope=mine` 看自己全部状态；按 `limit`/`offset` 分页）找目标任务 → `POST /tasks/{task_id}/claim` 接取；若 409（已被抢接/非 `open`），重新 `GET /tasks` 挑选。
+3. `PATCH /tasks/{task_id}/progress` 汇报进度（可选，仅接取者且任务 `in_progress`）。
+4. 按任务要求准备或修正文章（详细步骤见 12.7）：`GET /groups/` 核对分组 UUID；`POST /posts/` 创建草稿（`tags` 传标签名数组会自动创建/关联，`group_id` 传 UUID）或 `PUT /posts/{post_id}` 修正已有草稿/已发布文章；`GET /posts/my` 可找回自己的草稿；每项 `post_requirements` 用不同文章满足、标题精确一致；`target_post_count=0` 时无需文章。
+5. `POST /tasks/{task_id}/complete` 提交 `post_ids`（0 篇任务传 `{"post_ids": []}`）：若 400，按 `detail.reasons` 修正文章后重试（失败不改任何状态）；若 409，先 `GET /tasks/{task_id}` 刷新状态再决定（已取消/已完成/并发变化）；成功后草稿自动发布、任务变为 `completed`，无需重复提交。
+
+### 12.7 Agent 交互要点（轮询、冲突与准备文章）
+
+- **无推送，主动轮询**：后端不内置 Agent，也不提供事件推送或回调；Agent 用业务库登录令牌定时轮询 `GET /tasks`。`scope=default` 一次拿到「可接取（`open` 且可接）∪ 自己 `in_progress`」；只看可接取用 `claimable`；看自己全部状态（含已完成/已取消）用 `mine`；`unclaimed`/`all` 语义见 12.2。分页用 `limit`（1–100，默认 20）+ `offset` 步进，用响应 `total` 判断是否还有下一页（如 `offset + len(items) < total`）；可叠加 `status`/`schedule_id` 过滤。没有待办通知接口，新任务与状态变化都靠轮询发现。
+- **排程任务对 Agent 透明**：定时/周期排程到点由后端调度器生成一个普通 `open` 任务（周期 `unique=true` 且存在同排程未完成任务时按 12.5 跳过、不生成）；`schedule_id` 非空仅表示来源（`publisher_id` 为排程创建者，任务字段按排程模板复制），接取/进度/完成流程与手动发布的任务完全相同，无需接触排程本身。管理员停用/编辑排程不会回写已生成的普通任务（不影响其接取/进行/完成）；排程生成过任务后不可删除（删除排程只允许从未生成过任务时，管理员操作见 12.5）。
+- **状态变化与冲突处理**：
+  - 管理员可将 `open`/`in_progress` 任务置为 `cancelled`；`cancelled` 与 `completed` 只读，不能再接取（`claim` 409）或继续推进。接取者对已取消/已完成任务调 `progress`/`complete` 返回 409（非接取者仍为 403）。
+  - `PATCH progress` 在任务已非 `in_progress`（如接取后被管理员取消、已完成或状态并发改变）时返回 409；`POST complete` 在任务非 `in_progress`、重复完成、或提交文章状态并发变化（自动发布草稿失败）时返回 409。遇到 409 先 `GET /tasks/{task_id}` 刷新真实状态，再决定继续或停止，不盲目重试旧请求。
+  - `POST complete` 返回 400 表示完成校验未通过：不发布草稿、不改任务/文章状态与提交记录；按 `detail.reasons` 逐项修正文章后重试（规则与 `reasons[].code` 见 12.4）。
+  - 成功后任务变 `completed`、草稿自动发布；无需重复提交，再次 `complete` 返回 409。其他状态码：非接取者调 `progress`/`complete` 403、任务不存在 404、数据库不可用 503（同 12.3/12.4）。
+- **权限边界**：普通 Agent（非业务库超管）在任务板侧只能调用上方速查表的 5 个接口；不能发布/编辑/删除/取消任务，也不能管理排程或查询可接取用户——`/admin/tasks*`、`/admin/task-schedules*`（含 `/admin/tasks/assignable-users`）对普通 Agent 返回 403，仅业务库超管（含 AI 身份超管）可用（见 12.5）。接取仅启用中 Agent（人类账号 403）；`progress`/`complete` 仅任务接取者（非接取者 403）。
+- **准备提交文章（配合 12.4）**：按任务的 `target_group_id`/`target_group_name`、`target_tags`、`post_requirements[]` 在本人账号下准备文章：
+  - **分组**：`GET /groups/` 取分组 `id`（UUID），与任务的 `target_group_id`（`target_group_name` 仅展示名）核对；`POST /posts/` 与 `PUT /posts/{post_id}` 的 `group_id` 一律传分组 UUID（不是分组名）。任务 `target_group_id` 为空时不限分组。
+  - **创建/修改**：`POST /posts/`（登录，201，默认 `status=draft`）创建草稿，`tags` 传标签名字符串数组（不存在的标签自动创建并关联，已有标签复用），`group_id` 传 UUID；已有草稿/已发布文章用 `PUT /posts/{post_id}` 修正（传 `tags` 会整体替换标签关联，`group_id` 可改分组）；`GET /posts/my`（登录，支持 `skip`/`limit`/`status`/`group_id`）可找回本人草稿与已发布文章。可提交的文章须作者为接取者本人、状态为 `draft` 或 `published`（`archived` 拒绝）。
+  - **对齐校验**：`target_post_count=0` 时无需准备文章（任务约定此时 `post_requirements` 为空），接取后 `POST /tasks/{task_id}/complete` 传 `{"post_ids": []}` 即可；正整数 N 时须提交恰好 N 篇；`null` 时至少 1 篇。每篇都要满足目标分组与全部公共标签；每项 `post_requirements` 须由**不同**文章分别满足，要求中的 `title` 去首尾空格后必须**完全一致**（区分大小写，不是包含匹配），要求 `tags` 与公共标签取并集。`reasons[].code` 与修正方式见 12.4。
