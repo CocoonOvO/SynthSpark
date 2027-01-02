@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -115,6 +115,91 @@ function extractAssets(distHtml) {
   return { tags: keep, buildId }
 }
 
+const ROUTE_SOURCES = {
+  home: 'src/views/HomeView.vue',
+  posts: 'src/views/PostListView.vue',
+  post: 'src/views/PostDetailView.vue',
+  user: 'src/views/UserProfileView.vue',
+  about: 'src/views/AboutView.vue',
+  links: 'src/views/LinksView.vue',
+}
+
+function loadManifest(distDir) {
+  const candidates = [join(distDir, '.vite', 'manifest.json'), join(distDir, 'manifest.json')]
+  const found = candidates.find((path) => existsSync(path))
+  if (!found) {
+    throw new CliError(
+      'DIST_MANIFEST_MISSING',
+      '找不到构建清单 dist/.vite/manifest.json（请用 npm run build 重新构建客户端产物）',
+      2,
+    )
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(found, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('不是对象')
+    return parsed
+  } catch (error) {
+    throw new CliError('DIST_MANIFEST_INVALID', `构建清单无法解析：${error.message}`, 2)
+  }
+}
+
+function routeAssetsFor(manifest, page, buildId) {
+  const entryFile = buildId.replace(/^\/+/, '')
+  let entryKey = null
+  for (const [key, value] of Object.entries(manifest)) {
+    if (value && typeof value === 'object' && value.isEntry && value.file === entryFile) {
+      entryKey = key
+      break
+    }
+  }
+  if (!entryKey) {
+    for (const [key, value] of Object.entries(manifest)) {
+      if (value && typeof value === 'object' && value.isEntry) {
+        entryKey = key
+        break
+      }
+    }
+  }
+  if (!entryKey) {
+    throw new CliError('DIST_MANIFEST_INVALID', '构建清单里没有入口 chunk', 2)
+  }
+  const source = ROUTE_SOURCES[page]
+  if (!source || !manifest[source]) {
+    throw new CliError(
+      'DIST_MANIFEST_ROUTE_MISSING',
+      `构建清单里找不到页面入口：${String(source)}（请用 npm run build 重新构建）`,
+      2,
+    )
+  }
+  const entryCss = new Set(Array.isArray(manifest[entryKey].css) ? manifest[entryKey].css : [])
+  const styles = []
+  const preloads = []
+  const seen = new Set()
+  const visit = (key) => {
+    if (seen.has(key) || key === entryKey) return
+    seen.add(key)
+    const entry = manifest[key]
+    if (!entry || typeof entry !== 'object') return
+    if (typeof entry.file === 'string' && entry.file.endsWith('.css')) {
+      if (!entryCss.has(entry.file) && !styles.includes(entry.file)) styles.push(entry.file)
+      return
+    }
+    if (typeof entry.file === 'string') {
+      if (!entry.isEntry && !preloads.includes(entry.file)) preloads.push(entry.file)
+    }
+    if (Array.isArray(entry.css)) {
+      for (const css of entry.css) {
+        if (!entryCss.has(css) && !styles.includes(css)) styles.push(css)
+      }
+    }
+    if (Array.isArray(entry.imports)) {
+      for (const imported of entry.imports) visit(imported)
+    }
+  }
+  visit(source)
+  return { styles, preloads }
+}
+
 function fileForRoute(route) {
   if (route === '/') return 'index.html'
   try {
@@ -143,6 +228,13 @@ function renderMetaHead(meta) {
 function buildHtml(result, assets, stateJson) {
   const metaHead = renderMetaHead(result.meta)
   const assetLines = assets.tags.map((tag) => `    ${tag}`).join('\n')
+  const routeStyleLines = assets.routeStyles
+    .map((file) => `    <link rel="stylesheet" crossorigin href="/${file}">`)
+    .join('\n')
+  const routePreloadLines = assets.routePreloads
+    .map((file) => `    <link rel="modulepreload" crossorigin href="/${file}">`)
+    .join('\n')
+  const extraLines = [routeStyleLines, routePreloadLines].filter(Boolean).join('\n')
   return `<!doctype html>
 <html lang="zh-CN" data-theme="${escapeHtml(result.theme)}" data-hydration="1" data-prerender="1">
   <head>
@@ -151,6 +243,7 @@ function buildHtml(result, assets, stateJson) {
     <title>${escapeHtml(result.meta.title)}</title>
 ${metaHead}
 ${assetLines}
+${extraLines}
   </head>
   <body>
     <div id="app">${result.appHtml}</div>
@@ -200,6 +293,7 @@ async function main() {
   }
   const distHtml = await readFile(join(distDir, 'index.html'), 'utf8')
   const assets = extractAssets(distHtml)
+  const manifest = loadManifest(distDir)
   let fileLayer = null
   const fileOverlayPath = join(distDir, 'site.config.json')
   if (existsSync(fileOverlayPath)) {
@@ -242,7 +336,12 @@ async function main() {
   }
 
   const results = rendered.map((result) => {
-    const html = buildHtml(result, assets, safeJson(result.payload))
+    const routeAssets = routeAssetsFor(manifest, result.page, assets.buildId)
+    const html = buildHtml(
+      result,
+      { ...assets, routeStyles: routeAssets.styles, routePreloads: routeAssets.preloads },
+      safeJson(result.payload),
+    )
     return {
       route: result.route,
       page: result.page,

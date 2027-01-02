@@ -1,6 +1,15 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -129,6 +138,43 @@ test('渲染 CLI：纯 JSON 批量产出 6 类公开页（文件布局 / 元数�
   expect(byPage.post!.html).toContain('href="/user/alice"')
   expect(byPage.links!.html).toContain('href="https://example.org/docs"')
 
+  // 路由级 CSS 与 modulepreload 随 SSR HTML 一并输出（无 JS / 慢 JS 首屏即完整样式；均指向 dist 同批 hashed 文件）
+  const expectedRouteCss: Record<string, string[]> = {
+    home: ['HomeView-', 'clock-'],
+    posts: ['PostListView-', 'clock-', 'PixelAvatar-'],
+    post: ['PostDetailView-', 'MarkdownBody-', 'PixelAvatar-', 'clock-'],
+    user: ['UserProfileView-', 'PixelAvatar-', 'clock-'],
+    about: ['AboutView-', 'MarkdownBody-', 'clock-'],
+    links: ['LinksView-', 'clock-'],
+  }
+  for (const result of output.results) {
+    for (const asset of expectedRouteCss[result.page]!) {
+      expect(result.html, `${result.page} 应引用路由 CSS ${asset}`).toMatch(
+        new RegExp(`<link rel="stylesheet" crossorigin href="/assets/${asset}[^"]+\\.css">`),
+      )
+    }
+    expect(result.html, `${result.page} 应含 modulepreload`).toContain('<link rel="modulepreload"')
+    const linked = [
+      ...result.html.matchAll(/<link rel="(?:stylesheet|modulepreload)" crossorigin href="\/([^"]+)"/g),
+    ].map((match) => match[1]!)
+    expect(linked.length, result.page).toBeGreaterThan(2)
+    for (const rel of linked) {
+      expect(rel).toMatch(/^assets\/[\w.-]+-[A-Za-z0-9_-]+\.(?:js|css)$/)
+      expect(existsSync(join(APP_ROOT, 'dist', rel)), `${result.page} 引用文件应存在：${rel}`).toBe(
+        true,
+      )
+    }
+    const routeChunk: Record<string, RegExp> = {
+      home: /assets\/HomeView-[\w-]+\.js/,
+      posts: /assets\/PostListView-[\w-]+\.js/,
+      post: /assets\/PostDetailView-[\w-]+\.js/,
+      user: /assets\/UserProfileView-[\w-]+\.js/,
+      about: /assets\/AboutView-[\w-]+\.js/,
+      links: /assets\/LinksView-[\w-]+\.js/,
+    }
+    expect(result.html, `${result.page} modulepreload 路由块`).toMatch(routeChunk[result.page]!)
+  }
+
   // 同输入重复渲染逐字节确定；单页独立进程与批量结果 hash 一致
   const second = withJobFile(request, (path) => runCli(['--job', path]))
   expect(JSON.parse(second.stdout).results.map((r: { hash: string }) => r.hash)).toEqual(
@@ -204,6 +250,38 @@ test('渲染 CLI：错误语义与退出码（输入/校验=1，构建/运行=2�
     expect(error.route, route).toBe(route)
   }
 
+  for (const route of [
+    '/post/..',
+    '/post/%2e%2e',
+    '/post/%2E%2E',
+    '/posts/..',
+    '/about/..',
+    '/user/%2e%2e',
+    '/post/../about',
+    '/profile/../about',
+    '/admin/../about',
+    '/post/a/../../about',
+    '/write/../links',
+    '/post/./x',
+    '/post/%2e/x',
+    '/post/a/../posts',
+    '/post/%00',
+    '/post/a%00b',
+    '/post/a%0ab',
+    '/post/a%09b',
+    '/post/%0d',
+    '/post/a%20b',
+    '/post/a%7fb',
+  ]) {
+    const request = { ...buildSsrRequest(), jobs: [{ ...firstJob[0]!, route }] }
+    const run = withJobFile(request, (path) => runCli(['--job', path]))
+    expect(run.status, route).toBe(1)
+    expect(run.stdout, route).toBe('')
+    const error = JSON.parse(run.stderr).error
+    expect(error.code, route).toBe('INVALID_ROUTE')
+    expect(error.route, route).toBe(route)
+  }
+
   const version = withJobFile({ ...buildSsrRequest(), version: 2 }, (path) => runCli(['--job', path]))
   expect(version.status).toBe(1)
   expect(JSON.parse(version.stderr).error.code).toBe('UNSUPPORTED_VERSION')
@@ -246,6 +324,17 @@ test('渲染 CLI：错误语义与退出码（输入/校验=1，构建/运行=2�
   )
   expect(missingEntry.status).toBe(2)
   expect(JSON.parse(missingEntry.stderr).error.code).toBe('SSR_BUNDLE_MISSING')
+
+  const noManifest = withJobFile(buildSsrRequest(), (path, dir) => {
+    const fakeDist = join(dir, 'dist')
+    const distAssets = join(APP_ROOT, 'dist')
+    // 只放 index.html 的最小 dist（缺 manifest）→ DIST_MANIFEST_MISSING
+    mkdirSync(fakeDist, { recursive: true })
+    copyFileSync(join(distAssets, 'index.html'), join(fakeDist, 'index.html'))
+    return runCli(['--job', path, '--dist', fakeDist])
+  })
+  expect(noManifest.status).toBe(2)
+  expect(JSON.parse(noManifest.stderr).error.code).toBe('DIST_MANIFEST_MISSING')
 
   const noArg = runCli([])
   expect(noArg.status).toBe(1)

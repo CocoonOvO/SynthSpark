@@ -21,21 +21,13 @@ export function parsePublicRoute(input: unknown): ParsedPublicRoute | null {
   if (!input.startsWith('/')) return null
   if (/[\s\\?#]/.test(input)) return null
   for (let i = 0; i < input.length; i += 1) {
-    if (input.charCodeAt(i) < 0x20) return null
+    const code = input.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return null
   }
   if (input.includes('//')) return null
+  if (input.length > 1 && input.endsWith('/')) return null
 
-  let normalized: string
-  try {
-    normalized = new URL(input, 'http://ssr.local').pathname
-  } catch {
-    return null
-  }
-  if (!normalized.startsWith('/')) return null
-  if (normalized.length > 1 && normalized.endsWith('/')) return null
-  if (/%(?:2f|5c)/i.test(normalized)) return null
-
-  const rawSegments = normalized === '/' ? [] : normalized.slice(1).split('/')
+  const rawSegments = input === '/' ? [] : input.slice(1).split('/')
   const segments: string[] = []
   for (const raw of rawSegments) {
     if (raw === '') return null
@@ -47,7 +39,26 @@ export function parsePublicRoute(input: unknown): ParsedPublicRoute | null {
     }
     if (decoded === '' || decoded === '.' || decoded === '..') return null
     if (decoded.includes('/') || decoded.includes('\\')) return null
+    if (/\s/.test(decoded)) return null
+    for (let i = 0; i < decoded.length; i += 1) {
+      const code = decoded.charCodeAt(i)
+      if (code < 0x20 || code === 0x7f) return null
+    }
     segments.push(decoded)
+  }
+
+  let normalized: string
+  try {
+    normalized = new URL(input, 'http://ssr.local').pathname
+  } catch {
+    return null
+  }
+  if (!normalized.startsWith('/')) return null
+  if (normalized.length > 1 && normalized.endsWith('/')) return null
+  const normalizedSegments = normalized === '/' ? [] : normalized.slice(1).split('/')
+  if (normalizedSegments.length !== segments.length) return null
+  for (const segment of normalizedSegments) {
+    if (segment === '' || segment === '.' || segment === '..') return null
   }
 
   if (segments.length === 0) return { page: 'home', route: '/' }

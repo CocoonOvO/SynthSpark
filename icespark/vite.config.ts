@@ -73,6 +73,10 @@ export default defineConfig(({ mode }) => {
     // （`/api/services/avatar/`，默认关闭，架构 §70）。dev 与 preview 都只管发前端。
     plugins: [vue(), icesparkAssets()],
 
+    build: {
+      manifest: true,
+    },
+
     resolve: {
       alias: {
         '@': fileURLToPath(new URL('./src', import.meta.url)),

@@ -120,7 +120,7 @@ function injectProbe(html: string, selectors: string[]): string {
           if (t && t.nodeName === 'TITLE') window.__headMuts.push('title-changed');
           if (t && t.nodeName === 'HEAD') {
             Array.prototype.forEach.call(m.addedNodes, function (n) {
-              if (['STYLE', 'SCRIPT', 'LINK'].includes(n.nodeName)) return;
+              if (['STYLE', 'SCRIPT'].includes(n.nodeName)) return;
               window.__headMuts.push('add:' + n.nodeName);
             });
           }
@@ -281,7 +281,7 @@ test('SSR 六路由真水合：节点复用、内嵌数据 0 请求、元数据�
       expect(state.stateScript, `${pageName} 水合后应清理初始数据脚本`).toBe(false)
       expect(state.hydrationAttr).toBeNull()
       expect(state.prerenderAttr).toBeNull()
-      expect(state.headMuts, `${pageName} 水合后不应改写 head`).toEqual([])
+      expect(state.headMuts, `${pageName} 水合后不应改写 head（含新增 link）`).toEqual([])
       expect(state.title).toBe(meta.title)
       expect(state.description).toBe(meta.description)
       expect(state.canonical).toBe(meta.canonical)
