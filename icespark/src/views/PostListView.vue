@@ -40,7 +40,7 @@ import { playSfx } from '@/input/sfx'
 import { pageSize, motionEnabled } from '@/config/prefs'
 import { useAvatarStore } from '@/stores/avatars'
 import { useContentStore } from '@/stores/content'
-import { shortDate, postKey } from '@/api/format'
+import { shortDate, postKey, postPath } from '@/api/format'
 import { parsePostListQuery, postListPageCount, resolvePostListGroup } from '@/api/posts'
 import type { PostListItem } from '@/api/types'
 import PixelAvatar from '@/signal/PixelAvatar.vue'
@@ -48,6 +48,11 @@ import ImageFrame from '@/frame/ImageFrame.vue'
 import { coverOk, markCoverFailed, stampParts } from '@/scene/cover'
 import SceneHead from '@/machine/SceneHead.vue'
 import { ACTIVE_PALETTE, PALETTES, avatarPalette } from '@/styles/tokens'
+import {
+  consumeHydrated,
+  getInitialData,
+  HYDRATED_POSTS_PAGE_SIZE,
+} from '@/hydration/state'
 
 /**
  * 样机是 `styles/tokens.ts` 里写死的 `AVATAR_PALETTE` 数组；
@@ -60,6 +65,15 @@ const route = useRoute()
 const content = useContentStore()
 // 点阵头像（icespark 自己那份）：按作者名查，没有就让 PixelAvatar 落到名字哈希那张脸
 const avatars = useAvatarStore()
+const initialData = getInitialData()
+const hydratedInitial = initialData?.page === 'posts'
+const listPageSize = ref(hydratedInitial ? HYDRATED_POSTS_PAGE_SIZE : pageSize.value)
+let skipHydratedLoad =
+  typeof window !== 'undefined' && hydratedInitial && consumeHydrated('posts-list')
+
+watch(pageSize, (value) => {
+  listPageSize.value = value
+})
 
 const COLS = 2
 
@@ -70,6 +84,7 @@ function hasCover(p: { cover_image?: string | null }) {
 
 onMounted(() => {
   scrollScreenTop()
+  if (hydratedInitial) return
   void content.loadGroups()
   void content.loadTags()
 })
@@ -126,12 +141,17 @@ let viewSeq = 0
 
 async function syncAndLoad(): Promise<void> {
   const seq = ++viewSeq
+  if (typeof window === 'undefined') return
+  if (skipHydratedLoad) {
+    skipHydratedLoad = false
+    return
+  }
   if (normalizeQuery()) return
   missingGroup.value = ''
   groupsError.value = false
   waitingGroups.value = false
 
-  const skip = pageIndex.value * pageSize.value
+  const skip = pageIndex.value * listPageSize.value
   const tag = curTag.value || undefined
 
   if (curGroup.value) {
@@ -150,13 +170,18 @@ async function syncAndLoad(): Promise<void> {
       if (pageIndex.value > 0) replaceView(curGroup.value, curTag.value, 1)
       return
     }
-    await content.loadPostPage({ skip, limit: pageSize.value, groupId: resolution.group.id, tag })
+    await content.loadPostPage({
+      skip,
+      limit: listPageSize.value,
+      groupId: resolution.group.id,
+      tag,
+    })
   } else {
-    await content.loadPostPage({ skip, limit: pageSize.value, tag })
+    await content.loadPostPage({ skip, limit: listPageSize.value, tag })
   }
   if (seq !== viewSeq) return
   if (content.postsError) return
-  const pages = postListPageCount(content.total, pageSize.value)
+  const pages = postListPageCount(content.total, listPageSize.value)
   if (pageIndex.value > pages - 1) {
     replaceView(curGroup.value, curTag.value, pages)
     return
@@ -168,7 +193,7 @@ const suppressed = computed(() =>
   Boolean(missingGroup.value || groupsError.value || waitingGroups.value || content.postsError),
 )
 const effectiveTotal = computed(() => (suppressed.value ? 0 : content.total))
-const pageCount = computed(() => postListPageCount(effectiveTotal.value, pageSize.value))
+const pageCount = computed(() => postListPageCount(effectiveTotal.value, listPageSize.value))
 const pagePosts = computed(() => (suppressed.value ? [] : content.posts))
 const listLoading = computed(() => content.postsLoading || waitingGroups.value)
 
@@ -184,7 +209,7 @@ watch(
     curGroup,
     curTag,
     pageIndex,
-    pageSize,
+    listPageSize,
     // 分组名需要等 groups 到位才能映射 group_id；无分组筛选时 groups 的加载状态不触发重复请求
     () => (curGroup.value ? content.sources.groups : 'none'),
     () => route.fullPath,
@@ -517,8 +542,8 @@ const activeFilterLabel = computed(() => {
 const rangeText = computed(() => {
   const total = effectiveTotal.value
   if (!total) return '0 / 0'
-  const start = pageIndex.value * pageSize.value + 1
-  const end = Math.min(total, start + pageSize.value - 1)
+  const start = pageIndex.value * listPageSize.value + 1
+  const end = Math.min(total, start + listPageSize.value - 1)
   return `${start}-${end} / ${total}`
 })
 </script>
@@ -636,7 +661,11 @@ const rangeText = computed(() => {
           </span>
 
           <div class="card-text">
-            <h3 class="card-title">{{ p.title }}</h3>
+            <h3 class="card-title">
+              <a class="post-link" :href="postPath(p)" @click.prevent.stop="clickCard(p, i)">
+                {{ p.title }}
+              </a>
+            </h3>
             <p class="card-intro read">{{ p.introduction || '（暂无简介）' }}</p>
           </div>
 
@@ -1036,6 +1065,11 @@ const rangeText = computed(() => {
   display: block;
   /* 万一标题里是一长串没有空格的字符（URL 之类），也要在框内换行而不是横着溢出去 */
   overflow-wrap: break-word;
+}
+
+.post-link {
+  color: inherit;
+  text-decoration: none;
 }
 
 /* 文字卡没有封面分担视线，标题可以更大、可以占三行 */

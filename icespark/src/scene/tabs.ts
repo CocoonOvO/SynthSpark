@@ -27,8 +27,6 @@ export { focusZone }
  * `activeTab` 是模块级 computed，跑在组件 setup 之外，`useRouter()` 在这里拿不到实例；
  * 名字沿用样机的 `router`，读代码时与样机一一对得上。
  */
-const router = appRouter()
-
 export interface TabDef {
   id: string
   /**
@@ -77,7 +75,7 @@ export const visibleTabs = computed(() => tabDefsFor(superuserTabs.value))
 
 /** 当前标签页：直接读路由名（文章详情等非标签页返回空串） */
 export const activeTab = computed(() => {
-  const name = String(router.currentRoute.value.name ?? '')
+  const name = String(appRouter().currentRoute.value.name ?? '')
   return visibleTabs.value.some((tab) => tab.id === name) ? name : ''
 })
 
@@ -111,7 +109,7 @@ watch(
  * Tab 循环也只在原 4 枚之间（`cycleTab` 在无高亮页签时从首/末枚起步）。
  */
 export const onTabScene = computed(() => {
-  const name = String(router.currentRoute.value.name ?? '')
+  const name = String(appRouter().currentRoute.value.name ?? '')
   return TAB_IDS.includes(name)
 })
 

@@ -11,6 +11,9 @@
       "path": "./tsconfig.e2e.json"
     },
     {
+      "path": "./tsconfig.ssr.json"
+    },
+    {
       "path": "./tsconfig.vitest.json"
     }
   ]

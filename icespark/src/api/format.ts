@@ -16,6 +16,14 @@ export function postKey(p: { id: string; slug?: string | null }): string {
   return p.slug || p.id
 }
 
+export function postPath(p: { id: string; slug?: string | null }): string {
+  return `/post/${encodeURIComponent(postKey(p))}`
+}
+
+export function userPath(username: string): string {
+  return `/user/${encodeURIComponent(username)}`
+}
+
 /** 日期短格式 */
 export function shortDate(iso: string): string {
   const d = new Date(iso)

@@ -1,5 +1,7 @@
 import { ref, type Ref } from 'vue'
 
+import { getHydrationClock } from '@/hydration/state'
+
 /**
  * 状态栏时钟 —— 样机 `ui/scene.ts` 的 `useStatusBar()` 原样搬过来（架构 §16.1：拆到 `scene/clock.ts`）。
  *
@@ -8,7 +10,9 @@ import { ref, type Ref } from 'vue'
  */
 
 export function useStatusBar(): { clock: Ref<string>; stop: () => void } {
-  const clock = ref(formatClock())
+  const hydrationClock = getHydrationClock()
+  const clock = ref(hydrationClock ?? formatClock())
+  if (typeof window === 'undefined') return { clock, stop: () => {} }
   const timer = window.setInterval(() => {
     clock.value = formatClock()
   }, 1000)

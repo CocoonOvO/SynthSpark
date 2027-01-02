@@ -26,7 +26,7 @@
  */
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 
-import { shortDate, shortNum, postKey } from '@/api/format'
+import { shortDate, shortNum, postKey, postPath } from '@/api/format'
 import type { PostListItem } from '@/api/types'
 import ImageFrame from '@/frame/ImageFrame.vue'
 import { onPad } from '@/input/pad'
@@ -39,13 +39,17 @@ import { scrollScreenTop } from '@/scene/screen'
 import { focusTabs } from '@/scene/tabs'
 import { useContentStore } from '@/stores/content'
 import { useSiteStore } from '@/stores/site'
+import { consumeHydrated, getInitialData } from '@/hydration/state'
 
 const content = useContentStore()
 const site = useSiteStore()
 const { clock, stop } = useStatusBar()
+const initialData = getInitialData()
+const hydrated = initialData?.page === 'home'
 
 onMounted(() => {
   scrollScreenTop()
+  if (hydrated && consumeHydrated('home')) return
   void content.loadPosts(3)
   void content.loadGroups()
   void content.loadTags()
@@ -263,7 +267,11 @@ const stats = computed(() => content.stats)
           </div>
 
           <div class="post-main">
-            <h3 class="post-title">{{ p.title }}</h3>
+            <h3 class="post-title">
+              <a class="post-link" :href="postPath(p)" @click.prevent.stop="clickPost(p, i)">
+                {{ p.title }}
+              </a>
+            </h3>
             <p class="post-intro read">{{ p.introduction || '（暂无简介）' }}</p>
             <div class="post-meta px">
               <span>{{ p.author_name }}</span>
@@ -523,6 +531,11 @@ const stats = computed(() => content.stats)
   min-height: 2.9em;
   display: block;
   overflow-wrap: break-word;
+}
+
+.post-link {
+  color: inherit;
+  text-decoration: none;
 }
 
 .post-intro {

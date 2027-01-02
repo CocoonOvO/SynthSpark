@@ -14,7 +14,9 @@ import { onPad } from '@/input/pad'
 import { activeScope, focusZone, inputLocked, pageModalOpen, setScope } from '@/input/scopes'
 import {
   applyDocumentMeta,
-  composeTitle,
+  buildDocumentMeta,
+  pageDescriptionOverride,
+  pageImageOverride,
   pageTitleOverride,
 } from '@/frame/documentMeta'
 import { playSfx, previewSfx } from '@/input/sfx'
@@ -23,7 +25,7 @@ import LoginDialog from '@/machine/LoginDialog.vue'
 import PauseMenu from '@/machine/PauseMenu.vue'
 import SoundPrompt from '@/machine/SoundPrompt.vue'
 import TabBar from '@/machine/TabBar.vue'
-import { booting } from '@/scene/boot'
+import { booting, preRendered } from '@/scene/boot'
 import { canGoBack, canGoForward, goBack, goForward } from '@/scene/nav'
 import { currentScene, sceneSeq } from '@/scene/presenter'
 import { SCENES, sceneDef } from '@/scene/scenes'
@@ -55,7 +57,7 @@ import { SCALE } from '@/styles/tokens'
  */
 
 /** 开机瞬间的显像管亮线动画（640ms 后交给正常画面） */
-const poweringOn = ref(true)
+const poweringOn = ref(!preRendered)
 
 /** 外壳根节点：输入层挂在它上面 */
 const root = ref<HTMLElement | null>(null)
@@ -170,21 +172,29 @@ const SELF_TITLED_SCENES = [
  * 「打开才知道名字」的页面（文章 / 用户主页）用 `usePageTitle()` 覆盖；
  * 站点名与描述都来自三级合并后的配置 —— 这样后台改站名，标签页跟着变。
  */
-const shellTitle = computed(
-  () => pageTitleOverride() || ((route.meta.title as string | undefined) ?? ''),
-)
-
 const shellHeading = computed(() => {
   if (SELF_TITLED_SCENES.includes(sceneId.value)) return ''
   return sceneDef(sceneId.value)?.hint ?? site.config.site.name
 })
 
+const metaReady = ref(false)
+
 watchEffect(() => {
-  applyDocumentMeta(
-    document,
-    composeTitle(shellTitle.value, site.config.site.name),
-    site.config.site.description,
-  )
+  if (!metaReady.value || typeof document === 'undefined') return
+  const routeName = String(route.name ?? '')
+  const seoEligible =
+    ['home', 'posts', 'article', 'user', 'about', 'links'].includes(routeName) &&
+    Object.keys(route.query).length === 0
+  const meta = buildDocumentMeta({
+    pageName: pageTitleOverride() || ((route.meta.title as string | undefined) ?? ''),
+    pageDescription: pageDescriptionOverride(),
+    pageImage: pageImageOverride(),
+    routeName,
+    routePath: window.location.pathname,
+    siteConfig: site.config,
+    seoEligible,
+  })
+  applyDocumentMeta(document, meta)
 })
 
 let bootTimer = 0
@@ -410,6 +420,7 @@ watch(
 )
 
 onMounted(() => {
+  metaReady.value = true
   bootTimer = window.setTimeout(() => (poweringOn.value = false), SCALE.motion.boot)
 
   // 有缓存令牌时静默校验一次登录态（取样机 App.vue 的 bootstrapAuth()）：

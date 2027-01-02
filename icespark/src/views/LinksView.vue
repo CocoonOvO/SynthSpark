@@ -36,10 +36,13 @@ import { classifyLink } from '@/scene/links'
 import { scrollScreenTop } from '@/scene/screen'
 import { focusTabs } from '@/scene/tabs'
 import { useContentStore } from '@/stores/content'
+import { consumeHydrated, getInitialData } from '@/hydration/state'
 
 const content = useContentStore()
 const router = useRouter()
 const { clock, stop } = useStatusBar()
+const initialData = getInitialData()
+const hydrated = initialData?.page === 'links'
 
 const COLS = 2
 /**
@@ -62,6 +65,7 @@ function hasCover(l: Link): boolean {
 
 onMounted(() => {
   scrollScreenTop()
+  if (hydrated && consumeHydrated('links')) return
   void content.loadLinks()
 })
 onUnmounted(stop)

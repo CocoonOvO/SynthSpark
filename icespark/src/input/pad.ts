@@ -106,6 +106,10 @@ export function onPad(handler: PadHandler, scope: PadScopeInternal = 'scene'): (
   }
 }
 
+export function resetPadListeners(): void {
+  listeners.clear()
+}
+
 /** 按插入顺序遍历一批监听器，返回这一趟是否有人用掉了按键 */
 function runPass(
   predicate: (scope: PadScopeInternal) => boolean,

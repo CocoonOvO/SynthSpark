@@ -1,40 +1,109 @@
-import { createApp } from 'vue'
+import { createApp, createSSRApp, nextTick } from 'vue'
 import { createPinia } from 'pinia'
 
 import App from '@/App.vue'
 import { appRouter } from '@/router'
+import { bindNavRouter } from '@/scene/nav'
 import { ROOT_SELECTOR, mountScenePresenter } from '@/scene/presenter'
+import { useAuthStore } from '@/stores/auth'
 import { useSiteStore } from '@/stores/site'
 import { ACTIVE_PALETTE } from '@/styles/tokens'
+import {
+  STATE_SCRIPT_ID,
+  activateHydration,
+  applyHydrationToStores,
+  cleanupHydratedDom,
+  detectHydration,
+  prepareFallbackDom,
+  resetHydration,
+  type HydrationPayload,
+} from '@/hydration/state'
 
-// 样式顺序即层叠顺序：token 变量 → 基础皮肤 → CRT 质感
 import '@/styles/tokens.generated.css'
 import '@/styles/pixel.css'
 import '@/styles/crt.css'
-// 滚动条：与像素皮肤同一套语言（方角两段色、走 token），见文件头
 import '@/styles/scrollbar.css'
 
-/**
- * 应用入口。
- *
- * 顺序有讲究：先装 pinia / 路由、再订阅转场表现层、最后挂载 ——
- * 这样「直接深链进来」的首次导航也走和站内跳转完全一样的转场路径。
- */
-const app = createApp(App)
-const router = appRouter()
-const pinia = createPinia()
-
-app.use(pinia)
-app.use(router)
-
-// 配色方案写到根节点：生成物按 [data-theme] 分组输出，
-// 将来加主题只是换这个值（现在只有一套，见 styles/tokens.ts）
 document.documentElement.dataset.theme = ACTIVE_PALETTE
 
-// 转场表现层只订阅路由（约定 3），不发起任何导航
-mountScenePresenter(router)
+function bootSpa(): void {
+  const app = createApp(App)
+  const router = appRouter()
+  const pinia = createPinia()
 
-app.mount(ROOT_SELECTOR)
+  app.use(pinia)
+  app.use(router)
+  bindNavRouter(router)
 
-// 站点配置（三级合并）：不阻塞首屏 —— 先按内置默认渲染，拉到覆盖配置后自动更新
-void useSiteStore(pinia).load()
+  mountScenePresenter(router)
+
+  app.mount(ROOT_SELECTOR)
+
+  void useSiteStore(pinia).load()
+}
+
+function forcedHydrationFailure(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    (window as unknown as { __ICESPARK_TEST_HYDRATE_THROW__?: unknown })
+      .__ICESPARK_TEST_HYDRATE_THROW__ === true
+  )
+}
+
+async function bootHydration(payload: HydrationPayload): Promise<void> {
+  const root = document.documentElement
+  const startedAt = performance.now()
+  root.dataset.hydrationMode = 'hydrate'
+  activateHydration(payload)
+  performance.mark('hydration:start')
+  let app: ReturnType<typeof createSSRApp> | null = null
+  let presenter: { dispose: () => void } | null = null
+  try {
+    if (forcedHydrationFailure()) throw new Error('forced hydration exception (test hook)')
+    app = createSSRApp(App)
+    const router = appRouter()
+    const pinia = createPinia()
+
+    app.use(pinia)
+    applyHydrationToStores(pinia, payload)
+    app.use(router)
+    bindNavRouter(router)
+    presenter = mountScenePresenter(router)
+
+    await router.isReady()
+    app.mount(ROOT_SELECTOR)
+    await nextTick()
+    performance.mark('hydration:end')
+    root.dataset.hydrationDone = '1'
+    root.dataset.hydrationCostMs = (performance.now() - startedAt).toFixed(1)
+    cleanupHydratedDom()
+
+    const auth = useAuthStore(pinia)
+    auth.restoreFromStorage()
+    auth.bootstrapAuth(String(router.currentRoute.value.meta.scene ?? ''))
+  } catch (error) {
+    presenter?.dispose()
+    try {
+      app?.unmount()
+    } catch {
+      /* 卸载失败也继续清理 */
+    }
+    resetHydration()
+    prepareFallbackDom('hydrate-exception')
+    void error
+    bootSpa()
+  }
+}
+
+const detection = detectHydration()
+
+if (detection.mode === 'hydrate') {
+  void bootHydration(detection.payload)
+} else if (detection.mode === 'fallback') {
+  prepareFallbackDom(detection.reason)
+  bootSpa()
+} else {
+  document.documentElement.dataset.hydrationMode = 'spa'
+  document.getElementById(STATE_SCRIPT_ID)?.remove()
+  bootSpa()
+}

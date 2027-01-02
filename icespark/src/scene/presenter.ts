@@ -76,3 +76,8 @@ export function mountScenePresenter(router: Router) {
     },
   }
 }
+
+export function resetPresenterState(): void {
+  currentScene.value = FALLBACK_SCENE
+  sceneSeq.value = 0
+}

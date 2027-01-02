@@ -24,6 +24,12 @@ import { useRouter } from 'vue-router'
 
 import '@/styles/highlight.css'
 import { highlightCodeBlocks } from '@/signal/highlight'
+import { preRendered } from '@/scene/boot'
+import {
+  PURIFY_ATTR,
+  PURIFY_TAGS,
+  sanitizeMarkdownHtmlServer,
+} from '@/signal/markdownSanitize'
 
 const props = defineProps<{ source: string }>()
 
@@ -48,8 +54,21 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
   return `<div class="md-fence"${lang ? ` data-lang="${lang}"` : ''}>${inner}</div>`
 }
 
+md.core.ruler.push('demote_h1_when_prerendered', (state) => {
+  const env = state.env as { demoteH1?: boolean } | null
+  if (!env?.demoteH1) return
+  for (const token of state.tokens) {
+    if (token.type === 'heading_open' && token.tag === 'h1') {
+      token.tag = 'h2'
+      token.attrJoin('class', 'md-h1')
+    } else if (token.type === 'heading_close' && token.tag === 'h1') {
+      token.tag = 'h2'
+    }
+  }
+})
+
 // markdown-it 的原始产出（未清洗）；清洗结果由 cleaned 按 rendered 缓存。
-const rendered = computed(() => md.render(props.source || ''))
+const rendered = computed(() => md.render(props.source || '', { demoteH1: preRendered }))
 
 /**
  * 代码高亮：**渲染之后再染色**（用户裁决 §59）。
@@ -103,52 +122,6 @@ watch(
  * 它的产物是 `<span class="hljs-…">`，不在白名单里会被 DOMPurify **静默剥掉**，
  * 表现为「高亮代码块只剩纯文本、却什么错也不报」。
  */
-const PURIFY_TAGS = [
-  'a',
-  'blockquote',
-  'br',
-  'code',
-  'div',
-  'em',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'hr',
-  'img',
-  'li',
-  'ol',
-  'p',
-  'pre',
-  's',
-  'strong',
-  'table',
-  'tbody',
-  'td',
-  'th',
-  'thead',
-  'tr',
-  'ul',
-]
-
-/**
- * 属性白名单，每一项都能说清出处：
- * - `href` / `title`：链接（`link_open` 产出 title＝`[x](url "标题")`）
- * - `src` / `alt` / `title`：图片
- * - `class`：链接上的 `.focusable`（原生 Tab 焦点视觉）与代码块的 `language-xx`
- * - `data-lang`：代码块容器上的语言铭牌，样式靠 `attr(data-lang)` 取它，
- *   不放行的话语言标签会静默消失
- * - `style`：表格对齐 —— markdown-it 对带 `:---` / `:--:` 的表格会在 th/td 上写
- *   `style="text-align:…"`，不放行则表格对齐失效，与样机渲染不一致。
- *   注意：DOMPurify 把 `style` 当「URI 安全属性」整值放行（它不解析 CSS 内容），
- *   但上游 `html: false` 拿不到作者写的 style，能到这里的 style 只有上面那三种
- *   表格对齐值，所以这一项在本链路上没有可达的注入面。
- * - `start`：有序列表从非 1 开始时 markdown-it 会写 `start`
- */
-const PURIFY_ATTR = ['href', 'title', 'alt', 'src', 'class', 'data-lang', 'style', 'start']
-
 /**
  * 清洗：markdown-it 的输出按白名单过一遍再交给 v-html。
  * - 不设 `ALLOW_UNKNOWN_PROTOCOLS`：DOMPurify 默认只放 http(s) / mailto / tel 等安全协议，
@@ -157,6 +130,7 @@ const PURIFY_ATTR = ['href', 'title', 'alt', 'src', 'class', 'data-lang', 'style
  *   而本渲染器一个都不产出（`data-lang` 已在上面显式列出），所以关掉 —— 白名单只要「恰好够用」。
  */
 function clean(raw: string): string {
+  if (typeof window === 'undefined') return sanitizeMarkdownHtmlServer(raw)
   return DOMPurify.sanitize(raw, {
     ALLOWED_TAGS: PURIFY_TAGS,
     ALLOWED_ATTR: PURIFY_ATTR,
@@ -229,6 +203,11 @@ function onBodyClick(e: MouseEvent) {
   font-size: 24px;
   border-bottom: 3px solid var(--blue-200);
   padding-bottom: 6px;
+}
+
+.md-body :deep(h2.md-h1) {
+  border-bottom: 0;
+  padding-bottom: 0;
 }
 
 .md-body :deep(h3) {

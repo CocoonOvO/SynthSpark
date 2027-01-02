@@ -15,8 +15,12 @@ import { applyTransition, beginTransition } from '@/scene/transition'
  * 因此本文件**不操作 router、不碰 DOM、不自己写动画**。
  */
 
+export const preRendered =
+  typeof window === 'undefined' ||
+  (typeof document !== 'undefined' && document.documentElement.dataset.prerender === '1')
+
 /** 开机动画是否还没播完（未播完时路由变化只改 URL，不动画面） */
-export const booting = ref(true)
+export const booting = ref(!preRendered)
 
 /** 开机动画播完：把 `booting` 置假，画面交给外壳按当前路由渲染 */
 export function finishBoot(skip = false): void {

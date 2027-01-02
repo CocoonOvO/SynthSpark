@@ -9,8 +9,9 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "npm run type-check && npm run build:only",
+    "build": "npm run type-check && npm run build:only && npm run build:ssr",
     "build:only": "vite build",
+    "build:ssr": "vite build --config vite.ssr.config.ts",
     "preview": "vite preview",
     "type-check": "vue-tsc --build",
     "lint": "npm run lint:oxlint && npm run lint:eslint",

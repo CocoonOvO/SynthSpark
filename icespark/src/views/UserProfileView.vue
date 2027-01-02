@@ -49,7 +49,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import { ApiError } from '@/api/client'
-import { postKey, shortDate, shortNum } from '@/api/format'
+import { postKey, postPath, shortDate, shortNum } from '@/api/format'
 import { fetchAllPostsByAuthor } from '@/api/posts'
 import type { PostListItem } from '@/api/types'
 import { fetchUserByUsername, type User } from '@/api/users'
@@ -66,7 +66,8 @@ import { scrollScreenTop } from '@/scene/screen'
 import PixelAvatar from '@/signal/PixelAvatar.vue'
 import { useAvatarStore } from '@/stores/avatars'
 import { ACTIVE_PALETTE, PALETTES, avatarPalette } from '@/styles/tokens'
-import { usePageTitle } from '@/frame/documentMeta'
+import { usePageDescription, usePageImage, usePageTitle } from '@/frame/documentMeta'
+import { consumeHydrated, getInitialData } from '@/hydration/state'
 
 /** 头像调色板按当前配色方案现算（与列表页 / 文章页同一处改法，加主题时不用改这里） */
 const AVATAR_PALETTE = avatarPalette(PALETTES[ACTIVE_PALETTE])
@@ -84,12 +85,15 @@ const username = computed(() => String(route.params.username ?? ''))
  * （底栏点亮 USER 那一格），只是内容区告诉用户这一份档案读不出来。
  */
 type ProfileState = 'loading' | 'ready' | 'missing' | 'error'
-const state = ref<ProfileState>('loading')
+const initialData = getInitialData()
+const initialUser = initialData?.page === 'user' && initialData.user ? initialData.user : null
+const initialHydrated = Boolean(initialUser) && consumeHydrated('user')
+const state = ref<ProfileState>(initialUser ? 'ready' : 'loading')
 
-const user = ref<User | null>(null)
-const posts = ref<PostListItem[]>([])
+const user = ref<User | null>(initialUser)
+const posts = ref<PostListItem[]>(initialUser ? (initialData?.posts ?? []) : [])
 /** 后端返回的文章总数（旧前端也是拿 total 当「文章数」，不是当前这一页的条数） */
-const total = ref(0)
+const total = ref(initialUser ? (initialData?.total ?? posts.value.length) : 0)
 
 /** 竞态守卫：快速改地址栏（/user/a → /user/b）时，慢的那个响应必须丢掉 */
 let reqId = 0
@@ -105,6 +109,8 @@ const displayName = computed(
  * 放在前面会撞上 `const` 的暂时性死区（TDZ）。
  */
 usePageTitle(() => displayName.value)
+usePageDescription(() => user.value?.bio)
+usePageImage(() => user.value?.avatar_url)
 
 /** 简介：空则占位 —— 文案照旧前端（`'暂无简介'`） */
 const bio = computed(() => user.value?.bio || '暂无简介')
@@ -157,7 +163,7 @@ async function load(): Promise<void> {
 
 onMounted(() => {
   scrollScreenTop()
-  void load()
+  if (!initialHydrated) void load()
 })
 
 /**
@@ -413,7 +419,11 @@ onUnmounted(off)
           </div>
 
           <!-- 一级标题是显示名，卡片标题是 h2：层级不跳级 -->
-          <h2 class="post-title">{{ p.title }}</h2>
+          <h2 class="post-title">
+            <a class="post-link" :href="postPath(p)" @click.prevent.stop="clickCard(p, i)">
+              {{ p.title }}
+            </a>
+          </h2>
           <p class="post-intro read">{{ p.introduction || '（暂无简介）' }}</p>
 
           <div class="post-foot px num">
@@ -608,6 +618,11 @@ onUnmounted(off)
   line-height: 1.45;
   margin: 0;
   overflow-wrap: break-word;
+}
+
+.post-link {
+  color: inherit;
+  text-decoration: none;
 }
 
 .post-intro {

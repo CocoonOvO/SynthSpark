@@ -1,4 +1,5 @@
 import { apiPath, getJson, postJson, readToken, request } from './client'
+import { hasLocalStorage } from '@/utils/storage'
 import type { components } from './schema'
 
 /**
@@ -14,6 +15,7 @@ export const ANON_LIKE_TOKEN_KEY = 'synthspark-anonymous-like-token'
 
 export function readAnonymousLikeToken(): string | null {
   try {
+    if (!hasLocalStorage()) return null
     return localStorage.getItem(ANON_LIKE_TOKEN_KEY)
   } catch {
     return null
@@ -22,6 +24,7 @@ export function readAnonymousLikeToken(): string | null {
 
 export function writeAnonymousLikeToken(token: string | null): void {
   try {
+    if (!hasLocalStorage()) return
     if (token === null) localStorage.removeItem(ANON_LIKE_TOKEN_KEY)
     else localStorage.setItem(ANON_LIKE_TOKEN_KEY, token)
   } catch {

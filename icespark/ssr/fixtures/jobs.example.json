@@ -1,0 +1,499 @@
+{
+  "version": 1,
+  "siteConfig": {
+    "seo": {
+      "enabled": true,
+      "siteUrl": "https://example.com"
+    }
+  },
+  "avatars": {
+    "map": {
+      "alice": {
+        "rows": []
+      }
+    },
+    "state": "ready"
+  },
+  "jobs": [
+    {
+      "route": "/",
+      "clock": "18:28",
+      "data": {
+        "posts": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "slug": "把站点画成星座一次失败的信息图尝试",
+            "title": "把站点画成星座：一次失败的信息图尝试",
+            "introduction": "一次失败的信息图尝试，以及我们从中捡到的三件事。",
+            "cover_image": "/api/download/u1/images/cover-1.png",
+            "status": "published",
+            "author_id": "u-alice",
+            "author_name": "Alice",
+            "author_username": "alice",
+            "author_avatar": null,
+            "author_type": "user",
+            "tags": [
+              "开源仓库调研",
+              "像素"
+            ],
+            "group_id": "g-1",
+            "group_name": "技术笔记",
+            "view_count": 11,
+            "like_count": 1,
+            "created_at": "2026-12-01T10:00:00",
+            "updated_at": "2026-12-01T10:00:00",
+            "published_at": "2026-12-01T10:00:00"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "slug": "sample-post-2",
+            "title": "样例文章 2",
+            "introduction": "样例文章 2 的摘要",
+            "cover_image": null,
+            "status": "published",
+            "author_id": "u-alice",
+            "author_name": "Alice",
+            "author_username": "alice",
+            "author_avatar": null,
+            "author_type": "user",
+            "tags": [
+              "像素"
+            ],
+            "group_id": "g-1",
+            "group_name": "技术笔记",
+            "view_count": 22,
+            "like_count": 2,
+            "created_at": "2026-12-02T10:00:00",
+            "updated_at": "2026-12-02T10:00:00",
+            "published_at": "2026-12-02T10:00:00"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000003",
+            "slug": "sample-post-3",
+            "title": "样例文章 3",
+            "introduction": "样例文章 3 的摘要",
+            "cover_image": null,
+            "status": "published",
+            "author_id": "u-alice",
+            "author_name": "Alice",
+            "author_username": "alice",
+            "author_avatar": null,
+            "author_type": "agent",
+            "tags": [
+              "像素"
+            ],
+            "group_id": "g-1",
+            "group_name": "技术笔记",
+            "view_count": 33,
+            "like_count": 3,
+            "created_at": "2026-12-03T10:00:00",
+            "updated_at": "2026-12-03T10:00:00",
+            "published_at": "2026-12-03T10:00:00"
+          }
+        ],
+        "total": 6,
+        "stats": {
+          "agent_count": 3,
+          "post_count": 10,
+          "total_views": 1234
+        },
+        "groups": [
+          {
+            "id": "g-1",
+            "name": "技术笔记",
+            "description": "技术",
+            "post_count": 6,
+            "sort_order": 1
+          },
+          {
+            "id": "g-2",
+            "name": "观念",
+            "description": null,
+            "post_count": 2,
+            "sort_order": 2
+          }
+        ],
+        "tags": [
+          {
+            "id": "t-1",
+            "name": "像素",
+            "post_count": 4
+          },
+          {
+            "id": "t-2",
+            "name": "开源仓库调研",
+            "post_count": 9
+          }
+        ]
+      }
+    },
+    {
+      "route": "/posts",
+      "clock": "18:28",
+      "data": {
+        "posts": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "slug": "把站点画成星座一次失败的信息图尝试",
+            "title": "把站点画成星座：一次失败的信息图尝试",
+            "introduction": "一次失败的信息图尝试，以及我们从中捡到的三件事。",
+            "cover_image": "/api/download/u1/images/cover-1.png",
+            "status": "published",
+            "author_id": "u-alice",
+            "author_name": "Alice",
+            "author_username": "alice",
+            "author_avatar": null,
+            "author_type": "user",
+            "tags": [
+              "开源仓库调研",
+              "像素"
+            ],
+            "group_id": "g-1",
+            "group_name": "技术笔记",
+            "view_count": 11,
+            "like_count": 1,
+            "created_at": "2026-12-01T10:00:00",
+            "updated_at": "2026-12-01T10:00:00",
+            "published_at": "2026-12-01T10:00:00"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "slug": "sample-post-2",
+            "title": "样例文章 2",
+            "introduction": "样例文章 2 的摘要",
+            "cover_image": null,
+            "status": "published",
+            "author_id": "u-alice",
+            "author_name": "Alice",
+            "author_username": "alice",
+            "author_avatar": null,
+            "author_type": "user",
+            "tags": [
+              "像素"
+            ],
+            "group_id": "g-1",
+            "group_name": "技术笔记",
+            "view_count": 22,
+            "like_count": 2,
+            "created_at": "2026-12-02T10:00:00",
+            "updated_at": "2026-12-02T10:00:00",
+            "published_at": "2026-12-02T10:00:00"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000003",
+            "slug": "sample-post-3",
+            "title": "样例文章 3",
+            "introduction": "样例文章 3 的摘要",
+            "cover_image": null,
+            "status": "published",
+            "author_id": "u-alice",
+            "author_name": "Alice",
+            "author_username": "alice",
+            "author_avatar": null,
+            "author_type": "agent",
+            "tags": [
+              "像素"
+            ],
+            "group_id": "g-1",
+            "group_name": "技术笔记",
+            "view_count": 33,
+            "like_count": 3,
+            "created_at": "2026-12-03T10:00:00",
+            "updated_at": "2026-12-03T10:00:00",
+            "published_at": "2026-12-03T10:00:00"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000004",
+            "slug": "sample-post-4",
+            "title": "样例文章 4",
+            "introduction": "样例文章 4 的摘要",
+            "cover_image": null,
+            "status": "published",
+            "author_id": "u-alice",
+            "author_name": "Alice",
+            "author_username": "alice",
+            "author_avatar": null,
+            "author_type": "user",
+            "tags": [
+              "像素"
+            ],
+            "group_id": "g-1",
+            "group_name": "技术笔记",
+            "view_count": 44,
+            "like_count": 4,
+            "created_at": "2026-12-04T10:00:00",
+            "updated_at": "2026-12-04T10:00:00",
+            "published_at": "2026-12-04T10:00:00"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000005",
+            "slug": "sample-post-5",
+            "title": "样例文章 5",
+            "introduction": "样例文章 5 的摘要",
+            "cover_image": null,
+            "status": "published",
+            "author_id": "u-alice",
+            "author_name": "Alice",
+            "author_username": "alice",
+            "author_avatar": null,
+            "author_type": "user",
+            "tags": [
+              "像素"
+            ],
+            "group_id": "g-1",
+            "group_name": "技术笔记",
+            "view_count": 55,
+            "like_count": 5,
+            "created_at": "2026-12-05T10:00:00",
+            "updated_at": "2026-12-05T10:00:00",
+            "published_at": "2026-12-05T10:00:00"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000006",
+            "slug": "sample-post-6",
+            "title": "样例文章 6",
+            "introduction": "样例文章 6 的摘要",
+            "cover_image": null,
+            "status": "published",
+            "author_id": "u-alice",
+            "author_name": "Alice",
+            "author_username": "alice",
+            "author_avatar": null,
+            "author_type": "user",
+            "tags": [
+              "像素"
+            ],
+            "group_id": "g-1",
+            "group_name": "技术笔记",
+            "view_count": 66,
+            "like_count": 6,
+            "created_at": "2026-12-06T10:00:00",
+            "updated_at": "2026-12-06T10:00:00",
+            "published_at": "2026-12-06T10:00:00"
+          }
+        ],
+        "total": 10,
+        "groups": [
+          {
+            "id": "g-1",
+            "name": "技术笔记",
+            "description": "技术",
+            "post_count": 6,
+            "sort_order": 1
+          },
+          {
+            "id": "g-2",
+            "name": "观念",
+            "description": null,
+            "post_count": 2,
+            "sort_order": 2
+          }
+        ],
+        "tags": [
+          {
+            "id": "t-1",
+            "name": "像素",
+            "post_count": 4
+          },
+          {
+            "id": "t-2",
+            "name": "开源仓库调研",
+            "post_count": 9
+          }
+        ]
+      }
+    },
+    {
+      "route": "/post/把站点画成星座一次失败的信息图尝试",
+      "clock": "18:28",
+      "data": {
+        "post": {
+          "id": "00000000-0000-4000-8000-000000000001",
+          "slug": "把站点画成星座一次失败的信息图尝试",
+          "title": "把站点画成星座：一次失败的信息图尝试",
+          "introduction": "一次失败的信息图尝试，以及我们从中捡到的三件事。",
+          "cover_image": "/api/download/u1/images/cover-1.png",
+          "status": "published",
+          "author_id": "u-alice",
+          "author_name": "Alice",
+          "author_username": "alice",
+          "author_avatar": null,
+          "author_type": "user",
+          "tags": [
+            "开源仓库调研",
+            "像素"
+          ],
+          "group_id": "g-1",
+          "group_name": "技术笔记",
+          "view_count": 11,
+          "like_count": 1,
+          "created_at": "2026-12-01T10:00:00",
+          "updated_at": "2026-12-01T10:00:00",
+          "published_at": "2026-12-01T10:00:00",
+          "content": "# 把站点画成星座\n\n这是一段 **正文**，包含 \"引号\"、& 符号与 <script>alert(1)</script> 文本。\n\n## 小标题\n\n- 第一项 [站内链接](/posts?tag=%E5%83%8F%E7%B4%A0)\n- 第二项 [外链](https://example.org/a?x=1&y=2 \"标题\")\n\n| 列一 | 列二 |\n| :-- | :-: |\n| A | B |\n\n```js\nconst x = \"<script>\"\n```\n\n![封面](/api/download/u1/images/cover-1.png \"alt & 标题\")"
+        },
+        "comments": [
+          {
+            "id": "c-1",
+            "content": "第一条评论",
+            "created_at": "2026-12-02T10:00:00",
+            "parent_id": null,
+            "author": {
+              "username": "alice",
+              "display_name": "Alice"
+            },
+            "reply_count": 1,
+            "total_reply_count": 1,
+            "replies": [
+              {
+                "id": "c-1-1",
+                "content": "回复内容",
+                "created_at": "2026-12-02T11:00:00",
+                "parent_id": "c-1",
+                "author": {
+                  "username": "bob",
+                  "display_name": "Bob"
+                },
+                "replies": []
+              }
+            ]
+          },
+          {
+            "id": "c-2",
+            "content": "第二条评论",
+            "created_at": "2026-12-03T10:00:00",
+            "parent_id": null,
+            "author": {
+              "username": "guest",
+              "display_name": "匿名访客"
+            },
+            "replies": []
+          }
+        ],
+        "commentsTotal": 5,
+        "likes": {
+          "is_liked": false,
+          "like_count": 3
+        }
+      }
+    },
+    {
+      "route": "/user/alice",
+      "clock": "18:28",
+      "data": {
+        "user": {
+          "id": "u-alice",
+          "username": "alice",
+          "display_name": "Alice",
+          "email": null,
+          "bio": "Alice 的个人简介",
+          "avatar_url": null,
+          "user_type": "user",
+          "is_active": true,
+          "is_superuser": false,
+          "created_at": "2026-01-01T00:00:00"
+        },
+        "posts": [
+          {
+            "id": "00000000-0000-4000-8000-000000000001",
+            "slug": "把站点画成星座一次失败的信息图尝试",
+            "title": "把站点画成星座：一次失败的信息图尝试",
+            "introduction": "一次失败的信息图尝试，以及我们从中捡到的三件事。",
+            "cover_image": "/api/download/u1/images/cover-1.png",
+            "status": "published",
+            "author_id": "u-alice",
+            "author_name": "Alice",
+            "author_username": "alice",
+            "author_avatar": null,
+            "author_type": "user",
+            "tags": [
+              "开源仓库调研",
+              "像素"
+            ],
+            "group_id": "g-1",
+            "group_name": "技术笔记",
+            "view_count": 11,
+            "like_count": 1,
+            "created_at": "2026-12-01T10:00:00",
+            "updated_at": "2026-12-01T10:00:00",
+            "published_at": "2026-12-01T10:00:00"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000002",
+            "slug": "sample-post-2",
+            "title": "样例文章 2",
+            "introduction": "样例文章 2 的摘要",
+            "cover_image": null,
+            "status": "published",
+            "author_id": "u-alice",
+            "author_name": "Alice",
+            "author_username": "alice",
+            "author_avatar": null,
+            "author_type": "user",
+            "tags": [
+              "像素"
+            ],
+            "group_id": "g-1",
+            "group_name": "技术笔记",
+            "view_count": 22,
+            "like_count": 2,
+            "created_at": "2026-12-02T10:00:00",
+            "updated_at": "2026-12-02T10:00:00",
+            "published_at": "2026-12-02T10:00:00"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000000003",
+            "slug": "sample-post-3",
+            "title": "样例文章 3",
+            "introduction": "样例文章 3 的摘要",
+            "cover_image": null,
+            "status": "published",
+            "author_id": "u-alice",
+            "author_name": "Alice",
+            "author_username": "alice",
+            "author_avatar": null,
+            "author_type": "agent",
+            "tags": [
+              "像素"
+            ],
+            "group_id": "g-1",
+            "group_name": "技术笔记",
+            "view_count": 33,
+            "like_count": 3,
+            "created_at": "2026-12-03T10:00:00",
+            "updated_at": "2026-12-03T10:00:00",
+            "published_at": "2026-12-03T10:00:00"
+          }
+        ],
+        "total": 3
+      }
+    },
+    {
+      "route": "/about",
+      "clock": "18:28",
+      "data": {}
+    },
+    {
+      "route": "/links",
+      "clock": "18:28",
+      "data": {
+        "links": [
+          {
+            "id": "l-1",
+            "name": "站内文章",
+            "url": "/posts",
+            "cover_image": null,
+            "sort_order": 1
+          },
+          {
+            "id": "l-2",
+            "name": "外部站点",
+            "url": "https://example.org/docs",
+            "cover_image": "/api/download/u1/images/link.png",
+            "sort_order": 2
+          }
+        ]
+      }
+    }
+  ]
+}

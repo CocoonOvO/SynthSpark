@@ -1,5 +1,7 @@
 import { ref, watch } from 'vue'
 
+import { hasLocalStorage } from '@/utils/storage'
+
 /**
  * 用户偏好：音效 / 每页条数 / 动效。
  *
@@ -31,7 +33,7 @@ export const PAGE_SIZE_OPTIONS = [4, 6] as const
 
 function readStorage(key: string): string | null {
   try {
-    if (typeof localStorage === 'undefined') return null
+    if (!hasLocalStorage()) return null
     return localStorage.getItem(key)
   } catch {
     // 隐私模式下 localStorage 可能直接抛异常
@@ -41,6 +43,7 @@ function readStorage(key: string): string | null {
 
 function writeStorage(key: string, value: string): void {
   try {
+    if (!hasLocalStorage()) return
     localStorage?.setItem(key, value)
   } catch {
     /* 存不进去不算致命 */

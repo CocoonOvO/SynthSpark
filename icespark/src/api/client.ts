@@ -1,4 +1,5 @@
 import type { paths } from './schema'
+import { hasLocalStorage } from '@/utils/storage'
 
 /**
  * API 客户端（P0 只有通用能力，业务端点函数在 P3 起按域加）。
@@ -108,6 +109,7 @@ export function reportUnauthorized(token: string | null): void {
 /** 读出登录令牌；没有则 null */
 export function readToken(): string | null {
   try {
+    if (!hasLocalStorage()) return null
     return localStorage.getItem(TOKEN_KEY)
   } catch {
     // 隐私模式下 localStorage 可能直接抛异常，此时按未登录处理
@@ -118,6 +120,7 @@ export function readToken(): string | null {
 /** 写入 / 清除登录令牌（传 null 表示登出） */
 export function writeToken(token: string | null): void {
   try {
+    if (!hasLocalStorage()) return
     if (token === null) localStorage.removeItem(TOKEN_KEY)
     else localStorage.setItem(TOKEN_KEY, token)
   } catch {

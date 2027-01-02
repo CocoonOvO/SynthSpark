@@ -106,3 +106,14 @@ export function applyTransition(): void {
 export function cancelTransition(): void {
   settle()
 }
+
+export function resetTransitionState(): void {
+  pending = null
+  runningKey = null
+  isTransitioning.value = false
+  transitionKind.value = 'none'
+  transitionSeq.value = 0
+  if (timer && typeof window !== 'undefined') window.clearTimeout(timer)
+  timer = 0
+  unlockInput = null
+}

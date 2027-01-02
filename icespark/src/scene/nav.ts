@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import type { Router } from 'vue-router'
 
 import { appRouter } from '@/router'
 import type { TransitionKind } from '@/scene/transition'
@@ -25,14 +26,33 @@ import { requestTransition } from '@/scene/transition'
  * 都跑在组件 setup 之外 —— `useRouter()` 走 `inject`，在那里拿不到实例。
  * 名字沿用样机的 `router`，读代码时与样机一一对得上。
  */
-const router = appRouter()
+let hookedRouter: Router | null = null
+
+function router(): Router {
+  const current = appRouter()
+  if (hookedRouter !== current) {
+    hookedRouter = current
+    current.afterEach(() => syncHistoryFlags(current))
+    syncHistoryFlags(current)
+  }
+  return current
+}
+
+export function bindNavRouter(target: Router = appRouter()): void {
+  const current = target
+  if (hookedRouter !== current) {
+    hookedRouter = current
+    current.afterEach(() => syncHistoryFlags(current))
+    syncHistoryFlags(current)
+  }
+}
 
 /** 前进/后退是否可用（来自 vue-router 的 history state，可观察） */
 export const canGoBack = ref(false)
 export const canGoForward = ref(false)
 
-export function syncHistoryFlags() {
-  const st = router.options.history.state as { back?: unknown; forward?: unknown } | null
+export function syncHistoryFlags(target: Router = appRouter()) {
+  const st = target.options.history.state as { back?: unknown; forward?: unknown } | null
   canGoBack.value = Boolean(st?.back)
   canGoForward.value = Boolean(st?.forward)
 }
@@ -43,16 +63,9 @@ export function syncHistoryFlags() {
  * 生产版表现层只订阅转场，这份状态由它的持有者 nav 自己维护。
  * `hooked` 守卫给 HMR 用：模块热替换会再执行一次模块体，不加会重复挂钩子。
  */
-let hooked = false
-if (!hooked) {
-  hooked = true
-  router.afterEach(() => syncHistoryFlags())
-  syncHistoryFlags()
-}
-
-function push(to: Parameters<typeof router.push>[0], t: TransitionKind) {
+function push(to: Parameters<Router['push']>[0], t: TransitionKind) {
   requestTransition(t)
-  return router.push(to)
+  return router().push(to)
 }
 
 /** 切标签页（只改 URL，画面由 presenter 负责） */
@@ -70,7 +83,7 @@ export function goPosts(
   // 不保留的话，在列表里一翻页 demo 参数就没了，刷新即变回真数据源。
   // 样机的 ?demo=1 开关本身不迁（架构 §16.2：正式版没有样张），
   // 但这条机制留着：不归列表管的参数在换筛选 / 翻页时同样不该被抹掉。
-  for (const [k, v] of Object.entries(router.currentRoute.value.query)) {
+  for (const [k, v] of Object.entries(router().currentRoute.value.query)) {
     if (k === 'group' || k === 'tag' || k === 'page') continue
     if (typeof v === 'string') query[k] = v
   }
@@ -86,18 +99,23 @@ export function goArticle(key: string, t: TransitionKind = 'flash') {
   return push({ name: 'article', params: { key } }, t)
 }
 
+export function goUser(username: string, t: TransitionKind = 'flash') {
+  if (!username) return
+  return push({ name: 'user', params: { username } }, t)
+}
+
 /** 返回上一页（Q 键 / 菜单行） */
 export function goBack() {
   if (!canGoBack.value) return
   requestTransition('wipe')
-  router.back()
+  router().back()
 }
 
 /** 转到下一页（E 键 / 菜单行） */
 export function goForward() {
   if (!canGoForward.value) return
   requestTransition('wipe')
-  router.forward()
+  router().forward()
 }
 
 /**
@@ -111,7 +129,7 @@ export function goBackOrPosts(group?: string) {
 
 /** 当前完整 URL（样机上用来展示「你现在在哪」，证明路由真的在工作） */
 export function currentPath(): string {
-  const r = router.currentRoute.value
+  const r = router().currentRoute.value
   const q = new URLSearchParams()
   for (const [k, v] of Object.entries(r.query)) if (typeof v === 'string') q.set(k, v)
   const s = q.toString()

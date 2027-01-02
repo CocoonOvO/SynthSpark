@@ -10,6 +10,7 @@ import {
 } from '@/api/client'
 import type { LoginResponse } from '@/api/auth'
 import type { User } from '@/api/users'
+import { hasLocalStorage } from '@/utils/storage'
 
 /**
  * 账号 store（pinia setup store，id `auth`）—— 照搬样机 `ui/auth.ts` 的语义。
@@ -46,7 +47,7 @@ const LS_USER = 'synthspark-icespark-user'
  */
 function readUser(): AuthUser | null {
   try {
-    if (typeof localStorage === 'undefined') return null
+    if (!hasLocalStorage()) return null
     const raw = localStorage.getItem(LS_USER)
     if (!raw) return null
     return JSON.parse(raw) as AuthUser
@@ -58,6 +59,7 @@ function readUser(): AuthUser | null {
 /** 写用户缓存；失败静默 —— 缓存只是省一次请求的加速器，写不进去不影响本次登录 */
 function writeUser(user: AuthUser | null): void {
   try {
+    if (!hasLocalStorage()) return
     if (user === null) localStorage?.removeItem(LS_USER)
     else localStorage?.setItem(LS_USER, JSON.stringify(user))
   } catch {
@@ -203,6 +205,11 @@ export const useAuthStore = defineStore('auth', () => {
     if (token.value) void loadMe()
   }
 
+  function restoreFromStorage(): void {
+    token.value = readToken()
+    user.value = readUser()
+  }
+
   setUnauthorizedHandler((rejectedToken) => {
     if (rejectedToken && token.value === rejectedToken) logout()
   })
@@ -218,5 +225,6 @@ export const useAuthStore = defineStore('auth', () => {
     logout,
     bootstrapAuth,
     setUser,
+    restoreFromStorage,
   }
 })

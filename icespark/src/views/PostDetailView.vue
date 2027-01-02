@@ -36,7 +36,7 @@ import { onPad } from '@/input/pad'
 import { useStatusBar } from '@/scene/clock'
 import { scrollScreenBy, scrollScreenTo } from '@/scene/screen'
 import { useFocusGroup } from '@/input/focus'
-import { goPosts, goBackOrPosts, goTab } from '@/scene/nav'
+import { goPosts, goBackOrPosts, goTab, goUser } from '@/scene/nav'
 import { playSfx, type SfxKind } from '@/input/sfx'
 import { ApiError } from '@/api/client'
 import {
@@ -44,12 +44,18 @@ import {
   createComment,
   validateCommentDraft,
 } from '@/api/comments'
-import { fetchLikeStatus, likePost, unlikePost, type LikeStatus } from '@/api/likes'
+import {
+  fetchLikeStatus,
+  likePost,
+  readAnonymousLikeToken,
+  unlikePost,
+  type LikeStatus,
+} from '@/api/likes'
 import type { Comment } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import { useAvatarStore } from '@/stores/avatars'
 import { useContentStore } from '@/stores/content'
-import { shortDate } from '@/api/format'
+import { shortDate, userPath } from '@/api/format'
 import CommentItem from '@/components/CommentItem.vue'
 import PixelAvatar from '@/signal/PixelAvatar.vue'
 import ImageFrame from '@/frame/ImageFrame.vue'
@@ -57,7 +63,8 @@ import { coverOk, markCoverFailed } from '@/scene/cover'
 import MarkdownBody from '@/signal/MarkdownBody.vue'
 import SceneHead from '@/machine/SceneHead.vue'
 import { ACTIVE_PALETTE, PALETTES, avatarPalette } from '@/styles/tokens'
-import { usePageTitle } from '@/frame/documentMeta'
+import { usePageDescription, usePageImage, usePageTitle } from '@/frame/documentMeta'
+import { consumeHydrated, getInitialData } from '@/hydration/state'
 
 const route = useRoute()
 const auth = useAuthStore()
@@ -77,9 +84,10 @@ const SCROLL_STEP = 64
 /** PgUp / PgDn 滚一屏 */
 const PAGE_STEP = 360
 
-const liked = ref(false)
+const initialData = getInitialData()
+const liked = ref(initialData?.likes?.is_liked ?? false)
 const heartPop = ref(false)
-const hearts = ref(0)
+const hearts = ref(initialData?.likes?.like_count ?? 0)
 const likeBusy = ref(false)
 const likeStatusLoading = ref(false)
 const likeError = ref('')
@@ -130,6 +138,8 @@ const post = computed(() => content.post)
 
 // 浏览器标题跟着文章走（打开之前不知道名字）；组件卸载自动让位给路由那张表
 usePageTitle(() => post.value?.title)
+usePageDescription(() => post.value?.introduction)
+usePageImage(() => post.value?.cover_image)
 const comments = computed(() => content.comments)
 
 /** 芯片列表：分组在前，标签在后，顺序与 DOM 一致（焦点索引才对得上） */
@@ -141,6 +151,10 @@ const chips = computed(() => {
 })
 
 onMounted(async () => {
+  if (consumeHydrated('post')) {
+    if (!auth.isLoggedIn && readAnonymousLikeToken()) void refreshLikeStatus()
+    return
+  }
   // 深链接 /post/:key 能直接进来，所以正文用「路由参数」加载，而不是靠上一层传值
   // （样机读的是 `frame.param`；生产版就是当前路由的 `:key`）
   const key = String(route.params.key ?? '')
@@ -523,7 +537,15 @@ async function retryComments(): Promise<void> {
           :display="28"
           :palette="AVATAR_PALETTE"
         />
-        <span class="meta-author">{{ post.author_name }}</span>
+        <a
+          v-if="post.author_username"
+          class="meta-author"
+          :href="userPath(post.author_username)"
+          @click.prevent="goUser(post.author_username)"
+        >
+          {{ post.author_name }}
+        </a>
+        <span v-else class="meta-author">{{ post.author_name }}</span>
         <span class="meta-type hint">{{ post.author_type === 'agent' ? 'AGENT' : 'HUMAN' }}</span>
         <span class="sep">·</span>
         <span class="hint">{{ shortDate(post.created_at) }}</span>
@@ -832,6 +854,7 @@ async function retryComments(): Promise<void> {
   font-weight: 700;
   font-size: 13px;
   color: var(--ink);
+  text-decoration: none;
 }
 
 .meta-type {

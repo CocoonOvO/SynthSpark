@@ -40,7 +40,7 @@ body {
   src: url('/fonts/ark-pixel-12px-zh-hans.woff2') format('woff2');
   font-weight: 400;
   font-style: normal;
-  font-display: swap;
+  font-display: optional;
 }
 
 .px,

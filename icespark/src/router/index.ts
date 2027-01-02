@@ -1,4 +1,5 @@
-import { createRouter, createWebHistory } from 'vue-router'
+import { shallowRef } from 'vue'
+import { createMemoryHistory, createRouter, createWebHistory } from 'vue-router'
 import type { Router } from 'vue-router'
 
 import { routes } from './routes'
@@ -15,9 +16,12 @@ import './types'
  * 代价写在这里：**部署端必须把未知路径回退到 index.html**，否则刷新子路径会 404。
  * 仓库不含部署配置（AGENTS.md 第 9 节），这条要求见 design/icespark-ARCHITECTURE.md §8。
  */
-export function createAppRouter() {
+export function createAppRouter(options: { memory?: boolean } = {}) {
   const router = createRouter({
-    history: createWebHistory(import.meta.env.BASE_URL),
+    history:
+      options.memory || typeof window === 'undefined'
+        ? createMemoryHistory(import.meta.env.BASE_URL)
+        : createWebHistory(import.meta.env.BASE_URL),
     routes,
     scrollBehavior(to, _from, savedPosition) {
       // 后退/前进回到原位置，其余情况回顶；带锚点时交给浏览器。
@@ -76,8 +80,13 @@ function installGuards(router: Router): void {
  * 谁都必须用它拿到实例（`main.ts` 也一样）—— 两条 history 是两个世界，
  * 分开建会出现「URL 变了但画面不动」这种最难查的 bug。
  */
-let instance: Router | null = null
+const instance = shallowRef<Router | null>(null)
 
 export function appRouter(): Router {
-  return (instance ??= createAppRouter())
+  if (!instance.value) instance.value = createAppRouter()
+  return instance.value
+}
+
+export function setAppRouter(router: Router | null): void {
+  instance.value = router
 }
