@@ -426,7 +426,7 @@ test('水合后登录态恢复与交互照常：只重读 auth/me + likes/status
   }
 })
 
-test('负例回退（文章页 23 类）：坏数据/版本/构建号/路由/结构/元数据全部回退重取，无残骸无报错', async ({
+test('负例回退（文章页 25 类）：坏数据/版本/构建号/路由/结构/元数据全部回退重取，无残骸无报错', async ({
   browser,
 }) => {
   const baseURL = currentBase()
