@@ -4,7 +4,7 @@
 """
 from abc import ABC, abstractmethod
 from contextlib import asynccontextmanager
-from typing import Any, Optional, Union
+from typing import Any, List, Optional, Union
 from pydantic import BaseModel
 
 
@@ -148,6 +148,31 @@ class BaseAdapter(ABC):
             标签列表字典
         """
         pass
+
+    # ========== 独立 SEO 预渲染批量取数（默认未实现，业务库适配器双方言必须覆盖） ==========
+
+    async def list_published_posts_for_prerender(self) -> dict[str, Any]:
+        """
+        批量取全部已发布文章（含正文），按 updated_at DESC, id ASC 排序
+
+        预渲染模块一次扫描只调一次，不按页/按篇查询；不得在适配器外另写 SQL。
+
+        Returns:
+            {"success": True, "data": [行字典, ...]}（数据库故障由适配器抛错）
+        """
+        raise NotImplementedError("list_published_posts_for_prerender() 未由当前适配器实现")
+
+    async def list_comments_for_posts(self, post_ids: Optional[List[str]]) -> dict[str, Any]:
+        """
+        批量取指定文章的全部未删除评论，按 post_id ASC, created_at ASC, id ASC 排序
+
+        Args:
+            post_ids: 文章 ID 列表（空列表直接返回空结果，不查库）
+
+        Returns:
+            {"success": True, "data": [行字典, ...]}
+        """
+        raise NotImplementedError("list_comments_for_posts() 未由当前适配器实现")
 
     # ========== 原始SQL执行方法（带封装） ==========
 

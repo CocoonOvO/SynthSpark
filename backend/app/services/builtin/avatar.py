@@ -38,6 +38,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ValidationError
 
 from ...models.user import User
+from ...prerender import prerender_trigger
 from ...routers.auth import get_current_active_user
 from ...utils.files import BodyTooLargeError, read_request_body_limited
 
@@ -293,6 +294,7 @@ async def get_avatar(username: str):
         }
     },
 )
+@prerender_trigger("avatars")
 async def save_avatar(
     request: Request,
     current_user: User = Depends(get_current_active_user),
@@ -351,6 +353,7 @@ async def save_avatar(
 
 
 @router.delete("/", summary="删掉自己的点阵头像（需登录）")
+@prerender_trigger("avatars")
 async def delete_avatar(current_user: User = Depends(get_current_active_user)) -> dict:
     def _apply(data: dict) -> bool:
         existed = current_user.username in data["avatars"]

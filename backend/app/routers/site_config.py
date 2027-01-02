@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from ..config import get_settings
 from ..config_db import config_db_manager
 from ..models.user import User
+from ..prerender import prerender_trigger
 from ..utils.ip import get_client_ip
 from .auth import get_current_active_superuser
 
@@ -92,6 +93,7 @@ async def get_site_config_audit_logs(
 
 
 @router.put("/admin/site-config", summary="保存站点配置（超管）")
+@prerender_trigger("site_config")
 async def update_site_config(
     request: Request,
     payload: Dict[str, Any],

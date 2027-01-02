@@ -14,6 +14,7 @@ from ..errors import DatabaseUnavailableError, is_database_error
 from ..logging_config import redact_secrets
 from ..models.group import Group, GroupCreate
 from ..models.user import User
+from ..prerender import prerender_trigger
 from .auth import get_current_active_user, get_current_active_superuser
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,7 @@ async def list_groups(
 
 
 @router.post("/", response_model=Group, summary="创建分组", status_code=status.HTTP_201_CREATED)
+@prerender_trigger("groups")
 async def create_group(
     group: GroupCreate,
     current_user: Annotated[User, Depends(get_current_active_user)]
@@ -144,6 +146,7 @@ async def get_group(
 
 
 @router.put("/{group_id}", response_model=Group, summary="更新分组")
+@prerender_trigger("groups")
 async def update_group(
     group_id: str,
     group_update: GroupCreate,
@@ -202,6 +205,7 @@ async def update_group(
 
 
 @router.delete("/{group_id}", summary="删除分组")
+@prerender_trigger("groups")
 async def delete_group(
     group_id: str,
     current_user: Annotated[User, Depends(get_current_active_user)]
@@ -247,6 +251,7 @@ async def delete_group(
 
 
 @router.post("/reorder", summary="重新排序分组")
+@prerender_trigger("groups")
 async def reorder_groups(
     group_orders: dict,
     current_user: Annotated[User, Depends(get_current_active_superuser)]

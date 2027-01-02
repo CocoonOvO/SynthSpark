@@ -87,6 +87,48 @@ class Settings(BaseSettings):
     # 任务板进程内调度器检查间隔（秒；随应用 lifespan 启停）
     TASK_SCHEDULER_INTERVAL_SECONDS: int = 60
 
+    # 独立 SEO 预渲染（app.prerender）：SEO 开关读配置库 site_config.seo.enabled，不在此处
+    PRERENDER_OUTPUT_DIR: str = "./prerender"                        # 预渲染输出目录（相对路径按 backend 目录解析）
+    PRERENDER_RENDERER_COMMAND: str = "node ../icespark/ssr/cli.mjs"  # SSR 渲染 CLI 命令前缀（argv 解析、不经 shell；空 = 禁用）
+    PRERENDER_RENDERER_DIST_DIR: str = ""                            # 可选：客户端构建目录（默认 CLI 同目录 ../dist）
+    PRERENDER_RENDERER_SSR_ENTRY: str = ""                           # 可选：服务端构建入口（默认 CLI 同目录 ../dist-ssr/entry-server.js）
+    PRERENDER_SCAN_INTERVAL_SECONDS: int = 60                        # 周期扫描间隔（秒；代码钳制 1..86400）
+    PRERENDER_TIMEOUT_SECONDS: int = 60                              # 单次渲染 CLI 超时（秒；代码钳制 1..600）
+
+    @field_validator("PRERENDER_OUTPUT_DIR", mode="before")
+    @classmethod
+    def _normalize_prerender_output_dir(cls, value):
+        """空/None 回退默认输出目录（相对 backend 目录）"""
+        if value is None:
+            return "./prerender"
+        text = str(value).strip()
+        return text or "./prerender"
+
+    @field_validator(
+        "PRERENDER_RENDERER_COMMAND",
+        "PRERENDER_RENDERER_DIST_DIR",
+        "PRERENDER_RENDERER_SSR_ENTRY",
+        mode="before",
+    )
+    @classmethod
+    def _strip_prerender_text(cls, value):
+        """渲染 CLI 相关文本去首尾空白；None 视为空串"""
+        if value is None:
+            return ""
+        return str(value).strip()
+
+    @field_validator("PRERENDER_SCAN_INTERVAL_SECONDS", mode="after")
+    @classmethod
+    def _clamp_prerender_scan_interval(cls, value):
+        """扫描间隔钳制到 [1, 86400] 秒（0/负数不生效；极大值收敛）"""
+        return max(1, min(int(value), 86400))
+
+    @field_validator("PRERENDER_TIMEOUT_SECONDS", mode="after")
+    @classmethod
+    def _clamp_prerender_timeout(cls, value):
+        """渲染超时钳制到 [1, 600] 秒（0/负数不生效；极大值收敛）"""
+        return max(1, min(int(value), 600))
+
 
 @lru_cache
 def get_settings() -> Settings:

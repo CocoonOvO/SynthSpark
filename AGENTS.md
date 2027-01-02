@@ -64,7 +64,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 - `DEBUG_MODE`：默认 **`false`**；只有显式设 `true` 才开放 `GET /api/docs` / `/api/redoc` / `/api/openapi.json`，错误响应与日志才带脱敏后的详细错误；`python -m app.main` 的 reload 也随之开启。
 - `LOG_LEVEL`：默认 `INFO`（统一日志级别）。
 - `TRUSTED_PROXIES`：可信反向代理 IP/CIDR 列表（逗号分隔），默认空 = 不信任任何转发头（见 §7.7）。
-- 旧 `SEO_ENABLED` 已随 SEO 模块整体下线移除；旧 `DATABASE_URL` 已不再由 `Settings` 读取（业务库由配置库激活行决定，见下）。
+- 旧 `SEO_ENABLED` 已随旧 SEO 模块整体下线移除；新独立 SEO 预渲染模块（`app.prerender`）的开关读配置库 `site_config.seo.enabled`（见 §4.2）；旧 `DATABASE_URL` 已不再由 `Settings` 读取（业务库由配置库激活行决定，见下）。
 
 ### 4.2 应用配置（`backend/app/config.py`）
 
@@ -84,12 +84,19 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 | `RATE_LIMIT_REGISTER` | `3/minute` | `/auth/register` 限流档 |
 | `RATE_LIMIT_EXEMPT_IPS` | `["127.0.0.1","::1"]` | 直连 IP 命中时对 `/auth/token`、`/auth/register`、`/admin/login` 不限流（本机开发/测试）；`/admin/database/test` 用独立 limiter、**不豁免** |
 | `TASK_SCHEDULER_INTERVAL_SECONDS` | `60` | 任务板进程内调度器检查间隔（秒，代码最小钳制 1）；随 FastAPI lifespan 启停，业务库未就绪时跳过本轮；见 §7.10 |
+| `PRERENDER_OUTPUT_DIR` | `./prerender` | 独立 SEO 预渲染输出目录（相对路径按 backend 目录解析；空值回退默认）；产出预渲染 HTML + `manifest.json` + `sitemap.xml` + `robots.txt`，部署端只映射白名单页面与 sitemap/robots、不得直出目录 |
+| `PRERENDER_RENDERER_COMMAND` | `node ../icespark/ssr/cli.mjs` | SSR 渲染 CLI 命令前缀（`shlex` 解析为 argv 数组调用、**不经 shell**；空/非法按未配置处理，扫描跳过只记日志）；CLI 契约见 `icespark/ssr/cli.mjs --help`（Phase 2） |
+| `PRERENDER_RENDERER_DIST_DIR` | 空 | 可选：客户端构建目录（默认 CLI 脚本同目录 `../dist`，也接受站点根目录下的 `dist/`）；用于读取 `dist/index.html` 入口构建号判断前端是否重建；用包装脚本调真实 CLI 时应指向构建目录 |
+| `PRERENDER_RENDERER_SSR_ENTRY` | 空 | 可选：服务端构建入口（默认 CLI 同目录 `../dist-ssr/entry-server.js`）；非空时作为 `--ssr` 传给 CLI |
+| `PRERENDER_SCAN_INTERVAL_SECONDS` | `60` | 预渲染周期扫描间隔（秒，代码钳制 1..86400）；随 FastAPI lifespan 启停，SEO 关闭时只读配置即跳过；见下 |
+| `PRERENDER_TIMEOUT_SECONDS` | `60` | 单次渲染 CLI 超时（秒，代码钳制 1..600）；超时杀子进程组（无僵尸/残留），该批跳过并由下次扫描补偿；见下 |
 
 - **限流器口径**：slowapi 只按端点 `@limiter.limit` 限流，无全局默认档（`Settings` 中不存在对应配置项）；`/auth/token`、`/auth/register`、`/admin/login` 共用 `auth.limiter`（`get_exempt_key`，`RATE_LIMIT_EXEMPT_IPS` 内直连 IP 豁免），`/admin/database/test` 用独立 `database_test_limiter`（`get_remote_address`，**不豁免**，本机同样计数）。
 - **配置真相**：进程级配置（DEBUG/CORS/上传/限流/JWT/可信代理/日志级别）只由 `Settings` 提供；运行期内容配置只有配置库 `system_configs` 的两项——`site_config`（站点配置，按需保存）与 `jwt_secret_key`（配置库超管 JWT 密钥，首次初始化自动生成、敏感）。旧 `system_configs` 键（如 `allowed_upload_types`、`upload_dir`、`debug_mode` 等）即使残留也不生效；上传类型白名单写死在 `app/routers/upload.py` + `app/utils/files.py`。
 - **业务库启动口径**：只有配置库 `database_configs` 存在激活行时，`app.py` 的 lifespan 才连接业务库；没有时只打印提示、不连接，**不回退**任何环境变量。业务库支持 **PostgreSQL 与 SQLite**（MySQL 已移除；见 §6/§7/§8）。
 - **上传白名单（代码固定）**：图片 jpg/png/gif/webp；附件另允许 pdf / markdown / txt；需通过 magic-byte/内容嗅探与扩展名一致性校验（见 §5）。
 - **任务板调度器**：随 FastAPI lifespan 启停的进程内轮询（`TASK_SCHEDULER_INTERVAL_SECONDS` 默认 60 秒），不是独立 cron/worker；业务库未就绪时跳过本轮不报错，单条排程异常记日志（脱敏）后继续；到点触发在单事务内锁排程行，同一到点周期只创建一个任务（见 §7.10）。
+- **独立 SEO 预渲染（`app.prerender`，Phase 3）**：开关与站点地址不在 `Settings`，每次扫描动态读取配置库 `site_config.seo.enabled` / `seo.siteUrl`（无需重启）；关闭 = 不生成/不刷新/触发无效/不调渲染器且**不清空**已有输出目录，重开由周期扫描补齐/更新；`siteUrl` 为空或非法时不写 sitemap（旧文件保留）、robots 省略 `Sitemap:` 行且不输出假 URL。渲染 CLI 以 argv 数组调用（不拼 shell）；失败/超时/坏输出只记日志、跳过、由下次扫描补偿，不阻塞服务也不影响 API 响应；周期扫描与触发后台任务随 FastAPI lifespan 启停，触发装饰器只登记并合并后台扫描。完整行为、文件布局、部署规则与测试基线留 Phase 4 文档同步（架构 §77）。
 
 ### 4.3 前端环境变量（`frontend/.env`，旧前端）
 

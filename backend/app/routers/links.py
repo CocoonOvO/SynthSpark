@@ -15,6 +15,7 @@ from ..db_manager import db_manager
 from ..errors import DatabaseUnavailableError
 from ..models.link import ExternalLink, ExternalLinkCreate
 from ..models.user import User
+from ..prerender import prerender_trigger
 from .auth import get_current_active_superuser
 
 router = APIRouter()
@@ -50,6 +51,7 @@ async def list_links(
 
 
 @router.post("/", response_model=ExternalLink, summary="创建外链", status_code=status.HTTP_201_CREATED)
+@prerender_trigger("links")
 async def create_link(
     link: ExternalLinkCreate,
     current_user: Annotated[User, Depends(get_current_active_superuser)]
@@ -72,6 +74,7 @@ async def create_link(
 
 
 @router.put("/{link_id}", response_model=ExternalLink, summary="更新外链")
+@prerender_trigger("links")
 async def update_link(
     link_id: str,
     link_update: ExternalLinkCreate,
@@ -109,6 +112,7 @@ async def update_link(
 
 
 @router.delete("/{link_id}", summary="删除外链")
+@prerender_trigger("links")
 async def delete_link(
     link_id: str,
     current_user: Annotated[User, Depends(get_current_active_superuser)]

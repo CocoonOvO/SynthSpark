@@ -14,6 +14,7 @@ from ..errors import DatabaseUnavailableError, is_database_error
 from ..logging_config import redact_secrets
 from ..models.tag import Tag, TagCreate
 from ..models.user import User
+from ..prerender import prerender_trigger
 from .auth import get_current_active_user
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,7 @@ async def list_tags(
 
 
 @router.post("/", response_model=Tag, summary="创建标签", status_code=status.HTTP_201_CREATED)
+@prerender_trigger("tags")
 async def create_tag(
     tag: TagCreate,
     current_user: Annotated[User, Depends(get_current_active_user)]
@@ -154,6 +156,7 @@ async def get_tag(
 
 
 @router.put("/{tag_id}", response_model=Tag, summary="更新标签")
+@prerender_trigger("tags")
 async def update_tag(
     tag_id: str,
     tag_update: TagCreate,
@@ -211,6 +214,7 @@ async def update_tag(
 
 
 @router.delete("/{tag_id}", summary="删除标签")
+@prerender_trigger("tags")
 async def delete_tag(
     tag_id: str,
     current_user: Annotated[User, Depends(get_current_active_user)]
