@@ -6,7 +6,7 @@ import { stubTaskBoard } from './task-board-fixtures'
 /**
  * **逐页的纯鼠标门** —— 硬要求「单独用鼠标能完成全部交互」的覆盖面补齐。
  *
- * 既有两道 parity 门守的是**外壳**那一层（软键、音效询问、底栏几何）；
+ * 既有两道 parity 门守的是**外壳**那一层（软键、暂停菜单、底栏几何）；
  * 页面里的鼠标路径散在各自的 spec 里，但多数只是「点了一下」，**没有一处证明
  * 「这一整段旅程里一次键盘都没按过」**。这一份补的就是这个：每个用例装一个 keydown 记录器，
  * 全程只用 `page.mouse` / `page.click()` / `hover()`，最后断言记录器**是空的**。
@@ -186,9 +186,6 @@ const GROUPS = [
 
 /** 首页 / 列表 / 详情要的接口，单条正则内部分派（多条 route 只有最后注册的生效） */
 async function stubContent(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await page.route(/\/api\/(groups|posts|tags|comments|likes)(?:\/|$)/, (route) => {
     const method = route.request().method()
     const path = new URL(route.request().url()).pathname
@@ -382,9 +379,6 @@ test('纯鼠标：列表页点芯片筛选、点「清除」回无筛选、点�
 
 test('纯鼠标：关联页点卡片进站内页（零键盘）', async ({ page }) => {
   await installRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   // 关联页是唯一一处「卡片 = 链接」的页面：站内路径走前端路由，绝对链接开新标签页。
   // 这里只放站内路径（`/posts` 是标签页之一的路径 → `switchTab`），好在同一页里验完。
   await page.route(/\/api\/links\//, (route) =>
@@ -421,9 +415,6 @@ test('纯鼠标：关联页点卡片进站内页（零键盘）', async ({ page 
 test('纯鼠标：管理页读一条、改一条（编辑 → 保存）全程零键盘', async ({ page }) => {
   await installRecorder(page)
   await page.addInitScript(() => {
-    // 音效询问标记必须写：它是**首次手势**触发的模态，不写就会被 Playwright 的第一下点击撞上，
-    // 那一下被弹窗吃掉 → 卡片按钮其实没点到（这个坑本条用例真踩过）
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
     const user = { id: 'e2e-id', username: 'e2e_boss', display_name: '测试超管', is_superuser: true }
     localStorage.setItem('synthspark-token', 'e2e-token')
     localStorage.setItem('synthspark-icespark-user', JSON.stringify(user))
@@ -484,9 +475,6 @@ test('纯鼠标：管理页读一条、改一条（编辑 → 保存）全程零
 
 test('纯鼠标：站点设置页点段换页、点进字段改一处、点保存（零键盘）', async ({ page }) => {
   await installRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await superuser(page)
 
   const puts: Record<string, unknown>[] = []
@@ -541,9 +529,6 @@ test('纯鼠标：站点设置页点段换页、点进字段改一处、点保�
 
 test('纯鼠标：写作页点两格写字 + 点「存草稿」（零键盘）', async ({ page }) => {
   await installRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await author(page)
 
   const writes: { method: string; body: string }[] = []
@@ -593,9 +578,6 @@ test('纯鼠标：写作页点两格写字 + 点「存草稿」（零键盘）',
 
 test('纯鼠标：404 皮肤点「文章列表」离开这一页（零键盘）', async ({ page }) => {
   await installRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
 
   await page.goto('/nope-404')
   await booted(page)
@@ -614,9 +596,6 @@ test('纯鼠标：404 皮肤点「文章列表」离开这一页（零键盘）'
 
 test('纯鼠标：审计页点翻页按钮来去（零键盘）', async ({ page }) => {
   await installRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await superuser(page)
   await stubAuditLogs(page)
 
@@ -671,9 +650,6 @@ test('纯鼠标：任务板点分类、点开表单并发布（零键盘）', as
 
 test('纯鼠标：个人设置页点进昵称格改写、点「保存」（零键盘）', async ({ page }) => {
   await installRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   const user = {
     id: 'e2e-id',
     username: 'e2e_boss',
@@ -725,9 +701,6 @@ test('纯鼠标：个人设置页点进昵称格改写、点「保存」（零�
 
 test('纯鼠标：公开用户页点作者的文章卡进详情（零键盘）', async ({ page }) => {
   await installRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await stubAuthorPage(page)
 
   await page.goto('/user/e2e_writer')
@@ -744,9 +717,6 @@ test('纯鼠标：公开用户页点作者的文章卡进详情（零键盘）',
 
 test('纯鼠标：关于页点条目链接跳站内页（零键盘）', async ({ page }) => {
   await installRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   // 条目可带图标与链接（用户裁决 2026-10-04），这里给三条：普通条目 / 站内链接 / 绝对链接。
   // 站内那条必须是**页内切换**：`<a href="/posts">` 的默认行为是整页刷新，会丢掉过渡与音效，
   // 也让这条旅程名不副实（下面用一个落在 window 上的记号来证明没刷新）。

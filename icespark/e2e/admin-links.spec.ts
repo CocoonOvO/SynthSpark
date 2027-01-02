@@ -89,7 +89,6 @@ async function stubApi(page: Page, options: StubOptions = {}): Promise<Recorder>
   }
 
   await page.addInitScript((u) => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
     localStorage.setItem('synthspark-token', 'e2e-token')
     localStorage.setItem('synthspark-icespark-user', JSON.stringify(u))
   }, user)

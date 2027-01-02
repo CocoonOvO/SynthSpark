@@ -47,17 +47,13 @@ const local = localCredentials()
 const USER = process.env.ICESPARK_E2E_USER ?? local?.user ?? ''
 const PASS = process.env.ICESPARK_E2E_PW ?? local?.pw ?? ''
 
-test.beforeEach(async ({ page }) => {
+test.beforeEach(() => {
   if (!USER || !PASS) {
     throw new Error(
       '没有真实测试账号：请设置 ICESPARK_E2E_USER / ICESPARK_E2E_PW，或创建 e2e/.credentials.local.json；' +
         '集成套件不再用 skip 掩盖缺失凭据。',
     )
   }
-  // 音效询问框是外壳级模态，会挡住第一次点击（与其它 spec 同一处理）
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
 })
 
 /** 走真实登录框：P → 账号行 → 填表 → 提交 → 等登录框关闭 */

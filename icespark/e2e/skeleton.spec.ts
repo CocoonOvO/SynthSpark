@@ -13,17 +13,7 @@ import { booted, isOptionalServiceNoise } from './helpers'
 
 const UNKNOWN_PATH = '/no/such/path'
 
-/**
- * 跳过首次音效询问。
- *
- * 它是「第一次交互」触发的模态（键盘和鼠标任一路径都算），
- * 而本文件里的用例要连点两个链接 —— 询问框会把第二次点击挡在遮罩外。
- * 询问本身的行为由 e2e/parity-*.spec.ts 正面覆盖，这里只把它关掉。
- */
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   // FE-09：首页 / 列表 / 站点配置 / 头像 / 统计全部走固定夹具 —— 无后端时也不会在控制台留下 500/404
   await stubFixtureApi(page)
 })

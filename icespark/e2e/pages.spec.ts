@@ -17,9 +17,6 @@ import { booted, press } from './helpers'
  */
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await stubFixtureApi(page, { links: [] })
 })
 

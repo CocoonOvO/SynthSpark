@@ -43,13 +43,12 @@ afterEach(() => {
 })
 
 describe('偏好的默认值与存储读取', () => {
-  it('空存储时：音效关、动效开、每页 4 条、没问过音效', async () => {
+  it('空存储时：音效关、动效开、每页 4 条', async () => {
     const { prefs } = await loadPrefs()
 
     expect(prefs.soundEnabled.value).toBe(false)
     expect(prefs.motionEnabled.value).toBe(true)
     expect(prefs.pageSize.value).toBe(4)
-    expect(prefs.soundPromptShown.value).toBe(false)
   })
 
   it('读回已存的偏好', async () => {
@@ -57,13 +56,11 @@ describe('偏好的默认值与存储读取', () => {
       'synthspark-icespark-sound': '1',
       'synthspark-icespark-motion': '0',
       'synthspark-icespark-page-size': '6',
-      'synthspark-icespark-sound-prompt': '1',
     })
 
     expect(prefs.soundEnabled.value).toBe(true)
     expect(prefs.motionEnabled.value).toBe(false)
     expect(prefs.pageSize.value).toBe(6)
-    expect(prefs.soundPromptShown.value).toBe(true)
   })
 
   it('每页条数不在可选项里（含被改坏的值）一律回退默认 4', async () => {
@@ -81,13 +78,11 @@ describe('偏好落盘', () => {
     prefs.setSound(true)
     prefs.setMotion(false)
     prefs.setPageSize(6)
-    prefs.markSoundPromptShown()
     await nextTick()
 
     expect(map.get('synthspark-icespark-sound')).toBe('1')
     expect(map.get('synthspark-icespark-motion')).toBe('0')
     expect(map.get('synthspark-icespark-page-size')).toBe('6')
-    expect(map.get('synthspark-icespark-sound-prompt')).toBe('1')
 
     for (const key of map.keys()) expect(key.startsWith('synthspark-icespark-')).toBe(true)
   })
@@ -148,7 +143,6 @@ describe('存储不可用时不能拖垮应用', () => {
 
     expect(() => {
       prefs.setSound(true)
-      prefs.markSoundPromptShown()
     }).not.toThrow()
     await nextTick()
   })

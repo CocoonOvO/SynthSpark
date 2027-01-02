@@ -21,7 +21,6 @@ import { booted, press } from './helpers'
  *   C 动效开关真的生效（`data-motion=off` 且 `.blink` 的计算值是 `animation: none`）
  *
  * 打桩手法与同目录既有 spec 一致（`pause.spec.ts` / `skeleton.spec.ts`）：
- * - `page.addInitScript` 写 `synthspark-icespark-sound-prompt=1` 跳过首次音效询问；
  * - 所有接口桩走**一条**正则 route 内部分派 —— Playwright 里多条 route 同时命中时
  *   只有最后注册的那条生效，分散注册会互相盖掉；
  * - 每次 `goto` 之后 `await booted(page)`（开机自检会吃掉第一次按键，见 helpers.ts）。
@@ -179,12 +178,6 @@ async function stubApi(page: Page): Promise<{ meHits: () => number }> {
   })
   return { meHits: () => meHits }
 }
-
-test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
-})
 
 test('A · 运行期资源请求全部落在本站：整段旅程零外站域、API 全在 /api/ 之下', async ({ page }) => {
   await stubApi(page)

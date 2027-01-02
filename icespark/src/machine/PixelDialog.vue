@@ -13,7 +13,7 @@
  *    生产版按 §16.1/§16.3 拆成两处：`onPad` 在 `@/input/pad`，打字机原语在 `@/signal/motion`。
  *    外壳已经挂了唯一的键盘监听器（`@/input` 的 `mountInput`），这里再挂一个就是双触发。
  *
- * 2. **作用域取 `pause`（照 PauseMenu.vue / SoundPrompt.vue）**。样机的 `onPad` 默认 `scene`，
+ * 2. **作用域取 `pause`（照 PauseMenu.vue / LoginDialog.vue）**。样机的 `onPad` 默认 `scene`，
  *    靠「把方向键全部消费掉」（见下面的注释）来挡住背后的正文。生产版不能只靠消费：
  *    `dispatchPadAction` 是**按注册顺序**把同一个按键发给所有同作用域监听器，
  *    而调用方的场景监听器注册得更早，它在对话框这轮之前就已经动过焦点了 ——
@@ -21,7 +21,7 @@
  *    （背后场景的监听器直接收不到），关闭时归还，`onPad(..., 'pause')` 与之配对。
  *
  * 3. **补对话语义**（样机没有 aria）。`role="dialog"` + `aria-modal="true"` + 标题关联，
- *    与 machine/ 下三个既有弹窗（PauseMenu / SettingsDialog / SoundPrompt）口径一致。
+ *    与 machine/ 下既有弹窗（PauseMenu / SettingsDialog / LoginDialog）口径一致。
  *    id 用组件内固定默认值：`pixel-dialog-title`（说话者名）与 `pixel-dialog-text`（正文）。
  *    为什么不加 `titleId` 之类的新 prop：§16.4 冻结了 props（照样机），加 prop 就是契约漂移；
  *    所以「默认值」由组件自己给，「能被调用方指定」这条留给主线裁决（见交付报告）。

@@ -128,8 +128,6 @@ async function stubApi(page: Page): Promise<Recorder> {
   const created = new Map<string, Record<string, unknown>>()
 
   await page.addInitScript((u) => {
-    // 音效询问框不弹（它是外壳级模态，会和这一页的按键路径抢焦点）
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
     localStorage.setItem('synthspark-token', 'e2e-token')
     localStorage.setItem('synthspark-icespark-user', JSON.stringify(u))
   }, USER)

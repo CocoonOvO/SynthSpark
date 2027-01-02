@@ -78,7 +78,7 @@ const off = onPad((a) => {
  *
  * 之前它嵌在暂停菜单里，跟着菜单的 `setScope('pause')` 走；现在它是**外壳级模态**
  * （`App.vue` 的 `loginOpen`），必须自己切作用域，否则背后场景会同时收到按键。
- * 做法与 `SoundPrompt.vue` 一致：挂载时切 pause、卸载时还原。
+ * 做法与 `PauseMenu.vue` 一致：挂载时切 pause、卸载时还原。
  */
 const releaseScope = setScope('pause')
 

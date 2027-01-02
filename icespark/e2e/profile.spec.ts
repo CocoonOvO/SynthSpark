@@ -79,7 +79,6 @@ async function loggedIn(page: Page, me: Me = { ...ME }): Promise<Stub> {
   const stub: Stub = { me, puts: [], pwPosts: [], putReply: null, meHits: 0, authMeHits: 0 }
 
   await page.addInitScript((u) => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
     localStorage.setItem('synthspark-token', 'e2e-token')
     localStorage.setItem(
       'synthspark-icespark-user',

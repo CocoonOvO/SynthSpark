@@ -15,8 +15,8 @@ import { booted, press } from './helpers'
  *
  * 三条自我约束与同目录既有 spec 同源（`write.spec.ts` 的文件头把理由写全了）：
  *
- * 1. **不依赖真账号密码**：登录态靠 `page.addInitScript` 写的三把键
- *    （`synthspark-token` 假令牌 + `synthspark-icespark-user` + `synthspark-icespark-sound-prompt`），
+ * 1. **不依赖真账号密码**：登录态靠 `page.addInitScript` 写的两把键
+ *    （`synthspark-token` 假令牌 + `synthspark-icespark-user`），
  *    并且 `GET /api/auth/me` 必须打桩 —— 假令牌打真接口只会 401，
  *    外壳挂载时的 `bootstrapAuth()` 会因此登出（本轮用不到登录态，但保持与既有 spec 同一套底座）。
  * 2. **不依赖后端有数据**：文章 / 分组 / 标签 / 详情全部用夹具。夹具按「默认每页 4 篇」造 6 篇，
@@ -164,8 +164,6 @@ function detailPost(key: string): Record<string, unknown> {
  */
 async function stubApi(page: Page): Promise<void> {
   await page.addInitScript((user) => {
-    // 音效询问框不弹（它是外壳级模态，会和这一页的按键路径抢焦点）
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
     localStorage.setItem('synthspark-token', 'e2e-token')
     localStorage.setItem('synthspark-icespark-user', JSON.stringify(user))
   }, USER)

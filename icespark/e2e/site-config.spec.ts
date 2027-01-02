@@ -50,7 +50,6 @@ const SITE_FIXTURE = {
 }
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('synthspark-icespark-sound-prompt', '1'))
   await stubFixtureApi(page, { siteConfig: SITE_FIXTURE })
 })
 

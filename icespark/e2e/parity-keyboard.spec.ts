@@ -10,8 +10,8 @@ import { booted } from './helpers'
  * 只用 `page.keyboard`；并且页面里装了一个记录器，最后断言
  * 「一次 pointerdown / mousedown / click 都没发生过」。
  *
- * 走的是最小但完整的一条真实路径：首次音效询问（模态 + 两选项 + 确认）
- * → 完成后用 Tab 走到外壳软键上按回车切换。这条路径把输入内核的四件事全串起来：
+ * 走的是最小但完整的一条真实路径：暂停菜单（模态 + ←→ 改音效 + 回车关菜单）
+ * → 用 Tab 走到外壳软键上按回车切换。这条路径把输入内核的四件事全串起来：
  * 按键映射、两趟派发、模态作用域、原生 Tab 交还（未消费就不 preventDefault）。
  */
 
@@ -41,26 +41,33 @@ test.beforeEach(async ({ page }) => {
   await stubFixtureApi(page)
 })
 
-test('纯键盘：音效询问（左右选择 + 回车确认）与外壳软键（Tab + 回车）', async ({ page }) => {
+test('纯键盘：暂停菜单（←→ 改音效 + 回车关菜单）与外壳软键（Tab + 回车）', async ({ page }) => {
   await installRecorder(page)
   await page.goto('/')
   await booted(page)
 
-  // 第一次按键既是「首次手势」，也应该是外壳能接到的键 —— 不需要先点一下
-  await page.keyboard.press('ArrowRight')
-  await expect(page.locator('[data-testid="sound-prompt"]')).toBeVisible()
+  // 首访没有任何自动弹层：第一次按键直接归外壳
+  await page.keyboard.press('p')
+  await expect(page.locator('[data-testid="pause"]')).toBeVisible()
+  await expect(page.locator('.app')).toHaveAttribute('data-scope', 'pause')
 
-  // 初始焦点在「开启音效」上；键盘能把焦点挪到另一项再挪回来
-  await expect(page.locator('[data-testid="prompt-on"]')).toHaveClass(/is-focused/)
+  // 行序：继续 / 搜索 / 音效…；←→ 切音效（ON ↔ OFF）
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await expect(page.locator('[data-testid="pause-sound"]')).toHaveClass(/is-focused/)
   await page.keyboard.press('ArrowRight')
-  await expect(page.locator('[data-testid="prompt-off"]')).toHaveClass(/is-focused/)
+  await expect(page.locator('[data-testid="pause-sound"] .seg-cell.on')).toHaveText('ON')
   await page.keyboard.press('ArrowLeft')
-  await expect(page.locator('[data-testid="prompt-on"]')).toHaveClass(/is-focused/)
+  await expect(page.locator('[data-testid="pause-sound"] .seg-cell.on')).toHaveText('OFF')
+  await expect(page.locator('[data-testid="softkey-sound"]')).toHaveText(/OFF/)
 
-  // 回车确认「开启音效」：模态关闭，软键跟着变 ON
+  // 回到「继续」按回车关菜单（模态里的回车确认）
+  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('ArrowUp')
+  await expect(page.locator('[data-testid="pause-resume"]')).toHaveClass(/is-focused/)
   await page.keyboard.press('Enter')
-  await expect(page.locator('[data-testid="sound-prompt"]')).toHaveCount(0)
-  await expect(page.locator('[data-testid="softkey-sound"]')).toHaveText(/ON/)
+  await expect(page.locator('[data-testid="pause"]')).toHaveCount(0)
+  await expect(page.locator('.app')).toHaveAttribute('data-scope', 'scene')
 
   // 有标签栏的页面上，Tab 是外壳的「切标签页」键（样机口径：它被消费，不还给浏览器）
   await page.keyboard.press('Tab')
@@ -84,6 +91,8 @@ test('纯键盘：音效询问（左右选择 + 回车确认）与外壳软键�
 
   // 焦点在真按钮上时按回车 → 浏览器原生激活（手柄层不拦截、不重复触发）
   await page.keyboard.press('Enter')
+  await expect(page.locator('[data-testid="softkey-sound"]')).toHaveText(/ON/)
+  await page.keyboard.press('Enter')
   await expect(page.locator('[data-testid="softkey-sound"]')).toHaveText(/OFF/)
 
   const log = await readRecorder(page)
@@ -92,39 +101,39 @@ test('纯键盘：音效询问（左右选择 + 回车确认）与外壳软键�
   expect(log.mouse).toEqual([])
 })
 
-test('纯键盘：ESC 走「保持静音」这条分支', async ({ page }) => {
+test('纯键盘：ESC 关闭暂停菜单，默认音效保持 OFF', async ({ page }) => {
   await installRecorder(page)
   await page.goto('/')
   await booted(page)
 
-  await page.keyboard.press('ArrowDown')
-  await expect(page.locator('[data-testid="sound-prompt"]')).toBeVisible()
-
+  await page.keyboard.press('p')
+  await expect(page.locator('[data-testid="pause"]')).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(page.locator('[data-testid="sound-prompt"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="pause"]')).toHaveCount(0)
+  await expect(page.locator('.app')).toHaveAttribute('data-scope', 'scene')
   await expect(page.locator('[data-testid="softkey-sound"]')).toHaveText(/OFF/)
 
   expect((await readRecorder(page)).mouse).toEqual([])
 })
 
-test('纯键盘：模态作用域生效 —— 询问打开时按键不会穿透到外壳', async ({ page }) => {
+test('纯键盘：模态作用域生效 —— 暂停菜单打开时按键不会穿透到外壳', async ({ page }) => {
   await installRecorder(page)
   await page.goto('/')
   await booted(page)
 
-  // 用方向键开框，**故意不用 Enter**：首页的焦点正落在第一张卡上，Enter 会「既开框又进文章」
-  // （样机的两个监听器各自独立，同一个键两边都收得到 —— 这是照搬来的既有行为，不是本用例要验的东西），
-  // 而那次导航自带一次输入锁与一次作用域重置，会把「模态作用域」这件事搅在一起。
-  // 方向键只挪焦点、不导航，本用例要验的隔离性因此干净可判。
-  await page.keyboard.press('ArrowRight')
-  await expect(page.locator('[data-testid="sound-prompt"]')).toBeVisible()
-
-  // 询问框开着时，P 不该被外壳当成 START 处理（本轮外壳还没有菜单，但作用域必须已经隔离）
   await page.keyboard.press('p')
-  await expect(page.locator('[data-testid="sound-prompt"]')).toBeVisible()
+  await expect(page.locator('[data-testid="pause"]')).toBeVisible()
   await expect(page.locator('.app')).toHaveAttribute('data-scope', 'pause')
 
-  await page.keyboard.press('Escape')
+  // 菜单开着时，外壳的 Tab 切页必须让位：URL 不动、菜单还在
+  await page.keyboard.press('Tab')
+  await expect(page).toHaveURL(/\/$/)
+  await expect(page.locator('[data-testid="pause"]')).toBeVisible()
+  await expect(page.locator('.app')).toHaveAttribute('data-scope', 'pause')
+
+  // P 由菜单自己消费：关菜单而不是再叠一层
+  await page.keyboard.press('p')
+  await expect(page.locator('[data-testid="pause"]')).toHaveCount(0)
   await expect(page.locator('.app')).toHaveAttribute('data-scope', 'scene')
 })
 
@@ -159,8 +168,6 @@ test('纯键盘：Tab 进正文后按方向键，键盘不会失效（焦点必�
   // 焦点一掉出去，整块键盘当场失灵：Tab 进正文链接 → 按方向键 → 之后连 P 都打不开菜单。
   // 正确做法是收回到外壳根节点（`src/input/index.ts` 的 `focusShellRoot()`）。
   await installRecorder(page)
-  // 关掉首访的音效询问框：不然第一次按键会先被那个模态吃掉，P 就轮不到外壳
-  await page.addInitScript(() => localStorage.setItem('synthspark-icespark-sound-prompt', '1'))
   // FE-09：固定夹具文章（不探后端、无 skip）
   await page.goto(`/post/${FIXTURE_ARTICLE_KEY}`)
   await booted(page)

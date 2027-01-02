@@ -118,9 +118,6 @@ async function stubListApi(
   const listRequests: URL[] = []
   let failFirst = options.failFirst === true
 
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await page.route(/\/api\/(posts|groups|tags)\//, async (route) => {
     const request = route.request()
     if (request.method() !== 'GET') return route.fallback()
@@ -364,7 +361,6 @@ test('写作页文稿：>100 条按状态/group_id 服务端分页，加载更�
   const myRequests: URL[] = []
 
   await page.addInitScript((user) => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
     localStorage.setItem('synthspark-token', 'e2e-token')
     localStorage.setItem('synthspark-icespark-user', JSON.stringify(user))
   }, USER)

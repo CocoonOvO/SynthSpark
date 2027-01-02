@@ -100,9 +100,6 @@ async function cardSignature(page: Page, index: number): Promise<Record<string, 
 }
 
 test('无 hover：卡片「被划过」的视觉与「被键盘选中」的视觉逐项相同', async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   // FE-09：列表用固定夹具（8 张卡），不再等真实库数据、也不再在文章太少时 skip
   await stubFixtureApi(page)
   await page.goto('/posts')

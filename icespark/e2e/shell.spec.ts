@@ -21,11 +21,8 @@ import { booted } from './helpers'
  *        └── .deck-footer    站点小字（版权 · 口号 · 备案），与外框绑定 → 404 也在
  */
 
-/** 每次测试都跳过首次音效询问：本门验外壳，别让模态盖住画面；内容接口一律走固定夹具（FE-09） */
+/** 内容接口一律走固定夹具（FE-09） */
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await stubFixtureApi(page)
 })
 
@@ -246,7 +243,6 @@ test('ESC 在每一页都能起暂停菜单（不再有个别页面把它吃掉�
 test('底条常驻：屏幕不高、正文又长时，键位/翻页条仍在下沿可见', async ({ page }) => {
   // 用户反馈过：这条提示排在正文最后，屏幕不够高就看不见。
   // 现在它挂 `.sticky-foot`（全局一条规则），滚动时贴住屏幕下沿。
-  await page.addInitScript(() => localStorage.setItem('synthspark-icespark-sound-prompt', '1'))
   await page.setViewportSize({ width: 1100, height: 520 })
 
   for (const [path, sel, ready] of [

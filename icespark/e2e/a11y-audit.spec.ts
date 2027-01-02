@@ -29,9 +29,6 @@ import { FIXTURE_ARTICLE_KEY, FIXTURE_USER, stubFixtureApi } from './fixtures'
 test.setTimeout(180_000)
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await stubFixtureApi(page)
 })
 
@@ -117,9 +114,6 @@ test('a11y 收口：登录态页面与三个外壳模态也只有清单里的已
   // `authMe: 'unauth'` 的夹具：外壳 `bootstrapAuth()` 拿到 401 会按真实口径登出并清缓存，
   // 之后按 P → 点账号行才会打开登录弹窗。
   const anon = await page.context().newPage()
-  await anon.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await stubFixtureApi(anon, { authMe: 'unauth' })
   await anon.goto('/')
   await expect

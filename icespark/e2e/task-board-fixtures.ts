@@ -380,7 +380,6 @@ export async function stubTaskBoard(
 
   await page.addInitScript(
     (payload) => {
-      localStorage.setItem('synthspark-icespark-sound-prompt', '1')
       if (payload.token) localStorage.setItem('synthspark-token', 'e2e-token')
       if (payload.user) {
         localStorage.setItem('synthspark-icespark-user', JSON.stringify(payload.user))

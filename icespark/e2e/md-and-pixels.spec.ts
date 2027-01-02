@@ -158,10 +158,6 @@ async function stubIcesparkApi(page: Page, options: { content?: string } = {}): 
 }
 
 test.beforeEach(async ({ page }) => {
-  // 关掉首访的「要不要开音效」询问框：它不是本文件要验的东西，却会挡在每次交互前面
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await stubIcesparkApi(page)
 })
 

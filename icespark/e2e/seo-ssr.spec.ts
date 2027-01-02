@@ -378,7 +378,6 @@ test('水合后登录态恢复与交互照常：只重读 auth/me + likes/status
     html: post.html,
     contextOptions: {},
     initScript: () => {
-      localStorage.setItem('synthspark-icespark-sound-prompt', '1')
       localStorage.setItem('synthspark-token', 'e2e-token')
       localStorage.setItem('synthspark-icespark-user', JSON.stringify({ username: 'e2e_writer', display_name: '测试用户', is_superuser: false }))
     },
@@ -423,6 +422,110 @@ test('水合后登录态恢复与交互照常：只重读 auth/me + likes/status
     await expectCleanPage(page, run.console, run.pageErrors)
   } finally {
     await context.close()
+  }
+})
+
+test('水合页首访：无首手势弹层，首点文章链接正常跳转并加载正文，默认静音', async ({ browser }) => {
+  const baseURL = currentBase()
+  const fixtures = await getSsrFixtures(baseURL)
+  const posts = fixtures.byPage.posts
+  const run = await openDocument(browser, baseURL, {
+    route: posts.route,
+    html: posts.html,
+    contextOptions: {},
+    initScript: () => {
+      localStorage.removeItem('synthspark-icespark-sound')
+      localStorage.removeItem('synthspark-icespark-sound-prompt')
+      ;(window as unknown as { __firstGestureSpa: string }).__firstGestureSpa = 'kept'
+    },
+  })
+  const { context, page } = run
+  try {
+    await page.waitForFunction(
+      () => document.documentElement.getAttribute('data-hydration-done') === '1',
+      null,
+      { timeout: 15000 },
+    )
+
+    // 水合后的首访第一下点击：链接必须正常跳到文章页并加载出正文，且是 SPA 跳转（不整页刷新）
+    const link = page.locator('[data-testid="post-card"] .post-link').first()
+    await expect(link).toBeVisible()
+    await link.click()
+    await page.waitForURL((url) => url.pathname === SSR_POST_ROUTE)
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { __firstGestureSpa?: string }).__firstGestureSpa,
+      ),
+    ).toBe('kept')
+    await expect(page.locator('.doc-title')).toHaveText(API_FALLBACK.postTitle)
+
+    // 首访没有任何首手势弹层：旧询问的 testid 与遮罩都不存在；默认静音、作用域留在 scene
+    await expect(page.locator('[data-testid="sound-prompt"]')).toHaveCount(0)
+    await expect(page.locator('.prompt-mask')).toHaveCount(0)
+    await expect(page.locator('.app')).toHaveAttribute('data-scope', 'scene')
+    await expect(page.locator('[data-testid="softkey-sound"]')).toHaveText(/OFF/)
+    expect(await page.evaluate(() => localStorage.getItem('synthspark-icespark-sound'))).toBeNull()
+    expect(
+      await page.evaluate(() => localStorage.getItem('synthspark-icespark-sound-prompt')),
+    ).toBeNull()
+
+    // 水合页照常可交互：作者链接 → 用户页
+    await page.locator('.article a[href="/user/alice"]').click()
+    await page.waitForURL(/\/user\/alice/)
+    await expect(page.locator('.profile-name')).toHaveText(API_FALLBACK.userName)
+    await expect(page.locator('[data-testid="sound-prompt"]')).toHaveCount(0)
+    await expectCleanPage(page, run.console, run.pageErrors)
+  } finally {
+    await context.close()
+  }
+})
+
+test('水合页首访：首页 / 用户页 / 文章页首点站内链接正常跳转且无弹层', async ({ browser }) => {
+  const baseURL = currentBase()
+  const fixtures = await getSsrFixtures(baseURL)
+  const entries = [
+    { page: 'home' as const, click: '.post-link', target: /^\/post\//, marker: '.doc-title' },
+    { page: 'user' as const, click: '.post-link', target: /^\/post\//, marker: '.doc-title' },
+    {
+      page: 'post' as const,
+      click: '.article a[href="/user/alice"]',
+      target: /^\/user\/alice$/,
+      marker: '.profile-name',
+    },
+  ]
+
+  for (const entry of entries) {
+    const fixture = fixtures.byPage[entry.page]
+    const run = await openDocument(browser, baseURL, {
+      route: fixture.route,
+      html: fixture.html,
+      contextOptions: {},
+      initScript: () => {
+        localStorage.removeItem('synthspark-icespark-sound')
+        localStorage.removeItem('synthspark-icespark-sound-prompt')
+      },
+    })
+    const { context, page } = run
+    try {
+      await page.waitForFunction(
+        () => document.documentElement.getAttribute('data-hydration-done') === '1',
+        null,
+        { timeout: 15000 },
+      )
+      const target = page.locator(entry.click).first()
+      await expect(target, `${entry.page} 应有可点链接`).toBeVisible()
+      await target.click()
+      await page.waitForURL((url) => entry.target.test(url.pathname))
+      await expect(page.locator(entry.marker)).toBeVisible()
+      await expect(page.locator('[data-testid="sound-prompt"]')).toHaveCount(0)
+      await expect(page.locator('.prompt-mask')).toHaveCount(0)
+      await expect(page.locator('.app')).toHaveAttribute('data-scope', 'scene')
+      await expect(page.locator('[data-testid="softkey-sound"]')).toHaveText(/OFF/)
+      expect(await page.evaluate(() => localStorage.getItem('synthspark-icespark-sound'))).toBeNull()
+      await expectCleanPage(page, run.console, run.pageErrors)
+    } finally {
+      await context.close()
+    }
   }
 })
 
@@ -750,9 +853,6 @@ test('普通入口（无标记 index.html）行为不变：播放 boot、全量�
     }
   })
   try {
-    await page.addInitScript(() =>
-      localStorage.setItem('synthspark-icespark-sound-prompt', '1'),
-    )
     await installApiStubs(page)
     await page.goto(`${baseURL}/`, { waitUntil: 'domcontentloaded' })
     await expect(page.locator('.boot')).toBeVisible()

@@ -2,13 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import {
-  markSoundPromptShown,
-  motionEnabled,
-  setSound,
-  soundEnabled,
-  soundPromptShown,
-} from '@/config/prefs'
+import { motionEnabled, setSound, soundEnabled } from '@/config/prefs'
 import { mountInput } from '@/input'
 import { onPad } from '@/input/pad'
 import { activeScope, focusZone, inputLocked, pageModalOpen, setScope } from '@/input/scopes'
@@ -23,7 +17,6 @@ import { playSfx, previewSfx } from '@/input/sfx'
 import BootScreen from '@/machine/BootScreen.vue'
 import LoginDialog from '@/machine/LoginDialog.vue'
 import PauseMenu from '@/machine/PauseMenu.vue'
-import SoundPrompt from '@/machine/SoundPrompt.vue'
 import TabBar from '@/machine/TabBar.vue'
 import { booting, preRendered } from '@/scene/boot'
 import { canGoBack, canGoForward, goBack, goForward } from '@/scene/nav'
@@ -47,7 +40,7 @@ import { SCALE } from '@/styles/tokens'
  *   ├── .screen             ← 唯一的画面：3px 像素外框 + CRT 质感
  *   │   ├── .screen-inner   ← 路由出口（滚动容器）
  *   │   ├── .trans          ← 整屏像素转场遮罩
- *   │   └── 模态层          ← 音效询问 / 日后暂停菜单
+ *   │   └── 模态层          ← 暂停菜单 / 登录框
  *   └── .deck               ← 屏幕下沿：场景指示 · 软按键 · 数据源 · 必要小字
  *
  * 两条曾经走偏、现已定死的口径：
@@ -64,9 +57,6 @@ const root = ref<HTMLElement | null>(null)
 
 /** 屏幕内层滚动容器：场景里滚正文要用（方向键不能靠全局劫持解决） */
 const screenInner = ref<HTMLElement | null>(null)
-
-/** 音效询问是否打开 */
-const promptOpen = ref(false)
 
 /**
  * 登录弹窗（外壳级模态）。
@@ -224,23 +214,6 @@ watch(
   { immediate: true },
 )
 
-/**
- * 首次用户手势 → 询问音效。
- *
- * 为什么要等手势：浏览器要求音频必须由用户手势启动；而且一进站就出声是打扰。
- * 为什么用一次性监听而不是挂在输入层：输入层只认它认得的按键，
- * 而「第一次交互」可能是鼠标点空白处 —— 那也是手势，也该问。
- */
-function askSoundOnce(): void {
-  if (soundPromptShown.value || promptOpen.value) return
-  markSoundPromptShown()
-  promptOpen.value = true
-}
-
-function onFirstGesture(): void {
-  askSoundOnce()
-}
-
 /** 关菜单（点继续 / ESC / 点击菜单外走的是同一条路）：顺手清掉一次性提示 */
 function closeMenu(): void {
   pauseOpen.value = false
@@ -317,8 +290,8 @@ function toggleSound(): void {
 
 /** 软键：呼出暂停菜单（与 P 键同一条路径） */
 function togglePause(): void {
-  // 登录框开着时不叠菜单（与音效询问同一条规矩）
-  if (promptOpen.value || loginOpen.value) return
+  // 登录框开着时不叠菜单（屏幕上任何时刻只允许一个模态）
+  if (loginOpen.value) return
   if (pauseOpen.value) closeMenu()
   else {
     pauseOpen.value = true
@@ -334,9 +307,6 @@ function togglePause(): void {
  * 这一段与样机 `App.vue` 的 `offGlobal` 逐条对齐（Tab 切标签页 / Esc 呼出菜单 / Q·E 前进后退）。
  */
 const offGlobal = onPad((action, consumed) => {
-  // 音效询问框开着时，整块键盘归它所有（它是 pause 作用域，正常情况已消费）
-  if (promptOpen.value) return true
-
   /** 模态（暂停菜单 / 对话框 / **页面自己的确认框**）打开时，导航类全局键一律不生效 */
   const inModal = activeScope.value !== 'scene' || pauseOpen.value || pageModalOpen.value
 
@@ -384,8 +354,8 @@ const offGlobal = onPad((action, consumed) => {
  */
 const offStart = onPad((action, consumed) => {
   if (consumed || action !== 'start') return false
-  // 音效询问 / 登录框 / 页面自己的确认框开着时，P 不该再叠一个菜单上来（吞掉，不穿透）
-  if (promptOpen.value || loginOpen.value || pageModalOpen.value) return true
+  // 登录框 / 页面自己的确认框开着时，P 不该再叠一个菜单上来（吞掉，不穿透）
+  if (loginOpen.value || pageModalOpen.value) return true
   togglePause()
   return true
 }, 'any')
@@ -393,12 +363,12 @@ const offStart = onPad((action, consumed) => {
 /**
  * 模态作用域收口（外壳负责，P3 收尾新增）。
  *
- * 三个外壳级模态（音效询问 / 暂停菜单 / 登录框）各自在挂载时 `setScope('pause')`，
+ * 两个外壳级模态（暂停菜单 / 登录框）各自在挂载时 `setScope('pause')`，
  * 但「一个卸载、另一个挂载」发生在同一次 patch 里：后者的挂载先跑、前者的还原闭包后跑，
  * 结果把新模态的作用域一起还原成 `scene`（实测：菜单 → 登录框时 `data-scope` 变 scene，
  * 按键穿透到背后场景，按 ESC 甚至会在登录框后面又开出一个菜单）。
  *
- * 修法不是去改四个模态组件，而是让外壳按「谁在台上」重新收口一次：
+ * 修法不是去改模态组件，而是让外壳按「谁在台上」重新收口一次：
  * `flush: 'post'` 保证它跑在本次 patch（含卸载还原）之后。
  *
  * **P5 补的一味药：`viewKey` 也进观察名单。** 路由守卫那一条路（未登录深链接进需鉴权页
@@ -409,12 +379,12 @@ const offStart = onPad((action, consumed) => {
  * 把导航本身也纳入观察：**导航结束后再收口一次**，无论谁先谁后，最后一句都是对的。
  */
 watch(
-  [pauseOpen, promptOpen, loginOpen, viewKey],
-  ([menu, prompt, login]) => {
+  [pauseOpen, loginOpen, viewKey],
+  ([menu, login]) => {
     // 再等一个 tick 才写：模态组件的挂载/卸载**不是**同一时刻——实测「菜单 → 登录框」
     // 时登录框的 setup 先跑、post 队列随后、菜单的 onUnmounted 反而最后跑，
     // 它那句还原会把这边的收口再盖掉。等这一轮 patch 彻底结束再写，才是最后一句。
-    void nextTick(() => setScope(menu || prompt || login ? 'pause' : 'scene'))
+    void nextTick(() => setScope(menu || login ? 'pause' : 'scene'))
   },
   { flush: 'post' },
 )
@@ -436,10 +406,6 @@ onMounted(() => {
   void avatars.load()
 
   if (root.value) detachInput = mountInput(root.value)
-
-  // 一次性手势监听：两条路径（键盘 / 鼠标）都可能先发生
-  root.value?.addEventListener('keydown', onFirstGesture)
-  root.value?.addEventListener('pointerdown', onFirstGesture)
 })
 
 onUnmounted(() => {
@@ -447,8 +413,6 @@ onUnmounted(() => {
   offGlobal()
   offStart()
   detachInput?.()
-  root.value?.removeEventListener('keydown', onFirstGesture)
-  root.value?.removeEventListener('pointerdown', onFirstGesture)
 })
 </script>
 
@@ -499,9 +463,6 @@ onUnmounted(() => {
 
       <!-- 登录弹窗：外壳级模态，与菜单互斥（不叠在一起） -->
       <LoginDialog v-if="loginOpen" :notice="loginNotice" @close="closeLogin" @ok="onLoginOk" />
-
-      <!-- 音效首次询问：键鼠双路径的模态 -->
-      <SoundPrompt v-if="promptOpen" @close="promptOpen = false" />
     </div>
 
     <!-- 屏幕下沿：软按键条。既是提示，也是可点的控件（鼠标路径） -->

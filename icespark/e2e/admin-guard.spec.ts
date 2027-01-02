@@ -18,9 +18,6 @@ import { booted } from './helpers'
 
 /** 未登录：真后端不参与，`bootstrapAuth` 的校验直接给 401 */
 async function anonymous(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({ status: 401, contentType: 'application/json', body: '{"detail":"无效"}' }),
   )
@@ -34,7 +31,6 @@ async function loggedIn(page: Page, isSuperuser: boolean): Promise<void> {
     is_superuser: isSuperuser,
   }
   await page.addInitScript((u) => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
     localStorage.setItem('synthspark-token', 'e2e-token')
     localStorage.setItem('synthspark-icespark-user', JSON.stringify(u))
   }, user)

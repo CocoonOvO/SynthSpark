@@ -24,7 +24,6 @@ import { booted } from './helpers'
  */
 test('转场锁输入：锁定窗口内 Tab 被吞且不挪动原生焦点，锁一定会释放', async ({ page }) => {
   await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
     const store = window as unknown as {
       __keys: {
         key: string

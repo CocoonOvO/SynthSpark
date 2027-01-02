@@ -85,7 +85,6 @@ async function loggedIn(page: Page, isSuperuser: boolean): Promise<void> {
     is_superuser: isSuperuser,
   }
   await page.addInitScript((u) => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
     localStorage.setItem('synthspark-token', 'e2e-token')
     localStorage.setItem('synthspark-icespark-user', JSON.stringify(u))
   }, user)
@@ -123,13 +122,6 @@ async function stubTwoPages(page: Page): Promise<string[]> {
   })
   return urls
 }
-
-test.beforeEach(async ({ page }) => {
-  // 首次按键会被音效询问框吃掉（与其它 spec 同一手法），用例里预置成「问过了」
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
-})
 
 test('超管深链接打开：操作人 / 动作 / 时间原样渲染，方向键与 Q / ESC 都归外壳', async ({
   page,

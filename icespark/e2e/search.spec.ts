@@ -81,9 +81,6 @@ function postHit(over: Record<string, unknown> = {}) {
 }
 
 async function stubShell(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await page.route('**/api/site-config', (route) => json(route, 200, {}))
   await page.route('**/site.config.json', (route) => json(route, 200, {}))
   await page.route(/\/api\/services\/avatar\//, (route) => json(route, 404, { detail: 'Not Found' }))

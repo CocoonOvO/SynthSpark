@@ -18,8 +18,7 @@ import { booted, press } from './helpers'
  * 三条自我约束与同目录既有 spec 同源（`write.spec.ts` / `list-paging.spec.ts` 的文件头把理由写全了）：
  *
  * 1. **不依赖真账号**：本文件只走公开页（`/`、`/posts`、`/links`），不需要登录态，
- *    因此 `addInitScript` 只写 `synthspark-icespark-sound-prompt=1`（不让音效询问框弹出来抢焦点），
- *    不写假令牌 —— 没有令牌，外壳挂载时的 `bootstrapAuth()` 不会打 `/api/auth/me`，也就没有 401。
+ *    因此不写假令牌 —— 没有令牌，外壳挂载时的 `bootstrapAuth()` 不会打 `/api/auth/me`，也就没有 401。
  * 2. **不依赖后端有数据**：文章 / 分组 / 标签 / 统计 / 外链全部用夹具（见下）。
  * 3. **开机自检先让位**：每次 `goto` 之后 `await booted(page)`，否则第一下按键会被自检吃掉。
  *
@@ -173,8 +172,6 @@ async function stubApi(page: Page, options: StubOptions = {}): Promise<void> {
   const tags = options.tags ?? TAGS
 
   await page.addInitScript(() => {
-    // 音效询问框不弹（它是外壳级模态，会和这一页的按键路径抢焦点）
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
     // 每页 6 条：六篇正好一页三行，栅格下标不会被分页截断
     localStorage.setItem('synthspark-icespark-page-size', '6')
   })

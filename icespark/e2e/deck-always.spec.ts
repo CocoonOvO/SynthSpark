@@ -26,7 +26,6 @@ test.setTimeout(120_000)
 async function superuser(page: Page): Promise<void> {
   const user = { username: 'e2e_boss', display_name: '测试超管', is_superuser: true }
   await page.addInitScript((u) => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
     localStorage.setItem('synthspark-token', 'e2e-token')
     localStorage.setItem('synthspark-icespark-user', JSON.stringify(u))
   }, user)
@@ -55,9 +54,6 @@ async function deckReading(page: Page): Promise<{ text: string; leftOfKeys: bool
 }
 
 test('底栏小字：开机自检那一格就已经在（自检不是路由，最容易漏）', async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await stubFixtureApi(page)
   await page.goto('/')
   // **不等** booted：自检那一格只有 1.5 秒，这里要的就是它正在播的时候

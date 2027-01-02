@@ -24,16 +24,10 @@ test.describe.configure({ mode: 'parallel' })
 
 // FE-09：产物门也统一走固定夹具 —— 不再依赖真实后端/库数据；各用例里后注册的更具体 route 会覆盖它
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await stubFixtureApi(page)
 })
 
 test('产物：自检播完落主页，外壳三段与底栏小字都在', async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(String(error)))
   page.on('console', (message) => {
@@ -84,9 +78,6 @@ test('产物：跑的是打包产物 —— 没有 /src/ 或 @vite 请求，入�
 })
 
 test('产物：真 URL 与 SPA 回退 —— 深链接直达、未知路径落 404 皮肤', async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
 
   // 深链接：刷新式直达（回退必须由服务端把 index.html 交回来）
   await page.goto('/about')
@@ -102,9 +93,6 @@ test('产物：真 URL 与 SPA 回退 —— 深链接直达、未知路径落 4
 })
 
 test('产物：切页 / 菜单 / 转场在产物里照常', async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await page.goto('/')
   await expect(page.locator('.app')).not.toHaveAttribute('data-scene', 'boot')
 
@@ -141,9 +129,6 @@ test('产物：/api 由 preview 代理接管，不被 SPA 回退成 index.html',
 test('产物：设计系统的像素事实在打包产物里同样成立（样式源序变了也不会静默失效）', async ({
   page,
 }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   // 这一条只看 CSS，注册更具体的 posts/comments/groups/tags 桩保证一定有卡（覆盖 beforeEach 的默认夹具）
   await page.route(/\/api\/(posts|comments)\//, (route) => {
     const pathname = new URL(route.request().url()).pathname
@@ -240,9 +225,6 @@ test('产物：设计系统的像素事实在打包产物里同样成立（样�
  *     屏幕内的对比度目前只能靠 `palette.spec.ts` 的 token 对照 + 人工看。
  */
 test('产物：axe 扫描在打包产物上也只有清单里的已知违规', async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   // 打桩内容：产物侧只验「结构 + 样式」的无障碍事实，不依赖真库有没有文章
   const post = {
     id: '11111111-2222-3333-4444-555555555555',

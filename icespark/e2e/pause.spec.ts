@@ -12,12 +12,6 @@ import { booted } from './helpers'
  * 覆盖：鼠标与键盘两条路径都能开、能选行、能改值、能关；子弹窗开着时一次按键不走两层。
  */
 
-test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
-})
-
 test('键盘：P 呼出菜单 → ↑↓ 选行 → ENTER 进设置 → ←→ 改值 → ESC 逐层退回', async ({ page }) => {
   await page.goto('/')
   await booted(page)
@@ -307,9 +301,6 @@ test('提示行不闪：红字提示是常亮的（样机挂过 blink，用户�
   // P6 落地后那一行改成真跳转了，提示源随之换成这条不依赖后端数据的路径。
   // 顺带的好处：它**不改动任何状态**（行数、焦点、登录态都原地不动），
   // 下面的光标断言因此还能在同一个菜单上量。
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
 
   await page.goto('/')
   await booted(page)

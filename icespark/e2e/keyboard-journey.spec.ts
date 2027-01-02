@@ -163,8 +163,6 @@ async function stubApi(page: Page): Promise<{ requests: string[] }> {
   const requests: string[] = []
 
   await page.addInitScript((u) => {
-    // 音效询问框不弹（它是外壳级模态，会和这一页的按键路径抢焦点）
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
     // 每页 6 条：列表页要「焦点跑出屏幕」就必须让卡片超出一屏
     localStorage.setItem('synthspark-icespark-page-size', '6')
     localStorage.setItem('synthspark-token', 'e2e-token')

@@ -51,7 +51,7 @@ export interface Palette {
   vignette: string
   glowSoft: string
   frameDot: string
-  /** 遮罩：默认（音效询问） */
+  /** 遮罩：默认档（样机基准 0.30） */
   veil: string
   /** 遮罩：更淡一档（暂停菜单，样机 0.28） */
   veilSoft: string

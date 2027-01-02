@@ -33,12 +33,6 @@ async function stubProfile(
   })
 }
 
-test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
-})
-
 test('用户档案：深链接直接打开，用户卡 / 统计 / 文章列表 / 底栏都在', async ({ page }) => {
   await stubProfile(page)
 

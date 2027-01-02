@@ -21,27 +21,31 @@ async function installRecorder(page: import('@playwright/test').Page): Promise<v
   })
 }
 
-test('纯鼠标：划过共享焦点（静音）→ 点击确认 → 外壳软键也能点', async ({ page }) => {
+test('纯鼠标：划过共享焦点（静音）→ 暂停菜单改音效 → 外壳软键也能点', async ({ page }) => {
   await installRecorder(page)
   await page.goto('/')
   await booted(page)
 
-  // 第一下手势发生在底栏的场景指示上（不可聚焦元素 → 焦点交回外壳根节点，按键才接得到）
-  await page.click('[data-testid="deck-scene"]')
-  await expect(page.locator('[data-testid="sound-prompt"]')).toBeVisible()
-
-  // 划过另一项：焦点跟着鼠标走，仍是同一套焦点视觉
-  await page.hover('[data-testid="prompt-off"]')
-  await expect(page.locator('[data-testid="prompt-off"]')).toHaveClass(/is-focused/)
-  await expect(page.locator('[data-testid="prompt-on"]')).not.toHaveClass(/is-focused/)
-
-  await page.hover('[data-testid="prompt-on"]')
-  await expect(page.locator('[data-testid="prompt-on"]')).toHaveClass(/is-focused/)
-
-  // 点「开启音效」：模态关闭，软键变 ON
-  await page.click('[data-testid="prompt-on"]')
+  // 首访没有任何自动弹层：鼠标第一下就能落在页面上
   await expect(page.locator('[data-testid="sound-prompt"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="softkey-sound"]')).toHaveText(/OFF/)
+
+  // 划过首页卡片：焦点跟着鼠标走，仍是同一套焦点视觉
+  await page.hover('[data-testid="home-post-0"]')
+  await expect(page.locator('[data-testid="home-post-0"]')).toHaveClass(/is-focused/)
+
+  // 点菜单软键打开暂停菜单（模态样本）：划过音效行、点 ON 分段直接改值
+  await page.click('[data-testid="softkey-menu"]')
+  await expect(page.locator('[data-testid="pause"]')).toBeVisible()
+  await page.hover('[data-testid="pause-sound"]')
+  await expect(page.locator('[data-testid="pause-sound"]')).toHaveClass(/is-focused/)
+  await page.click('[data-testid="pause-sound"] [data-seg="on"]')
+  await expect(page.locator('[data-testid="pause-sound"] [data-seg="on"]')).toHaveClass(/on/)
   await expect(page.locator('[data-testid="softkey-sound"]')).toHaveText(/ON/)
+
+  // 点「继续」关菜单
+  await page.click('[data-testid="pause-resume"]')
+  await expect(page.locator('[data-testid="pause"]')).toHaveCount(0)
 
   // 软键本身也是可点的控件：连点两次，状态来回切
   await page.click('[data-testid="softkey-sound"]')

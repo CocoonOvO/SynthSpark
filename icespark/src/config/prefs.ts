@@ -15,7 +15,6 @@ import { hasLocalStorage } from '@/utils/storage'
 
 const NS = 'synthspark-icespark'
 const KEY_SOUND = `${NS}-sound`
-const KEY_SOUND_PROMPT = `${NS}-sound-prompt`
 const KEY_PAGE_SIZE = `${NS}-page-size`
 const KEY_MOTION = `${NS}-motion`
 
@@ -54,11 +53,8 @@ function clampPageSize(value: number): number {
   return (PAGE_SIZE_OPTIONS as readonly number[]).includes(value) ? value : 4
 }
 
-/** 音效开关，默认关闭（首次交互时询问，见外壳的音效询问） */
+/** 音效开关，默认关闭（静音）；由用户在暂停菜单 / 设置里手动开启 */
 export const soundEnabled = ref<boolean>(readStorage(KEY_SOUND) === '1')
-
-/** 首次音效询问是否已经问过 */
-export const soundPromptShown = ref<boolean>(readStorage(KEY_SOUND_PROMPT) === '1')
 
 /** 列表每页条数，默认 4 */
 export const pageSize = ref<number>(clampPageSize(Number(readStorage(KEY_PAGE_SIZE) ?? 4)))
@@ -76,11 +72,6 @@ export function setPageSize(size: number): void {
 
 export function setMotion(enabled: boolean): void {
   motionEnabled.value = enabled
-}
-
-export function markSoundPromptShown(): void {
-  soundPromptShown.value = true
-  writeStorage(KEY_SOUND_PROMPT, '1')
 }
 
 // 持久化：值一变就落盘

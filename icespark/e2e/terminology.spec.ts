@@ -42,9 +42,6 @@ const GAME_TERMS = [
 ]
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   // FE-09：固定夹具（文章 / 分组 / 标签 / 站点配置 / 外链），不再探真实后端
   await stubFixtureApi(page)
 })

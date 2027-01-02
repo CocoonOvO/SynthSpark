@@ -7,7 +7,7 @@ import { stubTaskBoard } from './task-board-fixtures'
  * **逐页的纯键盘门** —— 与 `parity-pages.spec.ts`（逐页纯鼠标）对称的另一半。
  *
  * 目标是同一句硬要求：「**单独用鼠标或单独用键盘都能完成全部交互**」。
- * `parity-keyboard.spec.ts` 守的是外壳（音效询问、软键、Tab 交还浏览器、文章页 TAB 顺序），
+ * `parity-keyboard.spec.ts` 守的是外壳（暂停菜单、软键、Tab 交还浏览器、文章页 TAB 顺序），
  * 各页 spec 里的键盘用例也很多，但**没有一处逐页证明过「这一整段旅程里一次指针事件都没发生」**——
  * 而两者的入口本来就不同（原生 click vs 手柄层 `PadAction`），键盘路径还独有几条：
  * 按键被 `preventDefault` 吞掉、`inputLocked` 期间只放行 START、`focusZone === 'tabs'` 时
@@ -72,9 +72,6 @@ const GROUPS = [
 
 /** 公开内容页的夹具（首页 / 列表 / 详情） */
 async function stubContent(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await page.route(/\/api\/(groups|posts|tags|comments|likes)(?:\/|$)/, (route) => {
     if (route.request().method() !== 'GET') return route.fallback()
     const path = new URL(route.request().url()).pathname
@@ -341,9 +338,6 @@ test('纯键盘：搜索页键盘输入关键词并筛选，Tab 到结果回车�
 
 test('纯键盘：关联页方向键选卡 + 回车进站内页（零指针事件）', async ({ page }) => {
   await installPointerRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   // 两张站内卡，指向不同标签页 —— 这样「→ 移动」与「回车激活的是哪一张」都能验出来
   await page.route(/\/api\/links\//, (route) =>
     route.fulfill({
@@ -391,9 +385,6 @@ test('纯键盘：关联页方向键选卡 + 回车进站内页（零指针事�
 
 test('纯键盘：个人页改昵称并保存（Tab 进表单、打字、Tab 到保存、回车）', async ({ page }) => {
   await installPointerRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await superuser(page)
   const user = {
     id: 'e2e-id',
@@ -452,9 +443,6 @@ test('纯键盘：个人页改昵称并保存（Tab 进表单、打字、Tab 到
 
 test('纯键盘：外链管理页 ↓ 到卡片、回车编辑、Tab 到保存并回车（真发 PUT）', async ({ page }) => {
   await installPointerRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await superuser(page)
   const link = {
     id: 'l-1',
@@ -509,9 +497,6 @@ test('纯键盘：站点设置页 ↓/ENTER 换段、Tab 进字段改一处、Ta
   page,
 }) => {
   await installPointerRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await superuser(page)
 
   const puts: Record<string, unknown>[] = []
@@ -585,9 +570,6 @@ test('纯键盘：站点设置页 ↓/ENTER 换段、Tab 进字段改一处、Ta
 
 test('纯键盘：写作页打字 + Ctrl/⌘+S 存草稿（Tab 进正文、组合键真发 POST）', async ({ page }) => {
   await installPointerRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await author(page)
 
   const writes: { method: string; body: string }[] = []
@@ -649,9 +631,6 @@ test('纯键盘：写作页打字 + Ctrl/⌘+S 存草稿（Tab 进正文、组�
 
 test('纯键盘：404 皮肤方向键选动作 + 回车离开这一页（零指针事件）', async ({ page }) => {
   await installPointerRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
 
   await page.goto('/nope-404')
   await booted(page)
@@ -673,9 +652,6 @@ test('纯键盘：404 皮肤方向键选动作 + 回车离开这一页（零指�
 
 test('纯键盘：审计页 PgDn / PgUp 翻页，翻完行光标还在（零指针事件）', async ({ page }) => {
   await installPointerRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await superuser(page)
   await stubAuditLogs(page)
 
@@ -722,9 +698,6 @@ test('纯键盘：任务板方向键选任务、回车看详情并 ESC 退出（
 
 test('纯键盘：公开用户页回车进作者的文章（零指针事件）', async ({ page }) => {
   await installPointerRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await stubAuthorPage(page)
 
   await page.goto('/user/e2e_writer')
@@ -743,9 +716,6 @@ test('纯键盘：关于页 F 把光标送进条目组 + 方向键 + 回车进�
   page,
 }) => {
   await installPointerRecorder(page)
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   // 与鼠标那条对称：三条条目，只有带 `link` 的两条可聚焦（没链接的是纯文本）
   await page.route('**/api/site-config', (route) =>
     route.fulfill({

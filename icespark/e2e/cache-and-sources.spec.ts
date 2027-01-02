@@ -70,9 +70,6 @@ function json(route: Route, status: number, body: unknown): Promise<void> {
 }
 
 async function stubShell(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
-  })
   await page.route('**/api/site-config', (route) => json(route, 200, {}))
   await page.route('**/site.config.json', (route) => json(route, 200, {}))
   await page.route(/\/api\/services\/avatar\//, (route) =>

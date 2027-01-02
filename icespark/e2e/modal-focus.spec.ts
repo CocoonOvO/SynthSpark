@@ -31,7 +31,6 @@ async function focusSpot(page: import('@playwright/test').Page) {
 }
 
 test('模态圈闭：暂停菜单开着时 Tab 被吞（焦点不动），但方向键仍能走菜单光标', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('synthspark-icespark-sound-prompt', '1'))
   await page.goto('/')
   await booted(page)
 
@@ -50,7 +49,6 @@ test('模态圈闭：暂停菜单开着时 Tab 被吞（焦点不动），但方
 })
 
 test('模态圈闭：登录框里 Tab / Shift+Tab 只在框内走，焦点落不到背景', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('synthspark-icespark-sound-prompt', '1'))
   await page.goto('/')
   await booted(page)
 
@@ -91,7 +89,6 @@ test('模态圈闭：登录框里 Tab / Shift+Tab 只在框内走，焦点落不
  * 循环原生焦点会出现两个光标，**原口径（Tab 被吞、方向键走光标）保持不变**。
  */
 test('模态圈闭：登录框里 Tab / Shift+Tab 都回绕，一条都别想卡死', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('synthspark-icespark-sound-prompt', '1'))
   await page.goto('/')
   await booted(page)
 

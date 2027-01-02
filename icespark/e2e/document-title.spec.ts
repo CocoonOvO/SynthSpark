@@ -28,7 +28,6 @@ async function expectTitle(page: Page, pageName: string): Promise<void> {
 }
 
 test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('synthspark-icespark-sound-prompt', '1'))
   await stubFixtureApi(page, { siteConfig: SITE_FIXTURE })
 })
 

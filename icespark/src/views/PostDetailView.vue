@@ -85,6 +85,7 @@ const SCROLL_STEP = 64
 const PAGE_STEP = 360
 
 const initialData = getInitialData()
+const hydratedPost = initialData?.page === 'post'
 const liked = ref(initialData?.likes?.is_liked ?? false)
 const heartPop = ref(false)
 const hearts = ref(initialData?.likes?.like_count ?? 0)
@@ -151,7 +152,7 @@ const chips = computed(() => {
 })
 
 onMounted(async () => {
-  if (consumeHydrated('post')) {
+  if (hydratedPost && consumeHydrated('post')) {
     if (!auth.isLoggedIn && readAnonymousLikeToken()) void refreshLikeStatus()
     return
   }

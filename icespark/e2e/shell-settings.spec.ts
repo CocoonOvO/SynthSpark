@@ -19,8 +19,7 @@ import { booted } from './helpers'
  * - 超管那三行（站点设置 / 外链管理 / 审计日志）由 `admin-guard.spec.ts` 与各自的 spec 负责，
  *   这里固定用非超管账号，免得两条用例抢同一份口径。
  *
- * 打桩照样机与兄弟 spec 的手法（§23.4）：`synthspark-icespark-sound-prompt=1` 挡掉首次手势的
- * 音效询问框；登录态写 `synthspark-token` + `synthspark-icespark-user` 两把键，
+ * 打桩照样机与兄弟 spec 的手法（§23.4）：登录态写 `synthspark-token` + `synthspark-icespark-user` 两把键，
  * **并且**把 `/api/auth/me` 打桩成同一个用户（外壳挂载时会 `bootstrapAuth()` 校验一次，
  * 不桩的话假令牌拿 401 → store 登出 → 菜单只剩 6 行）。
  */
@@ -71,8 +70,6 @@ async function stubAuth(page: Page, options: StubOptions = {}): Promise<Recorder
   }
 
   await page.addInitScript((u) => {
-    // 首次手势的音效询问框会吃掉点击（它是 pause 作用域的模态），先标记成「问过了」
-    localStorage.setItem('synthspark-icespark-sound-prompt', '1')
     if (!u) return
     localStorage.setItem('synthspark-token', 'e2e-token')
     localStorage.setItem('synthspark-icespark-user', JSON.stringify(u))
