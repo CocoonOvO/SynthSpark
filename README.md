@@ -410,6 +410,8 @@ cd frontend && npm run test:unit
 
 ```nginx
 # 仅无查询串才尝试预渲染文件；带查询串（?page= / ?group= / ?tag= 等）交给 SPA 回退
+# 注：nginx 默认 merge_slashes on，//post/x 会先规范化为 /post/x 再命中预渲染（内容正确、不越界）；
+#     如需严格拒绝 //（不规范化），在 server 块加 merge_slashes off;（可选，默认规范化安全）。
 map $args $prerender_page {
     default /__prerender_skip__;
     ""      $uri;                  # $uri 已解码：/post/中文-slug → post/中文-slug.html
@@ -492,7 +494,7 @@ server {
 }
 ```
 
-- **中文 slug**：预渲染文件名是 decoded 路径（如 `post/中文-slug.html`），nginx 的 `$uri` 已 percent-decode，`$prerender_page.html` 直接命中；不要在其中再手工解码/改写路径，保持 `autoindex off`（默认）。`/` 经 `index index.html` 命中预渲染首页。
+- **中文 slug**：预渲染文件名是 decoded 路径（如 `post/中文-slug.html`），nginx 的 `$uri` 已 percent-decode，`$prerender_page.html` 直接命中；不要在其中再手工解码/改写路径，保持 `autoindex off`（默认）。`/` 经 `index index.html` 命中预渲染首页。有效页面 URL 不带尾斜杠：`/posts/`、`/about/`、`/post/<slug>/`、`/user/<name>/` 均回退 SPA 正常；裸 `/post/`、`/user/` 因预渲染目录下存在同名子目录（`post/`、`user/`），`$uri` 以 `/` 结尾时按目录存在性匹配、可能 403（无目录页/autoindex），属示例规则下的预期边界。
 - **gzip/缓存建议**：`/assets/` 是带 hash 的构建产物，可 `immutable` 长缓存；`/fonts/` 文件名不带 hash，用中等缓存（示例 30 天）；预渲染 HTML 建议 `max-age=0, must-revalidate`（内容由后端扫描更新、无主动 purge，避免长缓存旧页）；`sitemap.xml`/`robots.txt` 可短缓存（示例 300 秒）；文本类资源开 gzip。
 - **CSP 注意**：预渲染 HTML 不含内联可执行脚本（交互脚本来自 `/assets/` 外部 module，含路由级 CSS `<link>` 与 `modulepreload`），但内嵌 `<script type="application/json" id="__ICESPARK_STATE__">` 水合状态数据（`<html data-hydration="1" data-prerender="1">`）。启用 CSP 时 `script-src` 需放行该内联数据脚本（被拦时水合检测为 `missing-state` 自动回退 SPA：页面仍可用但失去内嵌数据/0 请求收益）；若 SSR 输出含内联 `style` 属性（封面/头像等组件），`style-src` 需相应放行（或改用 hash）；另按实际放行 `img-src`（上传图/头像/`data:`）、`connect-src 'self'`、`font-src 'self'`。本仓库不内置 CSP，由部署方按安全策略配置。
 
