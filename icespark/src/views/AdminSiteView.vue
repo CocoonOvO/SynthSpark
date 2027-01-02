@@ -15,7 +15,7 @@
  *    别的段 —— 契约里站点配置是 `additionalProperties: true` 的自由结构，后端多给
  *    `site.defaultTheme`、管理员自己加的 `custom` 段，都得原样带回去。
  *
- * 2. **不是一个裸 JSON 大框**（任务口径）。页面按「段」编辑：左列是段列表（契约的五个
+ * 2. **不是一个裸 JSON 大框**（任务口径）。页面按「段」编辑：左列是段列表（契约的六个
  *    已知段在前，配置里多出来的段照样列出来），右边是当前段的编辑面板 ——
  *    段内**顶层字符串字段**给带中文标签的输入框（`站点名称` / `版权文字`…），
  *    数组与嵌套对象不拆成几十个格子，走这一段的 JSON 原文（`textarea`），
@@ -70,6 +70,7 @@ import { useStatusBar } from '@/scene/clock'
 import { useLongText } from '@/scene/longtext'
 import { canGoBack, goBack, goTab } from '@/scene/nav'
 import { scrollScreenTop } from '@/scene/screen'
+import { validateSeo } from '@/config/seo'
 import { deepMerge } from '@/config/site'
 import { useAuthStore } from '@/stores/auth'
 import { useSiteStore } from '@/stores/site'
@@ -80,8 +81,8 @@ const { clock, stop } = useStatusBar()
 
 // ── 段的展示口径 ──
 
-/** 契约里的五个已知段（顺序即页面上的顺序，架构 §23.2） */
-const KNOWN_SEGMENTS = ['site', 'navbar', 'footer', 'home', 'about'] as const
+/** 契约里的六个已知段（顺序即页面上的顺序，架构 §23.2；seo 为 SEO 段） */
+const KNOWN_SEGMENTS = ['site', 'navbar', 'footer', 'home', 'about', 'seo'] as const
 type KnownSegment = (typeof KNOWN_SEGMENTS)[number]
 
 /** 段名 → 中文名（管理员该一眼找到「页脚」，不必先认 english key） */
@@ -91,6 +92,7 @@ const SEGMENT_LABELS: Record<string, string> = {
   footer: '页脚',
   home: '首页文案',
   about: '关于页文案',
+  seo: 'SEO',
 }
 
 /**
@@ -124,6 +126,8 @@ const FIELD_LABELS: Record<string, string> = {
   'about.facts': '要点块',
   'about.body': '正文（markdown）',
   'about.techStack': '技术栈',
+  'seo.enabled': '启用 SEO',
+  'seo.siteUrl': '站点地址',
 }
 
 /** 长到这个份上的字符串不塞进单行输入框（正文 markdown 会变成一条横向滚动条） */
@@ -580,6 +584,55 @@ function moveFooterItem(index: number, delta: -1 | 1): void {
   writeFooter(rows)
 }
 
+const seoObj = computed<Record<string, unknown> | null>(() => {
+  const current = parsed.value.seo
+  const value = current?.ok ? current.value : null
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+})
+
+const seoValidation = computed(() => {
+  const current = parsed.value.seo
+  if (!current?.ok) return null
+  return validateSeo(current.value)
+})
+
+const seoIssues = computed(() => seoValidation.value?.issues ?? [])
+const seoIssuesText = computed(() => seoIssues.value.map((issue) => issue.message).join('；'))
+
+function seoIssue(field: 'segment' | 'enabled' | 'siteUrl'): string {
+  return seoIssues.value.find((issue) => issue.field === field)?.message ?? ''
+}
+
+const seoObjectIssue = computed(() => seoIssue('segment'))
+const seoEnabledIssue = computed(() => seoIssue('enabled'))
+const seoUrlIssue = computed(() => seoIssue('siteUrl'))
+const seoEnabled = computed(() => seoObj.value?.enabled === true)
+const seoUrl = computed(() =>
+  typeof seoObj.value?.siteUrl === 'string' ? (seoObj.value.siteUrl as string) : '',
+)
+
+function writeSeo(patch: { enabled?: boolean; siteUrl?: string }): void {
+  const obj = seoObj.value
+  if (!obj) return
+  const next: Record<string, unknown> = { ...obj }
+  if (patch.enabled !== undefined) next.enabled = patch.enabled
+  if (patch.siteUrl !== undefined) next.siteUrl = patch.siteUrl
+  texts.value = { ...texts.value, seo: stringifySegment(next) }
+  savedFlash.value = false
+}
+
+function toggleSeoEnabled(): void {
+  if (!seoObj.value) return
+  writeSeo({ enabled: !seoEnabled.value })
+  playSfx('confirm')
+}
+
+function onSeoUrl(event: Event): void {
+  writeSeo({ siteUrl: rowValue(event).trim() })
+}
+
 const parsed = computed<Record<string, SegmentParse>>(() => {
   const map: Record<string, SegmentParse> = {}
   for (const key of segments.value) map[key] = parseSegment(textOf(key))
@@ -711,7 +764,7 @@ function ensureLoad(): void {
 }
 
 /**
- * 空态那一步：按契约的五个已知段起一份空骨架。
+ * 空态那一步：按契约的六个已知段起一份空骨架。
  * 每段是空对象，三级合并时等于「这一段没写」—— 只为了给管理员一个下手的地方，
  * 不会把任何实际配置伪造出来。
  */
@@ -902,7 +955,17 @@ function buildPayload(): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const key of segments.value) {
     const current = parsed.value[key]
-    if (current?.ok) out[key] = current.value
+    if (!current?.ok) continue
+    if (key === 'seo' && seoValidation.value?.value) {
+      const base = isPlainObject(current.value) ? current.value : {}
+      out[key] = {
+        ...base,
+        enabled: seoValidation.value.value.enabled,
+        siteUrl: seoValidation.value.value.siteUrl,
+      }
+      continue
+    }
+    out[key] = current.value
   }
   return out
 }
@@ -913,6 +976,11 @@ async function save(): Promise<void> {
   if (invalidKeys.value.length > 0) {
     // 不发这个请求：后端只会回一句 422，把人话留在这里说
     saveError.value = `有 ${invalidKeys.value.length} 段的 JSON 还没写合法，照提示改好再保存。`
+    return
+  }
+
+  if (seoIssues.value.length > 0) {
+    saveError.value = `SEO 段还没填对：${seoIssuesText.value}`
     return
   }
 
@@ -1322,14 +1390,14 @@ watch(
       <h2 class="state-title">后台从没保存过站点配置</h2>
       <p class="state-hint hint">接口返回空对象 <code>{}</code>。</p>
       <button class="btn focusable mini" data-testid="admin-site-skeleton" @click="startSkeleton">
-        以五个已知段起骨架
+        以六个已知段起骨架
       </button>
     </section>
 
     <!-- 状态四：有配置可改 -->
     <div v-else class="work" data-testid="admin-site-ready">
       <div class="cols">
-        <!-- 左列：段列表。契约的五个已知段在前，配置里多出来的段原样列出来 -->
+        <!-- 左列：段列表。契约的六个已知段在前，配置里多出来的段原样列出来 -->
         <section class="seg-col">
           <h2 class="col-title">配置段（{{ segments.length }}）</h2>
           <div class="seg-list">
@@ -1623,6 +1691,99 @@ watch(
               </button>
             </div>
 
+            <div
+              v-else-if="activeKey === 'seo' && seoObj"
+              class="seo-editor"
+              data-testid="seo-editor"
+            >
+              <div class="field seo-field" data-field="seo.enabled">
+                <span id="admin-site-seo-enabled-label" class="field-cap">{{
+                  FIELD_LABELS['seo.enabled']
+                }}</span>
+                <div class="seo-control">
+                  <button
+                    type="button"
+                    role="switch"
+                    class="switch focusable"
+                    :class="{ 'is-on': seoEnabled, 'is-focused': focusedStopKey === 'enabled' }"
+                    :aria-checked="seoEnabled"
+                    aria-labelledby="admin-site-seo-enabled-label"
+                    :aria-describedby="
+                      seoEnabledIssue
+                        ? 'admin-site-seo-enabled-error'
+                        : 'admin-site-seo-enabled-hint'
+                    "
+                    data-testid="seo-enabled"
+                    data-stop
+                    data-stop-key="enabled"
+                    @click="toggleSeoEnabled"
+                  >
+                    <span class="switch-track" aria-hidden="true">
+                      <span class="switch-knob"></span>
+                    </span>
+                    <span class="switch-state" data-testid="seo-enabled-state">{{
+                      seoEnabled ? '已开启' : '已关闭'
+                    }}</span>
+                  </button>
+                  <p
+                    v-if="seoEnabledIssue"
+                    id="admin-site-seo-enabled-error"
+                    class="err"
+                    data-testid="seo-enabled-error"
+                  >
+                    {{ seoEnabledIssue }}
+                  </p>
+                  <p v-else id="admin-site-seo-enabled-hint" class="hint seo-hint">
+                    默认关闭；开启后由后续 SEO 阶段接入渲染，当前只保存配置。
+                  </p>
+                </div>
+              </div>
+
+              <div
+                class="field focusable seo-field"
+                :class="{ 'is-focused': focusedStopKey === 'siteUrl' }"
+                data-field="seo.siteUrl"
+                data-stop
+                data-stop-key="siteUrl"
+                tabindex="-1"
+              >
+                <label class="field-cap" :for="fieldId('siteUrl')">{{
+                  FIELD_LABELS['seo.siteUrl']
+                }}</label>
+                <div class="seo-control">
+                  <input
+                    :id="fieldId('siteUrl')"
+                    class="input"
+                    type="url"
+                    inputmode="url"
+                    autocomplete="off"
+                    data-testid="seo-site-url"
+                    :value="seoUrl"
+                    :disabled="!activeOk"
+                    :aria-invalid="seoUrlIssue ? 'true' : 'false'"
+                    :aria-describedby="
+                      seoUrlIssue ? 'admin-site-seo-site-url-error' : 'admin-site-seo-site-url-hint'
+                    "
+                    placeholder="https://example.com"
+                    spellcheck="false"
+                    @input="onSeoUrl"
+                  />
+                  <p
+                    v-if="seoUrlIssue"
+                    id="admin-site-seo-site-url-error"
+                    class="err"
+                    data-testid="seo-site-url-error"
+                  >
+                    {{ seoUrlIssue }}
+                  </p>
+                  <p v-else id="admin-site-seo-site-url-hint" class="hint seo-hint">
+                    留空表示未设置；填写 http:// 或 https:// 开头的完整地址，供 canonical / Open
+                    Graph / sitemap 生成绝对 URL（后续阶段接入）。
+                  </p>
+                </div>
+              </div>
+            </div>
+
             <!-- JSON 不合法时上面两套结构化编辑器都收起来了：说一句为什么，
                  否则"条目编辑器不见了"看起来就像设置页没连上配置 -->
             <p v-else-if="activeKey === 'about'" class="hint" data-testid="about-editor-unavailable">
@@ -1630,6 +1791,13 @@ watch(
             </p>
             <p v-else-if="activeKey === 'footer'" class="hint" data-testid="footer-editor-unavailable">
               这段 JSON 不合法，编辑器先收起。
+            </p>
+            <p v-else-if="activeKey === 'seo'" class="hint" data-testid="seo-editor-unavailable">
+              {{
+                activeOk
+                  ? seoObjectIssue || 'SEO 段不是 JSON 对象，编辑器先收起。'
+                  : '这段 JSON 不合法，编辑器先收起。'
+              }}
             </p>
 
             <div v-else class="fields">
@@ -1751,6 +1919,13 @@ watch(
           <p v-if="invalidKeys.length" class="err px" data-testid="admin-site-invalid-summary">
             有 {{ invalidKeys.length }} 段的 JSON 还没写合法：{{ invalidKeys.join(' / ') }}
           </p>
+          <p
+            v-if="seoIssues.length"
+            class="err px"
+            data-testid="admin-site-seo-invalid-summary"
+          >
+            SEO 段还没填对：{{ seoIssuesText }}
+          </p>
         </div>
         <button
           ref="saveEl"
@@ -1758,7 +1933,7 @@ watch(
           data-testid="admin-site-save"
           type="button"
           :class="{ 'is-focused': zone === 'save' }"
-          :disabled="saving || invalidKeys.length > 0"
+          :disabled="saving || invalidKeys.length > 0 || seoIssues.length > 0"
           @mouseenter="hoverZone('save')"
           @click="save"
         >
@@ -1780,8 +1955,8 @@ watch(
     </div>
 
     <div class="foot sticky-foot px hint">
-      ↑↓ 选段 / 按钮 · ENTER 打开这一段 · TAB 走字段与按钮 · F2 编辑全文 · Q 返回 · P / ESC
-      菜单
+      ↑↓ 选段 / 按钮 · ENTER 打开这一段 · TAB 走字段与按钮 · 开关用 ENTER / 空格切换 · F2
+      编辑全文 · Q 返回 · P / ESC 菜单
     </div>
 
     <!-- 长文本编辑：页内模态，一次只开一个（`editing` 非空就是开着）。
@@ -2058,7 +2233,8 @@ watch(
 /* 两个专用编辑器（关于页 / 页脚）共用同一套版式：条目行、加一条、正文块之间的距离一致。
    页脚那边漏了这一条，它的「＋ 加一条」就缩成文字宽的小按钮 —— 用户点名要统一 */
 .about-editor,
-.footer-editor {
+.footer-editor,
+.seo-editor {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2086,6 +2262,76 @@ watch(
 /* 页脚一行 = 编号 + 一句文字 + 行尾三颗方块：覆盖关于页那六列（它多的是图标 / 名字 / 链接三格） */
 .footer-editor .about-row {
   grid-template-columns: 30px minmax(0, 1fr) auto;
+}
+
+.seo-field {
+  align-items: flex-start;
+}
+
+.seo-control {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.seo-hint {
+  margin: 0;
+  font-family: 'Source Han Sans CN', 'Noto Sans CJK SC', sans-serif;
+  font-size: 12.5px;
+  line-height: 1.8;
+  color: var(--ink-soft);
+}
+
+.switch {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: inherit;
+  padding: 5px 14px;
+  background: var(--paper);
+  border: 2px solid var(--blue-400);
+  color: var(--blue-700);
+  cursor: pointer;
+}
+
+.switch:hover {
+  background: var(--blue-200);
+}
+
+.switch-track {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 36px;
+  height: 16px;
+  padding: 2px;
+  background: var(--blue-100);
+  border: 2px solid var(--blue-400);
+}
+
+.switch-knob {
+  width: 10px;
+  height: 10px;
+  background: var(--blue-500);
+}
+
+.switch.is-on .switch-track {
+  justify-content: flex-end;
+  background: var(--blue-200);
+  border-color: var(--blue-600);
+}
+
+.switch.is-on .switch-knob {
+  background: var(--blue-700);
+}
+
+.switch-state {
+  font-family: 'ArkPixel', 'JetBrains Mono', 'Noto Sans Mono', monospace;
+  font-size: 12px;
+  line-height: 1.2;
 }
 
 /* 正在这一条上打字时，边框亮起来 —— 一屏好几条，得看得出光标在哪一条 */

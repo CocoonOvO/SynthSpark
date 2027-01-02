@@ -230,6 +230,7 @@ describe('public/site.config.example.json：模板必须与内置默认一致', 
     expect(merged.site).toEqual(DEFAULT_SITE_CONFIG.site)
     expect(merged.home).toEqual(DEFAULT_SITE_CONFIG.home)
     expect(merged.about).toEqual(DEFAULT_SITE_CONFIG.about)
+    expect(merged.seo).toEqual(DEFAULT_SITE_CONFIG.seo)
     expect(footerSegments(merged)).toEqual(footerSegments(DEFAULT_SITE_CONFIG))
   })
 })

@@ -174,6 +174,11 @@ export interface AboutConfig {
   }
 }
 
+export interface SeoConfig {
+  enabled: boolean
+  siteUrl: string
+}
+
 /** 站点配置全量结构 */
 export interface SiteConfig {
   site: SiteMeta
@@ -181,4 +186,5 @@ export interface SiteConfig {
   footer: FooterConfig
   home: HomeConfig
   about: AboutConfig
+  seo: SeoConfig
 }

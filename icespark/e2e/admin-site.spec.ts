@@ -26,7 +26,7 @@ import { booted } from './helpers'
 type Json = Record<string, unknown>
 
 /**
- * 夹具：五个已知段都有内容，外加一个**契约之外**的段。
+ * 夹具：六个已知段都有内容，外加一个**契约之外**的段。
  * 那个 `custom` 段是这一份用例的主角之一 —— 页面必须把它原样写回去，
  * 否则「整份 PUT」这条契约就是一句空话。
  */
@@ -72,6 +72,11 @@ function fixture() {
       facts: [{ key: '站点', value: 'E2E' }],
       body: '## E2E 正文\n\n这是一段用于用例的正文。',
       techStack: { subtitle: '栈', categories: [{ title: '后端', items: ['FastAPI'] }] },
+    },
+    seo: {
+      enabled: false,
+      siteUrl: 'https://e2e.example.com',
+      legacyNote: 'SEO 段里未知的键也要原样保留',
     },
     custom: {
       note: '契约之外的段要原样保留',
@@ -202,9 +207,9 @@ test('站点设置：超管深链接打开，接口给的配置真的上了屏�
   await expect(page.locator('[data-testid="admin-site-ready"]')).toBeVisible()
   await expect(page.locator('main h1')).toHaveText('站点设置')
 
-  // 段列表：契约的五个已知段 + 配置里多出来的那一节，一个都不许丢
-  await expect(page.locator('[data-testid="admin-site-segment"]')).toHaveCount(6)
-  for (const key of ['site', 'navbar', 'footer', 'home', 'about', 'custom']) {
+  // 段列表：契约的六个已知段 + 配置里多出来的那一节，一个都不许丢
+  await expect(page.locator('[data-testid="admin-site-segment"]')).toHaveCount(7)
+  for (const key of ['site', 'navbar', 'footer', 'home', 'about', 'seo', 'custom']) {
     await expect(
       page.locator(`[data-testid="admin-site-segment"][data-segment="${key}"]`),
     ).toHaveCount(1)
@@ -326,6 +331,7 @@ test('站点设置：改一处保存，请求体里没动过的段原样还在',
   })
   expect(pick(body, 'home')).toEqual(config.home)
   expect(pick(body, 'about')).toEqual(config.about)
+  expect(pick(body, 'seo')).toEqual(config.seo)
   expect(pick(body, 'custom')).toEqual(config.custom)
   // 数组是整体替换的语义，一条都不能少
   expect(pick(body, 'navbar.navItems')).toEqual(config.navbar.navItems)
@@ -500,8 +506,11 @@ test('站点设置：读取失败给后端 detail 原文；从没保存过时是
 
   await page.locator('[data-testid="admin-site-skeleton"]').click()
   await expect(page.locator('[data-testid="admin-site-ready"]')).toBeVisible()
-  await expect(page.locator('[data-testid="admin-site-segment"]')).toHaveCount(5)
-  // 起骨架只在本地摆出五段，不发任何写请求
+  await expect(page.locator('[data-testid="admin-site-segment"]')).toHaveCount(6)
+  await expect(
+    page.locator('[data-testid="admin-site-segment"][data-segment="seo"]'),
+  ).toHaveCount(1)
+  // 起骨架只在本地摆出六段，不发任何写请求
   expect(second.puts).toEqual([])
   expect(second.gets()).toBe(1)
 })
@@ -980,4 +989,180 @@ test('关于页：这一段 JSON 不合法时，编辑器收起并留一句说�
   await page.fill('[data-testid="admin-site-json"]', '{ "facts": [], "body": "" }')
   await expect(page.locator('[data-testid="about-editor"]')).toBeVisible()
   await expect(page.locator('[data-testid="about-editor-unavailable"]')).toHaveCount(0)
+})
+
+test('站点设置：SEO 段 —— 开关键鼠等价、站点地址校验拦截保存、还原与整份保存', async ({
+  page,
+}) => {
+  const config = fixture()
+  await loggedIn(page, true)
+  const stub = await stubAdminSite(page, { get: { status: 200, body: config } })
+  const errors = pageErrors(page)
+
+  await page.goto('/admin/site')
+  await booted(page)
+  await page.locator('[data-testid="admin-site-segment"][data-segment="seo"]').click()
+
+  const editor = page.locator('[data-testid="seo-editor"]')
+  const toggle = page.locator('[data-testid="seo-enabled"]')
+  const url = page.locator('[data-testid="seo-site-url"]')
+  const urlError = page.locator('[data-testid="seo-site-url-error"]')
+  const json = page.locator('[data-testid="admin-site-json"]')
+  await expect(editor).toBeVisible()
+  await expect(toggle).toHaveAttribute('role', 'switch')
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await expect(page.locator('[data-testid="seo-enabled-state"]')).toHaveText('已关闭')
+  await expect(url).toHaveValue('https://e2e.example.com')
+  await expect(urlError).toHaveCount(0)
+  await expect(json).toHaveValue(/legacyNote/)
+  await expect(page.locator('[data-testid="admin-site-seo-invalid-summary"]')).toHaveCount(0)
+
+  await toggle.click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await expect(page.locator('[data-testid="seo-enabled-state"]')).toHaveText('已开启')
+  await expect(
+    page.locator('[data-testid="admin-site-diff-line"][data-path="seo.enabled"]'),
+  ).toBeVisible()
+  await expect(json).toHaveValue(/"enabled": true/)
+
+  await expect(toggle).toBeFocused()
+  await page.keyboard.press('Space')
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await page.keyboard.press('Enter')
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+
+  await url.fill('example.com')
+  await expect(urlError).toBeVisible()
+  await expect(urlError).toContainText('http://')
+  await expect(page.locator('[data-testid="admin-site-seo-invalid-summary"]')).toBeVisible()
+  await expect(page.locator('[data-testid="admin-site-save"]')).toBeDisabled()
+  await url.fill('ftp://example.com')
+  await expect(urlError).toBeVisible()
+  expect(stub.puts).toEqual([])
+  await url.fill('')
+  await expect(urlError).toHaveCount(0)
+  await expect(page.locator('[data-testid="admin-site-save"]')).toBeEnabled()
+  await expect(json).toHaveValue(/"siteUrl": ""/)
+
+  await json.fill('{ "enabled": true, "siteUrl": "not-a-url", "legacyNote": "保留" }')
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await expect(urlError).toBeVisible()
+  await expect(page.locator('[data-testid="admin-site-save"]')).toBeDisabled()
+
+  await json.fill(
+    '{ "enabled": false, "siteUrl": "https://json.example.com", "legacyNote": "保留" }',
+  )
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await expect(url).toHaveValue('https://json.example.com')
+  await page.locator('[data-testid="admin-site-restore"]').click()
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+  await expect(url).toHaveValue('https://e2e.example.com')
+  await expect(page.locator('[data-testid="admin-site-diff-line"]')).toHaveCount(0)
+
+  await toggle.click()
+  await url.fill('https://blog.example.com/')
+  await page.locator('[data-testid="admin-site-save"]').click()
+  await expect(page.locator('[data-testid="admin-site-saved"]')).toContainText('刷新页面后生效')
+  expect(stub.puts).toHaveLength(1)
+  expect(pick(stub.puts[0], 'seo')).toEqual({
+    enabled: true,
+    siteUrl: 'https://blog.example.com/',
+    legacyNote: 'SEO 段里未知的键也要原样保留',
+  })
+  expect(pick(stub.puts[0], 'custom')).toEqual(config.custom)
+  await expect(page.locator('[data-testid="admin-site-diff-line"]')).toHaveCount(0)
+
+  expect(errors).toEqual([])
+})
+
+test('站点设置：SEO 段旧配置自动补默认；形状不对时收起编辑器并拦住保存', async ({ page }) => {
+  const legacy = fixture()
+  delete (legacy as Record<string, unknown>).seo
+  await loggedIn(page, true)
+  const stub = await stubAdminSite(page, { get: { status: 200, body: legacy }, public: {} })
+
+  await page.goto('/admin/site')
+  await booted(page)
+  await page.locator('[data-testid="admin-site-segment"][data-segment="seo"]').click()
+
+  await expect(page.locator('[data-testid="seo-editor"]')).toBeVisible()
+  await expect(page.locator('[data-testid="seo-enabled"]')).toHaveAttribute('aria-checked', 'false')
+  await expect(page.locator('[data-testid="seo-site-url"]')).toHaveValue('')
+
+  await page.locator('[data-testid="seo-enabled"]').click()
+  await page.locator('[data-testid="admin-site-save"]').click()
+  await expect.poll(() => stub.puts.length).toBe(1)
+  expect(pick(stub.puts[0], 'seo')).toEqual({ enabled: true, siteUrl: '' })
+  expect(pick(stub.puts[0], 'custom')).toEqual(legacy.custom)
+
+  await page.unroute('**/api/admin/site-config')
+  const broken = { ...fixture(), seo: '这一段的形状被写坏了' }
+  const second = await stubAdminSite(page, { get: { status: 200, body: broken }, public: {} })
+  await page.locator('[data-testid="admin-site-reload"]').click()
+  await page.locator('[data-testid="admin-site-segment"][data-segment="seo"]').click()
+  await expect(page.locator('[data-testid="seo-editor"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="seo-editor-unavailable"]')).toContainText('JSON 对象')
+  await expect(page.locator('[data-testid="admin-site-json"]')).toHaveValue(/形状被写坏/)
+  await expect(page.locator('[data-testid="admin-site-save"]')).toBeDisabled()
+  await expect(page.locator('[data-testid="admin-site-seo-invalid-summary"]')).toBeVisible()
+  expect(second.puts).toEqual([])
+
+  await page.fill(
+    '[data-testid="admin-site-json"]',
+    '{ "enabled": true, "siteUrl": "https://fixed.example.com" }',
+  )
+  await expect(page.locator('[data-testid="seo-editor"]')).toBeVisible()
+  await expect(page.locator('[data-testid="seo-enabled"]')).toHaveAttribute('aria-checked', 'true')
+  await expect(page.locator('[data-testid="seo-site-url"]')).toHaveValue('https://fixed.example.com')
+  await expect(page.locator('[data-testid="admin-site-seo-invalid-summary"]')).toHaveCount(0)
+  await expect(page.locator('[data-testid="admin-site-save"]')).toBeEnabled()
+})
+
+test('站点设置：SEO 段键盘可达（方向键 / Tab）、可访问名称正确、axe 无新增违规', async ({
+  page,
+}) => {
+  await loggedIn(page, true)
+  await stubAdminSite(page, { get: { status: 200, body: fixture() } })
+
+  await page.goto('/admin/site')
+  await booted(page)
+  await page.locator('[data-testid="admin-site-segment"][data-segment="seo"]').click()
+
+  const toggle = page.locator('[data-testid="seo-enabled"]')
+  const url = page.locator('[data-testid="seo-site-url"]')
+  await expect(toggle).toHaveAccessibleName('启用 SEO')
+  await expect(toggle).toHaveAttribute('role', 'switch')
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+
+  await page.locator('[data-testid="admin-site-segment"][data-segment="seo"]').focus()
+  await page.keyboard.press('d')
+  await expect(toggle).toBeFocused()
+  await expect(toggle).toHaveClass(/is-focused/)
+  await page.keyboard.press('ArrowDown')
+  await expect(page.locator('[data-field="seo.siteUrl"]')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(url).toBeFocused()
+
+  await toggle.focus()
+  await page.keyboard.press('Enter')
+  await expect(toggle).toHaveAttribute('aria-checked', 'true')
+  await page.keyboard.press('Space')
+  await expect(toggle).toHaveAttribute('aria-checked', 'false')
+
+  await page.locator('[data-testid="admin-site-back"]').focus()
+  let reachedToggle = false
+  for (let i = 0; i < 20 && !reachedToggle; i += 1) {
+    await page.keyboard.press('Tab')
+    reachedToggle = await toggle.evaluate((el) => el === document.activeElement)
+  }
+  expect(reachedToggle, 'Tab 应当能走到 SEO 开关').toBe(true)
+  await page.keyboard.press('Tab')
+  await expect(url).toBeFocused()
+
+  const report = await new AxeBuilder({ page }).analyze()
+  const ids = report.violations.map((v) => v.id)
+  expect(ids).not.toContain('aria-allowed-attr')
+  expect(ids).not.toContain('aria-valid-attr-value')
+  expect(ids).not.toContain('label')
+  expect(scanViolations(report).violations).toEqual([])
 })
