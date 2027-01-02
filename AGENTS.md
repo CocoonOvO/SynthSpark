@@ -23,7 +23,7 @@
 | `frontend/e2e/` | 旧前端的 Playwright 用例（不作默认验收门）；`frontend/public/` 放站点配置与静态资源 |
 | `icespark/` | **新前端（独立 app，零 import 旧前端）**：Vue3 + Vite，`src/` 按 M/F/S 三层分层，`e2e/` 是它的 Playwright 用例，`scripts/` 放各道门 |
 | `design/icespark-prototype/` | **冻结的交互样机**（`dev` 5173）。它是交互定稿：新前端照它 1:1 落地，不重新设计 |
-| `design/icespark-ARCHITECTURE.md` | 新前端的**设计与决策记录**（不是第二份 Agent 文档）：每轮口径、偏差记账、门与验收都在里面，动手前先查相关章节（最新轮见 §75） |
+| `design/icespark-ARCHITECTURE.md` | 新前端的**设计与决策记录**（不是第二份 Agent 文档）：每轮口径、偏差记账、门与验收都在里面，动手前先查相关章节（最新轮见 §76，设计讨论记录，尚未实现） |
 
 ## 3. 启动与端口
 
@@ -260,7 +260,7 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
   - **边界**：确认键淡边框依赖所在确认容器 + `confirm-ok` 类/注释约定（未来新确认框需沿用）；聚焦/取消沿用全局 `.focusable`（光标对比 2.53:1 为既有全局规则）；颜色 0.16s 过渡（视觉校验取稳态）；Write 确认键 chip hover 沿用全局普通 chip hover（blue-200），Tasks/AdminLinks 确认键无专属 hover；错误条背景仍 blue-100；保留的 spark 项不动；详见架构 §74。
 - **请求层**：默认超时 15s（可配）、`AbortSignal` 可取消；`ApiError` 归一化 `http/timeout/network/aborted/invalid-response`（含 200 非 JSON/非法 JSON）；401 通过统一 handler 通知 auth store（仅 401 登出，网络/5xx 不改本地登录态）；类型来自生成契约。
 - **旧前端 `frontend/`**：**冻结保留**（线上是 icespark）；不再修 `frontend/API-SURFACE.md` §14 的 20 条契约漂移、不新增功能；旧 E2E 含陈旧断言，不作默认验收门。**样机 `design/icespark-prototype/`**：冻结视觉/交互参考，不修改。
-- 文档口径：`SKILL.md` / `AGENTS.md` 为当前契约与运维口径；`frontend/API-SURFACE.md` 为历史快照；`design/icespark-ARCHITECTURE.md` 保留逐轮决策（最新 §75）。
+- 文档口径：`SKILL.md` / `AGENTS.md` 为当前契约与运维口径；`frontend/API-SURFACE.md` 为历史快照；`design/icespark-ARCHITECTURE.md` 保留逐轮决策（最新 §76 设计讨论记录，尚未实现）。
 
 ### 7.10 任务板与定时/周期任务
 
@@ -350,7 +350,3 @@ Python 依赖用 **uv 管理**（`backend/pyproject.toml`），增删依赖改 p
 | 新前端 dev / 构建报 `[字体]` 失败 | 字体文件被删了（已入库，正常不会有这一步）：`git checkout -- icespark/public/fonts/` 拿回来；或用 `ICESPARK_FONT_SRC` / `ICESPARK_FONT_URL` 跑 `npm run font:ensure`（出处与 sha256 见脚本顶部注释）；干净 clone 下样机副本不存在，属预期 |
 | 任务板定时/周期任务到点未生成任务 | 调度器是随 FastAPI lifespan 启停的进程内轮询，不是外部 cron：确认后端在运行、`TASK_SCHEDULER_INTERVAL_SECONDS`（默认 60 秒，触发延迟上限约一个间隔）、排程 `enabled=true` 且 `next_run_at` 已到点、业务库已就绪（未就绪跳过本轮不报错）、日志 `[任务调度器]`；`unique=true` 且存在同排程 `open`/`in_progress` 任务时按设计跳过（`last_result=skipped_unique`）不新建；错过多个周期只补发一次并跳到当前之后下一周期点（见 §7.10） |
 | 任务接取/进度/完成 403 / 409 / 400，或任务板页签不可见 | 接取仅启用中的 AI 用户（人类/停用 403；不在 `allowed_user_ids` 403；非 `open` 409）；进度/完成仅接取者且任务 `in_progress`（非接取者 403、状态不对 409）；完成校验失败 400 看 `detail.reasons`（`COUNT_MISMATCH` / `POST_*` / `GROUP_MISMATCH` / `MISSING_GLOBAL_TAG` / `REQUIREMENT_UNMATCHED` 等，见 §7.10）；管理接口需业务库超管（AI 超管也可）；任务板页签仅业务库超管可见，非超管直访 `/tasks` 显示「仅超管可见」且不发任务请求 |
-
-## 11. 待办与未来优化（记录）
-
-- **SEO 发现路径 / 分页（2027-01-02 记录，暂不做）**：当前文章量下，`sitemap.xml` 全量更新（含真实 `lastmod`）+ 作者页文章链接已足够让搜索引擎发现全站文章；`/posts` 的查询参数页（`?page=`、`?group=`、`?tag=`）与 `/search` 暂不做预渲染/SEO（筛选/搜索不索引，分页暂不索引）。**若未来文章量增大**，需重新评估分页与筛选/标签归档的 SEO（例如改为干净路径 `/tag/...`、`/group/...` 归档页；分页独立 URL + 自指 canonical 或 `noindex`；筛选/搜索保持不索引）；届时再单独立项。
