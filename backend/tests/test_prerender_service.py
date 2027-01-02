@@ -841,7 +841,9 @@ async def test_build_id_change_rebuilds_all_pages(tmp_path, monkeypatch):
     cli = icespark / "ssr" / "cli.mjs"
     cli.write_text("// fake cli marker\n", encoding="utf-8")
     (icespark / "dist" / "index.html").write_text(
-        '<script type="module" src="/assets/index-a.js"></script>', encoding="utf-8"
+        '<link rel="stylesheet" href="/assets/index-a.css">'
+        '<script type="module" src="/assets/index-a.js"></script>',
+        encoding="utf-8",
     )
     # 命令里带 cli.mjs（供 detect_build_id 定位 dist），实际执行仍走桩渲染器
     command = f"{json.dumps(os.sys.executable)} {json.dumps(str(Path(__file__).parent / 'prerender_stub.py'))} {json.dumps(str(cli))}"
@@ -858,7 +860,9 @@ async def test_build_id_change_rebuilds_all_pages(tmp_path, monkeypatch):
     # 前端重新构建（dist/index.html 入口 hash 变化 + 渲染器返回新 buildId）→ 全部页面重建
     clear_log(env.log_path)
     (icespark / "dist" / "index.html").write_text(
-        '<script type="module" src="/assets/index-b.js"></script>', encoding="utf-8"
+        '<link rel="stylesheet" href="/assets/index-b.css">'
+        '<script type="module" src="/assets/index-b.js"></script>',
+        encoding="utf-8",
     )
     monkeypatch.setenv("PRERENDER_STUB_BUILD_ID", "/assets/index-b.js")
     summary = await env.service.run_scan()

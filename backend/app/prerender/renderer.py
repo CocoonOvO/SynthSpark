@@ -41,6 +41,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[2]
 _SCRIPT_TAG_RE = re.compile(r"<script\b[^>]*>", re.IGNORECASE)
 _MODULE_RE = re.compile(r"""\btype\s*=\s*["']module["']""", re.IGNORECASE)
 _SRC_RE = re.compile(r"""\bsrc\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+_STYLESHEET_RE = re.compile(r"""<link\b[^>]*\brel\s*=\s*["']stylesheet["']""", re.IGNORECASE)
 
 
 def extract_build_id(html: str) -> Optional[str]:
@@ -131,8 +132,10 @@ class RendererClient:
         override = str(getattr(self._settings(), "PRERENDER_RENDERER_DIST_DIR", "") or "").strip()
         if override:
             candidate = self._resolve_path(override)
-            # 允许把配置指到站点根目录（下有 dist/index.html）或直接指到 dist 目录
-            if not (candidate / "index.html").is_file() and (candidate / "dist" / "index.html").is_file():
+            # 允许指到含 index.html 的构建目录（如 icespark/dist），或站点根目录（其下有 dist/index.html）。
+            # 站点源码根（根有源 index.html）与部署根（仅含 dist/）都优先取 <root>/dist；
+            # 真正的构建目录本身不会再含 dist/index.html，因此不会误判。
+            if (candidate / "dist" / "index.html").is_file():
                 return candidate / "dist"
             return candidate
         script = self._script_path()
@@ -141,13 +144,17 @@ class RendererClient:
         return script.parent.parent / "dist"
 
     def detect_build_id(self) -> Optional[str]:
-        """从 dist/index.html 读取当前构建号；读不到返回 None（由 CLI 返回的 buildId 兜底）"""
+        """从构建目录 index.html 读取当前构建号；读不到/非构建产物返回 None（由 CLI 返回的 buildId 兜底）"""
         dist = self.dist_dir()
         if dist is None:
             return None
         try:
             html = (dist / "index.html").read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
+            return None
+        # 与 CLI 的 extractAssets 同口径：构建产物须同时含 stylesheet 与入口 module script；
+        # 源码 index.html（入口 /src/main.ts、无 stylesheet）不算构建号
+        if not _STYLESHEET_RE.search(html):
             return None
         return extract_build_id(html)
 
@@ -172,7 +179,10 @@ class RendererClient:
             full_argv.extend(["--job", str(job_path)])
             dist_override = str(getattr(settings, "PRERENDER_RENDERER_DIST_DIR", "") or "").strip()
             if dist_override:
-                full_argv.extend(["--dist", str(self._resolve_path(dist_override))])
+                # 与 detect_build_id 共用同一解析结果（站点根目录 → <root>/dist），避免 --dist 指到根目录
+                resolved_dist = self.dist_dir()
+                if resolved_dist is not None:
+                    full_argv.extend(["--dist", str(resolved_dist)])
             ssr_override = str(getattr(settings, "PRERENDER_RENDERER_SSR_ENTRY", "") or "").strip()
             if ssr_override:
                 full_argv.extend(["--ssr", str(self._resolve_path(ssr_override))])

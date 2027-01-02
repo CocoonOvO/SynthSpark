@@ -462,7 +462,10 @@ def test_renderer_detect_build_id_from_cli_layout_and_override(tmp_path):
     cli = icespark / "ssr" / "cli.mjs"
     cli.write_text("// fake cli\n", encoding="utf-8")
     (icespark / "dist" / "index.html").write_text(
-        '<!doctype html><html><head><script type="module" crossorigin src="/assets/index-old.js"></script></head></html>',
+        '<!doctype html><html><head>'
+        '<link rel="stylesheet" crossorigin href="/assets/index-old.css">'
+        '<script type="module" crossorigin src="/assets/index-old.js"></script>'
+        "</head></html>",
         encoding="utf-8",
     )
     settings = make_settings(tmp_path, command=f"python {STUB_PATH} {cli}")
@@ -473,16 +476,108 @@ def test_renderer_detect_build_id_from_cli_layout_and_override(tmp_path):
     other = tmp_path / "build"
     (other / "dist").mkdir(parents=True)
     (other / "dist" / "index.html").write_text(
-        '<script type="module" src="/assets/index-new.js"></script>', encoding="utf-8"
+        '<link rel="stylesheet" href="/assets/index-new.css">'
+        '<script type="module" src="/assets/index-new.js"></script>',
+        encoding="utf-8",
     )
     settings2 = make_settings(tmp_path, command=f"python {STUB_PATH}", dist_dir=str(other))
-    assert RendererClient(settings_getter=lambda: settings2).detect_build_id() == "/assets/index-new.js"
+    client2 = RendererClient(settings_getter=lambda: settings2)
+    assert client2.detect_build_id() == "/assets/index-new.js"
+    assert client2.dist_dir() == (other / "dist").resolve()
     settings3 = make_settings(tmp_path, command=f"python {STUB_PATH}", dist_dir=str(other / "dist"))
-    assert RendererClient(settings_getter=lambda: settings3).detect_build_id() == "/assets/index-new.js"
+    client3 = RendererClient(settings_getter=lambda: settings3)
+    assert client3.detect_build_id() == "/assets/index-new.js"
+    assert client3.dist_dir() == (other / "dist").resolve()
     # 找不到 dist / index.html → None（不抛）
     settings4 = make_settings(tmp_path, command=f"python {STUB_PATH}", dist_dir=str(tmp_path / "nope"))
     assert RendererClient(settings_getter=lambda: settings4).detect_build_id() is None
     assert RendererClient(settings_getter=lambda: make_settings(tmp_path)).detect_build_id() is None
+
+    # 站点根目录（根同时有源码 index.html 与 dist/）：优先取 <root>/dist，不误读源码入口
+    srcroot = tmp_path / "srcroot"
+    (srcroot / "dist").mkdir(parents=True)
+    (srcroot / "index.html").write_text(
+        '<!doctype html><html><head><script type="module" src="/src/main.ts"></script></head></html>',
+        encoding="utf-8",
+    )
+    (srcroot / "dist" / "index.html").write_text(
+        '<link rel="stylesheet" href="/assets/index-src.css">'
+        '<script type="module" src="/assets/index-src.js"></script>',
+        encoding="utf-8",
+    )
+    settings5 = make_settings(tmp_path, command=f"python {STUB_PATH}", dist_dir=str(srcroot))
+    client5 = RendererClient(settings_getter=lambda: settings5)
+    assert client5.dist_dir() == (srcroot / "dist").resolve()
+    assert client5.detect_build_id() == "/assets/index-src.js"
+
+    # 只有源码 index.html、未构建 dist → 不把 /src/main.ts 当构建号
+    unbuilt = tmp_path / "unbuilt"
+    unbuilt.mkdir()
+    (unbuilt / "index.html").write_text(
+        '<!doctype html><html><head><script type="module" src="/src/main.ts"></script></head></html>',
+        encoding="utf-8",
+    )
+    settings6 = make_settings(tmp_path, command=f"python {STUB_PATH}", dist_dir=str(unbuilt))
+    assert RendererClient(settings_getter=lambda: settings6).detect_build_id() is None
+
+    # 部署根目录（仅含 dist/、根无 index.html）→ 取 <root>/dist
+    deploy = tmp_path / "deploy"
+    (deploy / "dist").mkdir(parents=True)
+    (deploy / "dist" / "index.html").write_text(
+        '<link rel="stylesheet" href="/assets/index-deploy.css">'
+        '<script type="module" src="/assets/index-deploy.js"></script>',
+        encoding="utf-8",
+    )
+    settings7 = make_settings(tmp_path, command=f"python {STUB_PATH}", dist_dir=str(deploy))
+    client7 = RendererClient(settings_getter=lambda: settings7)
+    assert client7.dist_dir() == (deploy / "dist").resolve()
+    assert client7.detect_build_id() == "/assets/index-deploy.js"
+
+
+def test_renderer_dist_override_passes_resolved_dist_to_cli(tmp_path, monkeypatch):
+    log_path = tmp_path / "stub.jsonl"
+    monkeypatch.setenv("PRERENDER_STUB_LOG", str(log_path))
+    payload = {"version": 1, "siteConfig": None, "avatars": None, "jobs": [{"route": "/", "data": {}}]}
+
+    def run(dist_override: str) -> list[str]:
+        if log_path.exists():
+            log_path.unlink()
+        settings = make_settings(tmp_path, command=stub_command(), dist_dir=dist_override)
+        client = RendererClient(settings_getter=lambda: settings)
+        asyncio.run(client.render(payload))
+        entries = [item for item in read_jsonl(log_path) if item["event"] == "invoke"]
+        return entries[0]["argv"]
+
+    # 部署根目录（仅含 dist/）→ --dist 必须是 <root>/dist
+    deploy = tmp_path / "deploy"
+    (deploy / "dist").mkdir(parents=True)
+    (deploy / "dist" / "index.html").write_text(
+        '<link rel="stylesheet" href="/assets/a.css"><script type="module" src="/assets/a.js"></script>',
+        encoding="utf-8",
+    )
+    argv = run(str(deploy))
+    assert argv[argv.index("--dist") + 1] == str((deploy / "dist").resolve())
+
+    # icespark 源码根（根有源码 index.html + dist/）→ --dist 必须是 <root>/dist
+    srcroot = tmp_path / "srcroot"
+    (srcroot / "dist").mkdir(parents=True)
+    (srcroot / "index.html").write_text(
+        '<script type="module" src="/src/main.ts"></script>', encoding="utf-8"
+    )
+    (srcroot / "dist" / "index.html").write_text(
+        '<link rel="stylesheet" href="/assets/b.css"><script type="module" src="/assets/b.js"></script>',
+        encoding="utf-8",
+    )
+    argv = run(str(srcroot))
+    assert argv[argv.index("--dist") + 1] == str((srcroot / "dist").resolve())
+
+    # 直接指向构建目录（dist 本身）→ --dist 原样（解析为绝对路径）
+    argv = run(str(srcroot / "dist"))
+    assert argv[argv.index("--dist") + 1] == str((srcroot / "dist").resolve())
+
+    # 未配置 override → 不传 --dist（沿用 CLI 自身默认 / 包装脚本转发）
+    argv = run("")
+    assert "--dist" not in argv
 
 
 def test_renderer_command_parsing_and_overrides(tmp_path):
