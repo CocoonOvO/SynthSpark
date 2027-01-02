@@ -5263,7 +5263,7 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
 
 ### 76.1 已确认的方向与口径
 
-- **渲染交付路线**：同一 URL、同一份 HTML 给所有人（不按 UA 分流——动态渲染已弃用）。前端产出公开内容页的预渲染 HTML（文章详情、首页、`/posts` 第一页、`/user/:username`、`/about`、`/links`；列表固定 6 条 = 当前可配置范围最大值），后端/脚本生成预渲染文件；部署端（nginx）按「文件存在即返回，否则回退 `dist/index.html` + 现有 SPA」分流。`/api/*` 优先反代、不能被回退吞掉；`/profile`、`/admin/*`、`/tasks`、`/write`、`/search` 绝不预渲染。
+- **渲染交付路线**：同一 URL、同一份 HTML 给所有人（不按 UA 分流——动态渲染已弃用）。前端产出公开内容页的预渲染 HTML（文章详情、首页、`/posts` 第一页、`/user/:username`、`/about`、`/links`；列表固定 6 条 = 当前可配置范围最大值），后端/脚本生成预渲染文件；部署端（nginx）按「文件存在即返回，否则回退 `dist/index.html` + 现有 SPA」分流；**命中预渲染还须查询串为空**——带查询串（`?page=`、`?group=`、`?tag=` 等）一律回退 SPA（nginx 用 `map $args` 生成候选文件路径：`$args` 为空才指向预渲染文件，否则指向不存在的路径；否则 `/posts?page=2` 会错误命中 `/posts` 的静态页，与「查询参数页暂不做 SEO」冲突；上一轮实验已实测该现象）。`/api/*` 优先反代、不能被回退吞掉；`/profile`、`/admin/*`、`/tasks`、`/write`、`/search` 绝不预渲染。
 - **无 JS 可见内容/元数据**：预渲染 HTML 含完整语义正文、唯一 `h1`/`main`、页面级 `<title>`、`meta description`、canonical、OG/article（真实域名就绪后）；锚点为真实 `<a href>`；资源引用与 `dist` 同批 hashed 资源。
 - **meta description 按路由生成**：文章用 `introduction`、用户用 `bio`、其余回退站点 `description`；预渲染与前端同一套规则/回退，保证静态 HTML 与最终 DOM 一致（尚未实现）。
 - **开机自检**：预渲染页跳过约 1.48s 开机动画（`html[data-prerender="1"]` 钩子，普通入口不受影响）；否则会出现「正文→boot→正文」回跳。实测预渲染页首屏内容约 80–120ms vs 直接 SPA 约 1.5s。
