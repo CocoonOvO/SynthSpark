@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, status
 from ..config import get_settings
 from ..db_manager import db_manager
 from ..models.user import User
+from ..prerender import prerender_trigger
 from ..utils.files import (
     BodyTooLargeError,
     ensure_upload_dir,
@@ -204,6 +205,7 @@ async def upload_image(
 
 
 @router.post("/avatar", summary="上传头像")
+@prerender_trigger("users")
 async def upload_avatar(
     file: Annotated[UploadFile, File(...)],
     current_user: Annotated[User, Depends(get_current_active_user)]

@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from ..db_manager import db_manager
 from ..errors import DatabaseUnavailableError
 from ..models.user import User, UserUpdate
+from ..prerender import prerender_trigger
 from .auth import get_current_active_user, get_current_active_superuser, get_current_user_optional
 
 router = APIRouter()
@@ -24,6 +25,7 @@ async def read_users_me(
 
 
 @router.put("/me", response_model=User, summary="更新当前用户信息")
+@prerender_trigger("users")
 async def update_user_me(
     user_update: UserUpdate,
     current_user: Annotated[User, Depends(get_current_active_user)]
@@ -167,6 +169,7 @@ async def read_user(
 
 
 @router.delete("/{user_id}", summary="删除用户")
+@prerender_trigger("users")
 async def delete_user(
     user_id: str,
     current_user: Annotated[User, Depends(get_current_active_user)]

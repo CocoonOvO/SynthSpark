@@ -34,7 +34,15 @@ PASSWORD = "platform_pass_1234"
 
 @pytest.mark.asyncio
 async def test_seo_and_mysql_removed(client: AsyncClient):
-    # SEO 模块与路由彻底下线
+    """
+    旧 SEO 模块与 MySQL 仍保持下线；新 SEO 预渲染模块（app.prerender）独立、无 HTTP 路由。
+
+    更新理由（task-28）：后端新增独立 SEO 预渲染模块 app.prerender（读配置库
+    site_config.seo.enabled、经适配器批量取数、调 SSR CLI 生成静态预渲染文件与
+    sitemap/robots）。它不复活旧 app.seo / app.routers.seo / /api/seo/* / 旧表 /
+    SEO_ENABLED，也不注册任何 HTTP 路由；本测试保留旧模块反回归保护，并补充新模块口径。
+    """
+    # 旧 SEO 模块与路由不回归
     assert importlib.util.find_spec("app.seo") is None
     assert importlib.util.find_spec("app.routers.seo") is None
     assert not hasattr(db_manager, "seo_db")
@@ -42,10 +50,30 @@ async def test_seo_and_mysql_removed(client: AsyncClient):
     assert "metadata" not in PostgresAdapter.VALID_TABLES
     assert "redirects" not in PostgresAdapter.VALID_TABLES
 
+    # 新独立预渲染模块存在：只有 Settings 配置项与静态产物，不新增 HTTP 路由/旧表/旧开关
+    assert importlib.util.find_spec("app.prerender") is not None
+    for field_name in (
+        "PRERENDER_OUTPUT_DIR",
+        "PRERENDER_RENDERER_COMMAND",
+        "PRERENDER_SCAN_INTERVAL_SECONDS",
+        "PRERENDER_TIMEOUT_SECONDS",
+    ):
+        assert field_name in Settings.model_fields
+    assert not hasattr(db_manager, "prerender")
+    assert not any("seo" in table.lower() for table in PostgresAdapter.VALID_TABLES)
+    from app.adapter.sqlite_biz import SQLiteBizAdapter
+    assert not any("seo" in table.lower() for table in SQLiteBizAdapter.ALL_TABLES)
+    assert not any("seo" in table.lower() for table in REQUIRED_TABLES)
+
     route_paths = [getattr(route, "path", "") for route in app.routes]
     assert not any("/seo" in path for path in route_paths)
+    # 预渲染/sitemap/robots 只产出静态文件，不挂后端 HTTP 路由（由部署端 nginx 提供）
+    assert not any(
+        "/prerender" in path or "/sitemap" in path or "/robots" in path for path in route_paths
+    )
     spec = (await client.get("/api/openapi.json")).json()
     assert not any(path.startswith("/api/seo") for path in spec["paths"])
+    assert not any("seo" in path.lower() for path in spec["paths"])
     openapi_tags = {
         tag
         for path_item in spec["paths"].values()

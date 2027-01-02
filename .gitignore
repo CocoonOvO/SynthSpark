@@ -81,6 +81,7 @@ htmlcov/
 
 # Uploads
 backend/uploads/
+backend/prerender/
 *.tmp
 
 # Node.js (Frontend)

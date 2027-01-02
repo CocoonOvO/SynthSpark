@@ -14,6 +14,7 @@ from ..db_manager import db_manager
 from ..errors import DatabaseUnavailableError
 from ..models.post import Post, PostCreate, PostUpdate, PostListItem, PostListResponse
 from ..models.user import User
+from ..prerender import prerender_trigger
 from .auth import get_current_active_user, get_current_user_optional
 from ..utils.slug import generate_slug, is_valid_slug
 
@@ -461,6 +462,7 @@ async def get_post_by_slug(
 
 
 @router.post("/", response_model=Post, summary="创建文章", status_code=status.HTTP_201_CREATED)
+@prerender_trigger("posts")
 async def create_post(
     post: PostCreate,
     current_user: Annotated[User, Depends(get_current_active_user)]
@@ -548,6 +550,7 @@ async def create_post(
 
 
 @router.put("/{post_id}", response_model=Post, summary="更新文章")
+@prerender_trigger("posts")
 async def update_post(
     post_id: str,
     post_update: PostUpdate,
@@ -679,6 +682,7 @@ async def update_post(
 
 
 @router.post("/{post_id}/unpublish", response_model=Post, summary="下架文章")
+@prerender_trigger("posts")
 async def unpublish_post(
     post_id: str,
     current_user: Annotated[User, Depends(get_current_active_user)]
@@ -726,6 +730,7 @@ async def unpublish_post(
 
 
 @router.delete("/{post_id}", summary="删除文章")
+@prerender_trigger("posts")
 async def delete_post(
     post_id: str,
     current_user: Annotated[User, Depends(get_current_active_user)]
@@ -766,6 +771,7 @@ async def delete_post(
 
 
 @router.post("/{post_id}/publish", response_model=Post, summary="发布文章")
+@prerender_trigger("posts")
 async def publish_post(
     post_id: str,
     current_user: Annotated[User, Depends(get_current_active_user)]

@@ -40,6 +40,7 @@ async def lifespan(app: FastAPI):
     """
     from .config_db import config_db_manager
     from .config_db.auth import config_admin_auth
+    from .prerender import prerender_scheduler, prerender_service
     from .task_scheduler import task_scheduler
     
     settings = get_settings()
@@ -84,12 +85,17 @@ async def lifespan(app: FastAPI):
 
     # 启动任务板进程内调度器（业务库未就绪时自动跳过本轮，不阻塞启动）
     task_scheduler.start()
+    # 启动独立 SEO 预渲染：触发后台合并扫描 + 周期扫描（SEO 开关默认关闭时只读配置即返回）
+    prerender_service.start()
+    prerender_scheduler.start()
     
     yield
     
     # 关闭时清理 - 统一使用 db_manager 关闭所有连接，并关闭配置库持久连接
     from .db_manager import db_manager
     await task_scheduler.stop()
+    await prerender_scheduler.stop()
+    await prerender_service.stop()
     await db_manager.close()
     await asyncio.to_thread(config_db_manager.close)
     logger.info("应用关闭，资源已清理")

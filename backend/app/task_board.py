@@ -31,6 +31,7 @@ from .models.task import (
     TaskScheduleListResponse,
 )
 from .models.user import User
+from .prerender import prerender_trigger
 from .utils.task_rules import (
     UNIT_HOURS,
     evaluate_task_completion,
@@ -351,6 +352,7 @@ async def update_progress(current_user: User, task_id: str, progress: str) -> Ta
     return items[0]
 
 
+@prerender_trigger("posts")
 async def complete_task(current_user: User, task_id: str, post_ids: List[str]) -> Task:
     adapter = _get_adapter()
     async with adapter.transaction():

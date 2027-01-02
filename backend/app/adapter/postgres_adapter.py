@@ -1200,6 +1200,34 @@ class PostgresAdapter(BaseAdapter):
         )
         return {str(row["post_id"]): int(row["count"]) for row in rows}
 
+    async def list_published_posts_for_prerender(self) -> dict[str, Any]:
+        """预渲染批量取数：全部已发布文章（含正文；updated_at DESC, id ASC，与公开列表默认排序一致）"""
+        rows = await self._fetch(
+            f"""
+            SELECT * FROM {self.schema}.posts
+            WHERE status = 'published'
+            ORDER BY updated_at DESC, id ASC
+            """
+        )
+        return {"success": True, "data": [self._normalize_row(row) for row in rows]}
+
+    async def list_comments_for_posts(self, post_ids: Optional[List[str]]) -> dict[str, Any]:
+        """预渲染批量取数：指定文章的全部未删除评论（post_id, created_at ASC, id ASC）"""
+        if not post_ids:
+            return {"success": True, "data": []}
+        unique_ids = list(dict.fromkeys(str(item) for item in post_ids))
+        rows = await self._fetch(
+            f"""
+            SELECT id, post_id, author_id, author_name, content, parent_id,
+                   is_deleted, created_at, updated_at
+            FROM {self.schema}.comments
+            WHERE post_id = ANY($1::uuid[]) AND is_deleted = false
+            ORDER BY post_id ASC, created_at ASC, id ASC
+            """,
+            unique_ids,
+        )
+        return {"success": True, "data": [self._normalize_row(row) for row in rows]}
+
     async def find_posts_with_tag(
         self,
         tag: str,
