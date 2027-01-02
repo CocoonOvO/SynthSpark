@@ -1067,11 +1067,12 @@ async def test_concurrent_scan_single_flight_and_busy_skip(tmp_path, monkeypatch
 async def test_malicious_slugs_and_usernames_do_not_escape_output_dir(tmp_path, monkeypatch):
     adapter = FakeAdapter()
     adapter.add_group("g-1", "技术")
-    adapter.add_user("u-ok", "good user;$(x)|\"q\"", display_name="好用 户")
+    adapter.add_user("u-ok", 'good;user$(x)|"q"', display_name="好用 户")
     adapter.add_user("u-bad", "../evil", display_name="坏用户")
     adapter.add_user("u-dot", ".hidden", display_name="点用户")
     adapter.add_user("u-long", "u" * 80 + "中" * 80, display_name="超长用户")
-    safe_slug = 'a b;c$()|"q\''
+    adapter.add_user("u-space", "user name", display_name="带空格用户")
+    safe_slug = 'a;b$()|"q\''
     adapter.add_post("p-safe", author_id="u-ok", title="特殊字符", slug=safe_slug, content="正文", updated_at="2026-12-05T00:00:00+00:00")
     adapter.add_post("p-noslug", author_id="u-ok", title="无 slug", slug=None, content="正文", updated_at="2026-12-04T00:00:00+00:00")
     adapter.add_post("p-bad-slug", author_id="u-ok", title="穿越", slug="../evil", content="x", updated_at="2026-12-03T00:00:00+00:00")
@@ -1081,10 +1082,13 @@ async def test_malicious_slugs_and_usernames_do_not_escape_output_dir(tmp_path, 
     adapter.add_post("p-bad-pct", author_id="u-ok", title="百分号", slug="a%2fb", content="x", updated_at="2026-12-03T00:00:00+00:00")
     adapter.add_post("p-bad-dotdot", author_id="u-ok", title="点点", slug="..", content="x", updated_at="2026-12-03T00:00:00+00:00")
     adapter.add_post("p-bad-nul", author_id="u-ok", title="NUL", slug="bad\x00slug", content="x", updated_at="2026-12-03T00:00:00+00:00")
+    adapter.add_post("p-bad-space", author_id="u-ok", title="空格", slug="has space", content="x", updated_at="2026-12-03T00:00:00+00:00")
+    adapter.add_post("p-bad-ideographic", author_id="u-ok", title="全角空格", slug="has\u3000space", content="x", updated_at="2026-12-03T00:00:00+00:00")
     adapter.add_post("p-bad-long", author_id="u-ok", title="超长", slug="x" * 300, content="x", updated_at="2026-12-03T00:00:00+00:00")
     adapter.add_post("p-author-bad", author_id="u-bad", title="危险用户名作者", slug="safe-author-bad", content="x", updated_at="2026-12-02T00:00:00+00:00")
     adapter.add_post("p-author-dot", author_id="u-dot", title="点用户名作者", slug="safe-author-dot", content="x", updated_at="2026-12-02T00:00:00+00:00")
     adapter.add_post("p-author-long", author_id="u-long", title="超长用户名作者", slug="safe-author-long", content="x", updated_at="2026-12-02T00:00:00+00:00")
+    adapter.add_post("p-author-space", author_id="u-space", title="空格用户名作者", slug="safe-author-space", content="x", updated_at="2026-12-02T00:00:00+00:00")
     adapter.add_comment("c-xss", post_id="p-safe", content="<img src=x onerror=alert(1)>", author_name="<script>alert(1)</script>")
     env = setup(tmp_path, monkeypatch, adapter)
     before_entries = set(tmp_path.iterdir())
@@ -1100,14 +1104,15 @@ async def test_malicious_slugs_and_usernames_do_not_escape_output_dir(tmp_path, 
 
     post_files = sorted(p.name for p in (out / "post").iterdir())
     assert post_files == [
-        'a b;c$()|"q\'.html',
+        'a;b$()|"q\'.html',
         "p-noslug.html",
         "safe-author-bad.html",
         "safe-author-dot.html",
         "safe-author-long.html",
+        "safe-author-space.html",
     ]
     user_files = sorted(p.name for p in (out / "user").iterdir())
-    assert user_files == ['good user;$(x)|"q".html']
+    assert user_files == ['good;user$(x)|"q".html']
     # 恶意 slug 不覆盖静态页 / manifest / sitemap / robots
     assert 'data-page="home"' in (out / "index.html").read_text(encoding="utf-8")
     assert "data-page" in (out / "posts.html").read_text(encoding="utf-8")
@@ -1117,9 +1122,11 @@ async def test_malicious_slugs_and_usernames_do_not_escape_output_dir(tmp_path, 
     locs = [loc for loc, _ in sitemap_locs(out)]
     assert "https://example.com/post/" + quote(safe_slug, safe="") in locs
     assert "https://example.com/post/p-noslug" in locs
-    assert "https://example.com/user/" + quote("good user;$(x)|\"q\"", safe="") in locs
+    assert "https://example.com/user/" + quote('good;user$(x)|"q"', safe="") in locs
     assert "https://example.com/post/safe-author-bad" in locs
-    assert not any("evil" in loc or "hidden" in loc or "/user/u" in loc for loc in locs)
+    assert not any(
+        "evil" in loc or "hidden" in loc or "%20" in loc or "%E3%80%80" in loc for loc in locs
+    )
     manifest_routes = {entry["route"] for entry in read_manifest(out)["pages"].values()}
     assert "/post/" + quote(safe_slug, safe="") in manifest_routes
     assert all(".." not in route and "evil" not in route for route in manifest_routes)
@@ -1130,6 +1137,7 @@ async def test_malicious_slugs_and_usernames_do_not_escape_output_dir(tmp_path, 
     assert "/post/" + quote(safe_slug, safe="") in routes
     special_route = next(route for route in routes if quote(safe_slug, safe="") in route)
     assert " " not in special_route and '"' not in special_route and ";" not in special_route
+    assert all(" " not in route and "\u3000" not in route for route in routes)
     # 特殊字符评论内容由渲染器转义（桩内 _esc），HTML 中不出现原始 <script>
     html = (out / "post" / (safe_slug + ".html")).read_text(encoding="utf-8")
     assert "<script>alert(1)</script>" not in html

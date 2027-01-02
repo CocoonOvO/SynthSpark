@@ -8,7 +8,8 @@
 - 输出文件布局与渲染 CLI 的 `file` 约定一致（decoded 路径）：
   `index.html`、`posts.html`、`about.html`、`links.html`、`post/<key>.html`、`user/<username>.html`
 - 来自数据库的 slug / username 必须经 `is_safe_segment` 校验：拒绝路径分隔符、`.` / `..`、
-  前导点、控制字符、`%`（避免二次解码歧义）与超长目录项（中文 slug 按 UTF-8 字节计）
+  前导点、空白/控制字符（对齐 Phase 2 CLI 收紧后的路由白名单：解码后的空白/控制字符会被
+  CLI 以 `INVALID_ROUTE` 拒绝）、`%`（避免二次解码歧义）与超长目录项（中文 slug 按 UTF-8 字节计）
 """
 from __future__ import annotations
 
@@ -38,14 +39,20 @@ STATIC_FILES = frozenset(rel for _, rel in STATIC_ROUTES.values())
 
 
 def is_safe_segment(value: object) -> bool:
-    """校验 URL 路径段 / 文件名段（允许中文；拒绝穿越/分隔符/控制字符/前导点/`%`/超长）"""
+    """校验 URL 路径段 / 文件名段（允许中文；拒绝穿越/分隔符/空白/控制字符/前导点/`%`/超长）"""
     if not isinstance(value, str) or value == "":
         return False
     if value in (".", "..") or value.startswith("."):
         return False
     for ch in value:
         code = ord(ch)
-        if ch in ("/", "\\", "%") or code < 0x20 or code == 0x7F:
+        if (
+            ch in ("/", "\\", "%")
+            or ch.isspace()
+            or ch == "\ufeff"
+            or code < 0x20
+            or code == 0x7F
+        ):
             return False
     if len((value + ".html").encode("utf-8")) > MAX_FILENAME_BYTES:
         return False

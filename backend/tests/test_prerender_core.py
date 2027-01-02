@@ -157,10 +157,11 @@ def test_static_route_whitelist():
 
 
 def test_segments_safe_and_unsafe():
-    for value in ["alice", "中文-slug-1", "a b", "a;b", 'a"b', "a'b", "a$(x)", "a|b", "a.b"]:
+    for value in ["alice", "中文-slug-1", "a;b", 'a"b', "a'b", "a$(x)", "a|b", "a.b", "a-b_c~d"]:
         assert is_safe_segment(value), value
     for value in [
         "", ".", "..", "../x", "a/b", "a\\b", "a\x00b", "a\nb", "a\tb", "a\x7fb",
+        "a b", "a\u00a0b", "a\u3000b", "a\u2028b", "a\ufeffb", " a", "a ",
         ".hidden", "a%2fb", "%2e%2e", "a%b", "x" * 300, "中" * 90, 123, None,
     ]:
         assert not is_safe_segment(value), repr(value)
@@ -168,28 +169,31 @@ def test_segments_safe_and_unsafe():
 
 def test_route_encoding_handles_chinese_and_special_chars():
     assert post_route("把站点画成星座") == "/post/%E6%8A%8A%E7%AB%99%E7%82%B9%E7%94%BB%E6%88%90%E6%98%9F%E5%BA%A7"
-    route = post_route('a b;c$()|"q\'x')
+    route = post_route('a;b$()|"q\'x')
     assert " " not in route and ";" not in route and "$" not in route and '"' not in route
-    assert route.startswith("/post/a%20b%3Bc%24%28%29%7C%22q%27x")
-    assert user_route("用户 名") == "/user/%E7%94%A8%E6%88%B7%20%E5%90%8D"
+    assert route.startswith("/post/a%3Bb%24%28%29%7C%22q%27x")
+    assert user_route("用户;名") == "/user/%E7%94%A8%E6%88%B7%3B%E5%90%8D"
     assert post_file("中文") == "post/中文.html"
     assert post_file("../x") is None
     assert post_file("a/b") is None
+    assert post_file("a b") is None
     assert post_file("中" * 90) is None
     assert user_file("alice") == "user/alice.html"
     assert user_file("..") is None
     assert user_file(".hidden") is None
+    assert user_file("用户 名") is None
 
 
 def test_safe_rel_path_whitelist():
     for rel in [
         "index.html", "posts.html", "about.html", "links.html",
-        "post/中文.html", "user/alice.html", "post/a b;c.html",
+        "post/中文.html", "user/alice.html", "post/a;b$()|.html",
     ]:
         assert is_safe_rel_path(rel), rel
     for rel in [
         "", "/abs/index.html", "../index.html", "post/../index.html", "post/../evil.html",
         "post/a/b.html", "post/x.txt", "post/.hidden.html", "post/a\\b.html", "post/a\x00.html",
+        "post/a b.html", "user/user name.html",
         "manifest.json", "sitemap.xml", "robots.txt", "admin/index.html", "post/", "post/x.HTML",
         None, 123,
     ]:
