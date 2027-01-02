@@ -264,7 +264,7 @@ cd frontend && npm run test:unit
 
 ## 站点配置
 
-站点名、导航栏、页脚、首页与关于页文案均支持自定义，三级优先级：
+站点名、导航栏、页脚、首页与关于页文案、SEO 设置均支持自定义，三级优先级：
 
 ```
 后台配置（config.db） > 文件配置（public/site.config.json） > 内置默认（旧前端 copywriting.json / 新前端 defaults.ts）
@@ -274,7 +274,7 @@ cd frontend && npm run test:unit
 
 ### 方式一：后台管理页（推荐）
 
-- **新前端 icespark**：超管登录后进入 `/admin/site`（站点设置）、`/admin/links`（外链管理）、`/admin/audit`（审计日志）。
+- **新前端 icespark**：超管登录后进入 `/admin/site`（站点设置，含「SEO」段：SEO 开关与站点地址）、`/admin/links`（外链管理）、`/admin/audit`（审计日志）。
 - **旧前端**：超管登录后进入 Profile 设置页的「站点设置」tab。
 - 保存后写入配置库 `config.db` 的 `system_configs` 表（key=`site_config`），刷新页面生效；每次保存记入 `site_config_audit_logs`。**保存与审计在同一事务内原子完成**；请求体必须是非空 JSON 对象、序列化后 ≤100KB（超限 413）；审计查询 `limit` 1–100、`offset` ≥0，`total` 为总条数。公开 `GET /api/site-config` 未保存或读取异常时返回 `{}`（不 500）。
 
@@ -300,6 +300,7 @@ cd frontend && npm run test:unit
 | `footer` | `items[]`（`{ text }`，**唯一渲染源**，逐字渲染、可增删排序）；旧字段 `copyright` / `slogan` / `icp` 仅在 `items` 一条有内容的都没有时兜底；`footer.links` 仅旧前端使用，icespark 读回即丢弃 |
 | `home` | `title`、`desc`、`stats`、`articles`、`groups`、`tags`、`allCard` 由 icespark 渲染；`badge` / `primaryBtn` / `secondaryBtn` 为旧前端字段，保留但不渲染 |
 | `about` | `facts[]`、`body`（markdown）由 icespark 渲染；`badge` / `title` / `desc` / `techStack` 为旧前端字段，保留但不渲染 |
+| `seo` | `enabled`（SEO 开关，默认 `false`）、`siteUrl`（站点地址，默认 `""`；留空或 `http(s)://` 绝对地址，供后续 canonical / Open Graph / sitemap 生成绝对 URL）。旧配置无 `seo` 段时自动补默认；`/admin/site` 的 SEO 段提供开关与地址输入（保存前本地校验）。**暂不接渲染/后端消费**（后续 SEO 阶段接入） |
 
 **页脚口径（2026-10-09 定稿）**：版权、口号、备案号不是三栏，而是 `footer.items` 里的预设条目；编辑器（icespark 站点设置）打开页脚段时，若 `items` 为空而旧字段有值，会就地迁成条目，保存后旧字段从 JSON 中删除。旧字段只在 `items` 全空时兜底渲染（备案号还兼容 `site.icp`），且 `footer.links` 在 icespark 里读回即丢弃。
 
@@ -328,7 +329,7 @@ cd frontend && npm run test:unit
 - **冻结样机 `design/icespark-prototype/`** 不修改；逐轮决策与偏差记录保留在 `design/README.md` 与 `design/icespark-ARCHITECTURE.md`（最新 §76，设计讨论记录，尚未实现）。
 - **任务板边界**：icespark 只做超管管理页 `/tasks`（第 5 页签仅业务库超管可见），无 Agent 操作界面（外部 AI 走 HTTP API，见 `SKILL.md` §12）；调度器为进程内轮询（默认 60 秒），触发延迟上限约一个间隔，不是独立 cron/worker；SQLite 单写者，多实例并发依赖 PostgreSQL `FOR UPDATE` 行锁（详见 `AGENTS.md` §7.10）；管理页列表为文章列表同款 + 2026-12-24 优化批次：once 三态单徽标（启用中/已发布/已停用）与筛选（定时四档、周期三档），任务数量 0 为既有回归（默认 1、允许 0、0 时单篇要求必须为空），任务删除/取消与排程删除仍本地移除不补下一页（刷新/翻页恢复；排程编辑保存/启停移出当前筛选已按当前筛选重拉补齐）、分组重名走后端 400 原文、保留输入（按钮固定文案「＋ 新建分组」+ `aria-expanded`，下拉/输入 36px、`建`/`取消` 32px chip 居中；testid 全保留）；标签同名按精确匹配直接本地选中零 POST（`alpha` 与 `Alpha` 视为不同会新建），建议顺序按标签接口返回顺序（公共空 8/过滤 5、单篇要求空/过滤均 5，新标签追加末尾），↑↓ 高亮已实现、独立探针覆盖 Enter/Tab/加/✕ 完整路径；公共标签与单篇要求共用 `TaskTagSelector` 紧凑选择器（移除整行大输入与全量复选框；`.check-grid` 仅保留可接取用户、`.tag-box` 不再用于标签；旧 `task-tag`/`task-req-tag` 复选 testid 已移除）；已发布 once 编辑预填旧过去时间须改未来、再次发布后启用中按裁定 b 仅查看/编辑（无停用/删除）、前端时间判断由后端 400 兜底、资源缓存仅失效不推送已挂载旧数组、越界页码首访多一次请求、非超管带参直访不归一 URL、卡片定高 150px/行距 10px 常量须与 CSS 同步、栅格键盘动作为卡片级（动作在详情弹窗底部）、窄屏页数极大时页码点被翻页条裁剪（PgUp/PgDn/J 仍可用）；**视觉边界（架构 §74）**：否定性内联按钮与确认键采用统一蓝描边/纸白底 + `blue-300` 淡边框（无特殊填充），色调板/tokens 零改动，确认键淡边框依赖所在确认容器 + `confirm-ok` 类约定（未来新确认框需沿用）；聚焦沿用全站 `.focusable`（blue-200 底 + blue-500 光标；光标对比 2.53:1 为既有全局规则，文字 6.14 可读）；颜色 0.16s 过渡（视觉校验取稳态）；Write 确认键 chip hover 沿用全局普通 chip hover（blue-200），Tasks/AdminLinks 无专属 hover；错误条背景仍 blue-100；保留的 spark 项不动；**OpenAPI 快照边界**：导出须保留后端原始 key 顺序——`api:check` 规范化指纹对 key 顺序敏感，原始顺序指纹 `1ad3eecc87ddb8b7`（与仓库 `schema.d.ts` 一致）；若全局排序 key 会得到 `bf012c277b627bd5`（70/94/61 语义逐字段相同，但不可作为门禁口径）。
 - **未做项**：字体子集化（当前 738.23KB 全量在 800KB 预算内，等裁定）；FE-18 大 SFC/helper 重构；旧前端功能对齐。
-- **已下线/移除**：SEO 子系统（无 `/api/seo/*` 与 `SEO_ENABLED`）、MySQL 支持；业务库支持 PostgreSQL + SQLite（SQLite 已知差异见 `AGENTS.md` §6）。
+- **已下线/移除**：旧 SEO 子系统（无 `/api/seo/*` 与 `SEO_ENABLED`；2027-01-02 起站点配置新增的 `seo` 段仅为后续 SEO 的配置落位，暂未接渲染/后端消费）、MySQL 支持；业务库支持 PostgreSQL + SQLite（SQLite 已知差异见 `AGENTS.md` §6）。
 - **点阵头像内置服务**默认关闭（`ICESPARK_AVATAR_ENABLED=true` 开启）；未启用时前端静默退化到图片头像/名字回退。
 
 ---
