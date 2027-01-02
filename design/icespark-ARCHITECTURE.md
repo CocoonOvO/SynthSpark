@@ -846,7 +846,7 @@ src/input/index.ts                  # 输入层挂到外壳根节点（不挂 wi
 src/input/sfx.ts                    # WebAudio 方波音效（零资源）
 src/config/prefs.ts                 # 音效 / 每页条数 / 动效 + synthspark-icespark-* 持久化
 src/api/search.ts                   # 契约驱动的搜索（菜单内检索用）
-src/machine/SoundPrompt.vue         # 首次音效询问（键鼠双路径的模态样本）
+src/machine/SoundPrompt.vue         # 首次音效询问（键鼠双路径的模态样本；2027-01-03 裁定移除，见 §17.7 D4）
 src/machine/PauseMenu.vue           # 暂停菜单（继续/搜索/音效/登录/设置/返回主菜单）
 src/machine/SettingsDialog.vue      # 设置弹窗（音效 / 每页条数 / 动效）
 src/App.vue                         # 外壳：外框 + CRT + 转场遮罩 + 底栏（重写）
@@ -1035,7 +1035,7 @@ store 形状、组件 props、改写规则）都以本节为准；与本节冲�
 | 场景 | `src/scene/{screen,clock,boot,nav,tabs,cover}.ts` | — | `ui/{screen,clock,nav,tabs,cover}.ts` |
 | 信号 | `src/signal/{MarkdownBody,PixelAvatar}.vue`、`src/signal/motion.ts` | 369 / 141 / — | `ui/MarkdownBody.vue`、`ui/PixelAvatar.vue`、`ui/motion.ts` |
 | 框架 | `src/frame/ImageFrame.vue` | 58 | `ui/ImageFrame.vue` |
-| 机器 | `src/machine/{SceneHead,TabBar,PixelDialog,LoginDialog,BootScreen,SettingsDialog,SoundPrompt,PauseMenu}.vue` | 44–662 | `ui/` 同名组件 |
+| 机器 | `src/machine/{SceneHead,TabBar,PixelDialog,LoginDialog,BootScreen,SettingsDialog,PauseMenu}.vue` | 44–662 | `ui/` 同名组件（`SoundPrompt.vue` 已于 2027-01-03 移除，见 §17.7 D4） |
 | 页面 | `src/views/{Home,PostList,PostDetail,Links,About,NotFound}View.vue` | 223–1068 | `scenes/*Scene.vue` |
 | 外壳 | `src/App.vue`（接线：自检、标签栏、全局键、账号引导、隐藏 `h1`） | 529 | `App.vue` |
 | 门 | `e2e/pages.spec.ts`（11 条）+ `e2e/helpers.ts` | — | 新写 |
@@ -1052,15 +1052,16 @@ store 形状、组件 props、改写规则）都以本节为准；与本节冲�
    **没有**本地扩类型硬塞字段。同时把引导句从"返回空时展示的是内置样张"改成"没有配置时这里是空的"
    （生产版没有样张，见 §16.2）。
 3. **遮罩透明度：无偏差**（P3 收尾时改过一版）。样机里三处遮罩是三个不同的字面值
-   （音效询问 0.30 / 暂停菜单 0.28 / 登录与设置 0.34），第一版图省事全写成 `var(--veil)`（0.30），
+   （音效询问 0.30 / 暂停菜单 0.28 / 登录与设置 0.34；音效询问已于 2027-01-03 移除，`--veil` 留作调色板默认档），
+   第一版图省事全写成 `var(--veil)`（0.30），
    等于悄悄改了两处颜色；现在三档各建一个 token：`--veil` / `--veil-soft` / `--veil-deep`，
    色值仍只写在 `tokens.ts`，运行期实测与样机逐位相同。
 4. **DOMPurify 白名单层**：样机 `v-html` 直出 markdown，生产版过一层 DOMPurify
    （27 个标签 / 8 个属性）。**注意**：白名单里没有 `span`，将来接 highlight.js 时必须先加，
    否则代码高亮会被静默洗掉 —— 已写在 `MarkdownBody.vue` 顶部注释里。
-5. **aria 增补（纯语义，零视觉）**：`PixelDialog` / `LoginDialog` / `SoundPrompt` 补
-   `role="dialog"` + `aria-modal` + `aria-labelledby`（`pixel-dialog-title` / `login-dialog-title` /
-   `sound-prompt-title`）；外壳 `<main>` 地标 + `.deck` `role="contentinfo"`（`NotFoundView` 根节点
+5. **aria 增补（纯语义，零视觉）**：`PixelDialog` / `LoginDialog` 补
+   `role="dialog"` + `aria-modal` + `aria-labelledby`（`pixel-dialog-title` / `login-dialog-title`；
+   原 `SoundPrompt` 的同类增补随组件于 2027-01-03 移除）；外壳 `<main>` 地标 + `.deck` `role="contentinfo"`（`NotFoundView` 根节点
    相应从 `<main>` 改成 `<div>`，避免两个地标）。
 6. **外壳补一个视觉隐藏的 `h1`**（`.sr-heading`）：样机里只有文章页有 `h1`，其余页面名是机器铭牌
    span，axe 的 `page-has-heading-one` 会拦。补在**外壳**而不是逐页改样机 DOM（与第 5 条同一套做法）；
@@ -1135,7 +1136,7 @@ store 形状、组件 props、改写规则）都以本节为准；与本节冲�
 2. **站点配置接线口径已定**：先把 `config/defaults.ts` 里的首页 / 关于 / 导航文案改成**样机文案**，
    再把这些位置改成读三级配置 —— 默认渲染与样机逐字一致，同时管理员可覆盖。
    字段映射（哪些中文算"站点文案"、哪些算"机器字样/皮肤"）**已确认并落地，见 §18**。
-3. **隐藏 `h1` 保留**（见 17.2 第 6 条）；**音效询问默认项保持现状**（见 17.7 的 D4）。
+3. **隐藏 `h1` 保留**（见 17.2 第 6 条）；**首次手势自动音效询问已移除**（2027-01-03 主人裁定：默认静音，暂停菜单 / 设置手动开启；见 17.7 的 D4）。
 4. 配色 A/B 仍未定稿（`design/README.md` §8），本轮不动。
 5. highlight.js（代码着色）需要先给 DOMPurify 白名单加 `span`；字体子集化仍在 P7。
 
@@ -1158,7 +1159,7 @@ store 形状、组件 props、改写规则）都以本节为准；与本节冲�
 §17.6 是声明级比对（样式/类名/文案），抓不到「声明一样但级联结果不同」这类缺陷。
 收尾时另跑了一轮**运行期**比对：两侧各截同一批页面、按「有封面 / 无封面」变体对齐后
 比几何与计算样式（`.app` / `.screen` / `.screen-inner` / `.tabbar` / `.deck` 的盒子、
-字体与字号、边框与配色、卡片变体、暂停菜单、音效询问、滚动条、动效时长）。
+字体与字号、边框与配色、卡片变体、暂停菜单、音效询问（已移除，见 D4）、滚动条、动效时长）。
 
 **结论**：几何与配色逐项相同（`--motion-step` = 160ms = 样机字面 160ms，
 `--border-thin` = 2px = 样机字面 2px，值等价）。同一轮里发现并处理了 5 处差异：
@@ -1169,7 +1170,7 @@ store 形状、组件 props、改写规则）都以本节为准；与本节冲�
 | D3 | 遮罩透明度被抹平成 0.30（样机是 0.28 / 0.30 / 0.34） | **已修**（见 17.2 第 3 条） |
 | D1 | 底栏站点小字：正式版有、样机没有 | **不是缺陷**：硬要求 3 的用户口径（外壳渲染、位于软键左侧、所有场景常驻）。样机的底栏只有「场景指示 / 软键 / 数据源」，这四段小字是本项目**有意新增**的外壳内容，样机未回写 |
 | D5 | 404：样机 `redirect: home`（源码原话「样机不做 404 页，但不能白屏」），正式版有独立 404 页 | **不是缺陷**：P0 起就有的有意新增（回显原地址，e2e 有断言）。皮肤按旧前端重做排在下一轮（用户已定） |
-| D4 | 音效询问的默认高亮项：样机按方向键打开时，同一按键**又**算一次选项切换（高亮落到「保持静音」）；正式版让位，高亮留在「开启音效」 | **用户已裁定：保持正式版现状**（2026-09-29「音效暂时还可以」）。样机那条是监听器注册顺序的副产物（它自己的冒烟用例用 Shift 打开询问，避开了这个副作用），照搬反而与弹窗自己的默认项矛盾 |
+| D4 | 音效询问的默认高亮项：样机按方向键打开时，同一按键**又**算一次选项切换（高亮落到「保持静音」）；正式版让位，高亮留在「开启音效」 | **已随组件移除**：2027-01-03 主人裁定去掉「首次手势自动弹音效询问」—— 默认静音，音效由用户在暂停菜单 / 设置里手动开启；`SoundPrompt.vue` 及 `sound-prompt-title` 等一并删除（原 2026-09-29「保持正式版现状」的裁定随之作废） |
 
 另外记一条容易误判的：全局 `*` 有 `transition-duration: var(--motion-step)` + `steps(4, end)`，
 所以焦点底色在按下后 160ms 内是**离散中间值**（例如 `rgb(224,241,250)`），
@@ -1260,11 +1261,12 @@ patch 里的执行次序会互相擦掉对方设置的作用域（实测：登�
 于是按 ESC 会在登录框**背后**开出一个菜单）。现在改由外壳在 `nextTick` 里统一收敛：
 
 ```
-watch([pauseOpen, promptOpen, loginOpen], ([菜单, 询问, 登录]) =>
-  void nextTick(() => setScope(菜单 || 询问 || 登录 ? 'pause' : 'scene')), { flush: 'post' })
+watch([pauseOpen, loginOpen, viewKey], ([菜单, 登录]) =>
+  void nextTick(() => setScope(菜单 || 登录 ? 'pause' : 'scene')), { flush: 'post' })
 ```
 
-一处收口，三个模态的开关都走它，不再依赖各组件自己的时序。
+一处收口，外壳级模态的开关都走它，不再依赖各组件自己的时序。（音效询问已于 2027-01-03 移除；
+P5 起 `viewKey` 也进观察名单，见 §23.1。）
 
 **门**：`e2e/pause.spec.ts` 新增 4 条（点面板外关菜单、搜索态点面板外只退一层、
 登录框不叠且开着时按 P 无效、密码错误时框不关且取消后不留提示），全套 47 条通过；
@@ -1407,7 +1409,8 @@ P0–P3 期间的 `NotFoundView` 是占位皮肤（约 19 行），本轮按**�
 「Tab 进正文后按方向键，键盘不会失效（焦点必须收回外壳内）」：Tab 到正文 → 方向键 → 断言
 `document.activeElement` 不在 `body`、且在外壳子树内 → 按 `P` 菜单必须打开。
 （该用例第一版挂在「首访音效询问框」上：第一次按键会被那个模态先吃掉，`P` 就轮不到外壳，
-所以在用例里预置了 `synthspark-icespark-sound-prompt` 把它关掉。）
+所以在用例里预置了 `synthspark-icespark-sound-prompt` 把它关掉。2027-01-03 起首次手势自动音效询问已移除，
+该预置键已从全部 e2e 清理。）
 
 ## 22. 本轮计数与门（2026-09-29）
 
@@ -1634,7 +1637,8 @@ P0–P3 期间的 `NotFoundView` 是占位皮肤（约 19 行），本轮按**�
 
 ### 24.4 一条被改正的既有用例（不是放宽断言，是它原先"因为缺陷才对"）
 
-`parity-keyboard.spec.ts` 的「模态作用域生效」原先用 **Enter** 开音效询问框。
+`parity-keyboard.spec.ts` 的「模态作用域生效」原先用 **Enter** 开音效询问框（该询问已于 2027-01-03 移除，
+本用例的模态样本现为暂停菜单；下面保留当时的历史记录）。
 首页焦点正落在第一张卡上，而样机的「首次手势」与输入内核是**两个独立监听器**，
 同一个 `Enter` 两边都收得到 —— 于是它「既开框、又进了文章」：那次导航自带一次输入锁
 与一次作用域重置，把这条用例要验的东西搅在一起。修好收口之后作用域正确地停在 `pause`，
@@ -1685,7 +1689,7 @@ P0–P3 期间的 `NotFoundView` 是占位皮肤（约 19 行），本轮按**�
 - `AboutView` / `LinksView` 删掉 `cancel` 分支（返回 false 交给全局）；
 - `TabBar` 删掉 `cancel → blurTabs()`；
 - `App.vue` 全局删掉「焦点分区是 tabs 就不起菜单」那条例外。
-- **模态照旧优先**：暂停菜单 / 登录框 / 音效询问 / 页面自己的确认框开着时，ESC 关的是那一层
+- **模态照旧优先**：暂停菜单 / 登录框 / 页面自己的确认框开着时，ESC 关的是那一层
   （这是「模态必须能被 ESC 关掉」的键盘可达性要求，与本节不冲突）。
 - 顶部的「↑ 到首行再往上 → 焦点交给标签栏」这条路**保留**（那是方向键的活，不是 ESC 的）。
 
@@ -2442,7 +2446,7 @@ TAB 出正文 · ESC 失焦 · Shift+N 文稿 · Shift+M 资料 · [Shift+V 预�
 `.screen` 同属「定位元素、z-index auto」那一档，于是**树序在后的赢** —— 真机实测
 `elementFromPoint` 在软键位置上命中的就是软键本身。
 
-`absolute` 的遮罩（暂停菜单 `.pause-mask`、登录框、音效询问）只铺满 `.screen` 的盒子，与底栏
+`absolute` 的遮罩（暂停菜单 `.pause-mask`、登录框）只铺满 `.screen` 的盒子，与底栏
 **不重叠**，所以从前看不出问题；真正会露出来的是**铺满视口（`position: fixed`）的遮罩** ——
 全站共四处：写作页 `/write` 的 `.sheet-mask`、外链管理页的 `.del-mask`、
 `TextEditorDialog` / `PixelDialog` 的遮罩。其中写作页的窄屏预览是用户第一眼撞上的那处。
@@ -2916,7 +2920,7 @@ P1 收尾时做过一次**人工**产物验证（§14.6：「`npm run build` 后
 
 硬要求里那条「**单独用鼠标或单独用键盘都能完成全部交互**」此前只有两半：
 `parity-keyboard.spec.ts`（断言鼠标一次没动过）与 `parity-mouse.spec.ts`（断言 keydown 一次没发生过），
-但**两道门都只覆盖外壳**（软键、音效询问、底栏）。页面里的鼠标路径散在各页 spec 里，
+但**两道门都只覆盖外壳**（软键、暂停菜单、底栏）。页面里的鼠标路径散在各页 spec 里，
 多数只是「点了一下」，**没有任何一处证明「这一整段旅程里一次键盘都没按过」**。
 
 这是真会出事的地方：鼠标路径与键盘路径走的是**两套入口**（原生 `click` 事件 vs 手柄层派发的
@@ -2942,7 +2946,7 @@ P1 收尾时做过一次**人工**产物验证（§14.6：「`npm run build` 后
 
 ### 37.2 写这道门时踩到的两个坑（都记在用例注释里）
 
-1. **音效询问是「首次手势」触发的模态**：管理页那条一开始漏写
+1. **音效询问是「首次手势」触发的模态**（2027-01-03 已移除，`synthspark-icespark-sound-prompt` 预置键已从全部用例清理；下面是当时的记录）：管理页那条一开始漏写
    `synthspark-icespark-sound-prompt`，Playwright 的第一下点击正好被它吃掉 ——
    卡片按钮其实没被点到，表现却是「点了编辑但表单没填」。凡是要点东西的用例都得先写这个标记。
 2. **芯片 testid 用的是分组名**（`frowGroups` 里 `key: g.name`），不是分组 id；
@@ -3001,7 +3005,7 @@ P1 收尾时做过一次**人工**产物验证（§14.6：「`npm run build` 后
 ## 39. 逐页纯键盘门：与 §37 对称的另一半（2026-10-01）
 
 §37 把「纯鼠标」铺到了页面，这一轮补对称的另一半：**逐页的纯键盘旅程**。
-`parity-keyboard.spec.ts` 守的是外壳（音效询问、软键、Tab 交还浏览器、文章页 TAB 顺序），
+`parity-keyboard.spec.ts` 守的是外壳（暂停菜单、软键、Tab 交还浏览器、文章页 TAB 顺序），
 各页 spec 里的键盘用例也不少，但同样**没有一处逐页证明过「这一整段旅程里一次指针事件都没发生」**。
 键盘路径还独有几条容易坏的：按键被 `preventDefault` 吞掉、`inputLocked` 期间只放行 START、
 `focusZone === 'tabs'` 时场景收不到方向键、原生 Tab 与自绘光标抢焦点（§32.3 那一类）。

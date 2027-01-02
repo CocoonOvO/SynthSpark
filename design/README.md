@@ -263,7 +263,7 @@ cd design/icespark-prototype && npm install && npm run dev
 | 视觉相邻导航 | `ui/focus.ts` | `spatialIndex()`：←→ 走同行、↑↓ 走同列，不是「一张一张依次切」 |
 | 暂停菜单 | `ui/PauseMenu.vue` | 全局导航 + 全局设置的唯一入口；搜索是真检索，不是占位 |
 | 登录弹窗 | `ui/LoginDialog.vue` | 真实 `POST /api/auth/token`（form-urlencoded），失败原样显示后端 `detail` |
-| 8bit 音效 | `ui/sfx.ts` | WebAudio 方波实时合成，**零音频资源**；默认静音，首次交互时询问 |
+| 8bit 音效 | `ui/sfx.ts` | WebAudio 方波实时合成，**零音频资源**；默认静音，首次交互时询问（样机口径；正式版 2027-01-03 起已移除自动询问：默认静音，暂停菜单 / 设置手动开启） |
 | 唯一焦点样式 | `pixel.css` `.focusable` | 浅蓝底 + 盒子内侧左右两块闪烁方块；**不允许任何场景再写第二套焦点** |
 | 像素画框 | `ui/ImageFrame.vue` | 画框叠抖动网点，让真照片也归入点阵世界；无图时同尺寸占位 |
 | markdown 渲染 | `ui/MarkdownBody.vue` | `markdown-it`（`html:false`）；标题/代码/表格走像素字，正文走中文黑体 |
@@ -507,8 +507,8 @@ node e2e/shots.mjs     # 现场出图 31 张 → design/icespark-shots-v3/（本
 
 - **调色板 A / B 二选一**（或各取所长）—— 现在变量真的生效了，这一项才第一次真正可评
   → **已定稿（P1）**：白底 + 浅蓝主体，正式版 `icespark/src/styles/tokens.ts` 只保留一套 `PALETTES.icespark`，颜色只许写在该文件（配色门守着）。
-- 8bit 音效默认静音的判断是否合适（现为首次交互询问）
-  → **正式版沿用**：默认关，首次交互弹「音效检查」询问（`icespark/src/machine/SoundPrompt.vue`）。
+- 8bit 音效默认静音的判断是否合适（样机为首次交互询问）
+  → **已变更（2027-01-03 主人裁定）**：正式版移除「首次手势自动弹音效询问」（`SoundPrompt.vue` 已删除）；默认静音，音效由用户在暂停菜单 / 设置里手动开启。
 - 未实现页面：作者页、个人中心、写作/编辑页、404、后台
   → **已由正式版接管**：作者页 `/user/:username`（P4）、个人中心 `/profile`（P5）、写作/编辑 `/write/:key?`（P6）、404 `/:pathMatch(.*)*`（P3）、后台 `/admin/site`、`/admin/links`、`/admin/audit`（P5）。
 - 搜索目前是菜单里的一个模式，是否要提升为独立标签页（现在共 4 个 tab）
