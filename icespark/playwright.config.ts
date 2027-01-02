@@ -82,7 +82,7 @@ const projects: Project[] = [
   {
     // dev 服务器上的全套用例（除 production 与真实后端集成 spec）：开发期跑得最快、迭代最舒服
     name: 'chromium',
-    testIgnore: [/production\.spec\.ts/, INTEGRATION_SPECS],
+    testIgnore: [/production\.spec\.ts/, /seo-ssr-cli\.spec\.ts/, INTEGRATION_SPECS],
     use: { ...devices['Desktop Chrome'] },
   },
   {
@@ -95,7 +95,7 @@ const projects: Project[] = [
      * 之后两年（轮）没人再做过：dev 全绿不等于能上线。
      */
     name: 'preview',
-    testMatch: /production\.spec\.ts/,
+    testMatch: /(?:production|seo-ssr|seo-ssr-cli)\.spec\.ts/,
     use: { ...devices['Desktop Chrome'], baseURL: 'http://localhost:4175' },
   },
 ]
