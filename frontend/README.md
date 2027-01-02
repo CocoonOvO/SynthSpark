@@ -174,3 +174,10 @@ themeStore.setTheme('theme-id')
 ---
 
 *SynthSpark Frontend | Vue3 + TypeScript*
+
+---
+
+## 附：旧前端主题系统与冻结状态（自 AGENTS.md §7.5 迁入，2027-01-02）
+
+- 目录 `frontend/src/themes/`：`system/`（10 套内置主题，入库）+ `custom/`（**gitignored**，自研主题不入库）；custom 与 system 同 id 时自定义覆盖。旧前端已冻结保留，主题系统仍可运行，但不再新增功能/不修旧契约漂移。
+- 每个主题目录含 `theme.json`（id/name/icon/category/behaviors）、`theme.css`（必须用 `:root[data-theme="id"]` 选择器压过默认变量）、可选 `theme.ts`（`activate(ctx)` 返回 cleanup + 可选 `deactivate`）。Vite `import.meta.glob` 编译期扫描；非法主题跳过并输出 `[主题系统]` 警告；新增主题后 dev 需重启，`npm run build` 自动扫描；判断主题能力用 `themeHasBehavior(id, 'matrix-rain')`，**禁止硬编码主题 id**。默认主题由 `site.defaultTheme` 控制（仅首次访问用户生效）。icespark 新前端只有一套 `PALETTES.icespark` 配色，不接旧主题系统。

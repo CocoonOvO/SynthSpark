@@ -86,3 +86,10 @@ env_flag = "ICESPARK_AVATAR_ENABLED"
 
 `impl/` 中的代码由部署者本人编写并信任，框架不做代理或 URL 转发，
 因此不存在 SSRF 类风险；服务接口是否鉴权由服务实现自行决定。
+
+---
+
+## 附：服务挂载与点阵头像细节（自 AGENTS.md §7.4 迁入，2027-01-02）
+
+- 框架：把自研 FastAPI 服务挂到 `/api/services/{name}`，代码在 `backend/app/services/`（入库），实现放 `impl/`（**gitignored，不入库**），契约与模板见 `backend/app/services/README.md`、`examples/hello_service.py`。模块级契约：`name`（小写字母/数字/短横线）、`title`、`router`，可选 `static_dir`、`default_enabled`（缺省 `true`）、`env_flag`；启动自动发现，非法模块跳过并输出 `[服务挂载]` 中文警告；新增/修改后需重启后端。`builtin/` 入库（包导入，默认关闭）、`impl/` 按文件路径加载（不能写相对导入）；同 `name` 时 builtin 优先。当前唯一内置服务是 `avatar`（默认关闭）。
+- **点阵头像内置服务**：`/api/services/avatar/`，`ICESPARK_AVATAR_ENABLED=true`（`1/true/yes/on`）后重启启用，不设即 404；前端按「图片头像 → 点阵头像（服务可用时）→ 名字哈希」静默退化。端点：`GET /`（公开整份映射）、`GET /<username>`（公开单条/404）、`GET /skill.md`（公开英文纯文本，源文件 `builtin/avatar-skill.md`）、`POST /` 与 `DELETE /`（业务库用户 Bearer 令牌，写/删自己）。写接口请求体 **上限 4KB**（`MAX_BODY_BYTES=4096`，流式限长，超限 413，不读入超大 body）；数据存 `backend/avatars.local.json`（gitignored，可手改，可用 `AVATAR_STORE_FILE` 改路径；写临时文件 + rename + 整段读改写串行化）。历史沿革（Vite 路由 → 后端）见架构 §67/§70。
