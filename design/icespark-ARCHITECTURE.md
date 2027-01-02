@@ -5257,15 +5257,15 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
 
 ---
 
-## 76. 2027-01-02 SEO 预渲染 / 水合方案讨论记录（设计阶段，尚未实现）
+## 76. 2027-01-02 SEO 预渲染 / 水合方案讨论记录（设计记录，已实现见 §77）
 
-> 本节记录本轮 SEO 方案的讨论结论与待办；**尚未进入实现**，实现后按轮次补门与验收。相关临时调研/实验报告已清理。
+> 本节记录本轮 SEO 方案的讨论结论与待办；**设计记录，已实现**——实现落点、提交、门禁与偏差/遗留见 §77（Phase 1–4，已验收）。相关临时调研/实验报告已清理。
 
 ### 76.1 已确认的方向与口径
 
 - **渲染交付路线**：同一 URL、同一份 HTML 给所有人（不按 UA 分流——动态渲染已弃用）。前端产出公开内容页的预渲染 HTML（文章详情、首页、`/posts` 第一页、`/user/:username`、`/about`、`/links`；列表固定 6 条 = 当前可配置范围最大值），后端/脚本生成预渲染文件；部署端（nginx）按「文件存在即返回，否则回退 `dist/index.html` + 现有 SPA」分流；**命中预渲染还须查询串为空**——带查询串（`?page=`、`?group=`、`?tag=` 等）一律回退 SPA（nginx 用 `map $args` 生成候选文件路径：`$args` 为空才指向预渲染文件，否则指向不存在的路径；否则 `/posts?page=2` 会错误命中 `/posts` 的静态页，与「查询参数页暂不做 SEO」冲突；上一轮实验已实测该现象）。`/api/*` 优先反代、不能被回退吞掉；`/profile`、`/admin/*`、`/tasks`、`/write`、`/search` 绝不预渲染。
 - **无 JS 可见内容/元数据**：预渲染 HTML 含完整语义正文、唯一 `h1`/`main`、页面级 `<title>`、`meta description`、canonical、OG/article（真实域名就绪后）；锚点为真实 `<a href>`；资源引用与 `dist` 同批 hashed 资源。
-- **meta description 按路由生成**：文章用 `introduction`、用户用 `bio`、其余回退站点 `description`；预渲染与前端同一套规则/回退，保证静态 HTML 与最终 DOM 一致（尚未实现）。
+- **meta description 按路由生成**：文章用 `introduction`、用户用 `bio`、其余回退站点 `description`；预渲染与前端同一套规则/回退，保证静态 HTML 与最终 DOM 一致（已实现见 §77）。
 - **开机自检**：预渲染页跳过约 1.48s 开机动画（`html[data-prerender="1"]` 钩子，普通入口不受影响）；否则会出现「正文→boot→正文」回跳。实测预渲染页首屏内容约 80–120ms vs 直接 SPA 约 1.5s。
 - **水合（hydration）**：确定要做；由真实 Vue 渲染（SSR）产出 HTML + 初始数据/标记；前端区分预渲染页与普通页，校验通过复用 DOM 接交互、不重复请求已内嵌数据，校验失败/版本或结构异常时自动回退普通前端渲染并重新取数（自我纠正）。可行性实验已完成并独立复核 PASS（可行，原型级，仅文章详情页；分支 `feat/seo-hydration-spike` HEAD `ffa6be42`），详见 §76.4。此前预渲染一致性实验分支 `feat/seo-prerender-consistency`（`216d2bfc` boot 钩子 + `8d2709e3` 原型）已验证「静态预渲染 + SPA 接管重画」路线。
 - **开关与失效**：SEO 开关关闭时**不清空**已生成的预渲染目录，只停止生成/刷新（旧文件残留可接受，管理员可手动清理）；重开时由周期检查更新过期页。发布/更新/删除文章、用户、配置等触发对应预渲染变更，周期扫描兜底（批量对比清单与数据库，不得逐页查库）；删除到清理之间的旧文件残留视为正常延迟；已删文章的旧预渲染文件由触发/扫描清理，真 404 策略另定。
@@ -5289,6 +5289,57 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
 - **关键实测（`ffa6be42`）**：SSR 24,852B（无 JS 892 字、唯一 h1/main、177 个 `data-v-*`）；真水合 12/12 关键节点复用、166/213 连通（47 = MarkdownBody v-html 11 顶层 + 36 后代被重设）；内嵌 5 组接口 0 请求（仅封面图 1）；首屏内容 38–66ms / LCP 88–148ms（直接 SPA 1527/1572ms）；登录态水合后恢复且 SSR HTML/payload 无敏感；交互 13 步一致；19 变体 × prod/dev = 38 次负例全部回退（坏 JSON/缺字段/类型错/版本不符/结构缺失重复/无标记），好路径不误回退；L2 门禁全绿（单测 28/301、E2E preview 7 / dev 345、构建/预算/独立性）。
 - **产品化必须补齐**：① 生产 SSR 构建与渲染入口（替换 Vite dev 离线脚本），路由级数据 loader（服务端经统一接口批量取数、客户端消费内嵌数据）；② 每请求 router/presenter/store 隔离（现 `scene/nav.ts`/`tabs.ts` 模块级单例与 presenter 不 dispose 隐患）；③ 同构消毒（DOMPurify 或等价服务端白名单清洗）；④ 确定性渲染（时钟/随机等；跨分钟加载现会 1 条 prod console.error + patch）；⑤ 多路由（首页、`/posts` 固定 6、文章、用户、关于、外链）与各页结构校验/负例；⑥ head meta 单一来源（现 SSR 脚本手写 title/description 与 `documentMeta.ts` 规则重复）＋按路由 description/canonical/OG；⑦ 冷缓存字体 CLS 0.09–0.13（738KB 字体交换；需字体子集化/`font-display`/`size-adjust`/或等待字体；不能把「水合 CLS=0」当结论）；⑧ 初始数据脚本/属性水合后清理（现 +1 节点/7.85KB 残留）；⑨ `hydrate-exception` 异常回退覆盖；⑩ 未声明字段 DOM 篡改不在校验内（作者名/正文段落等，按口径记未覆盖/待定）；⑪ 匿名点赞 localStorage 个性化态静默重读；⑫ v-html 子树替换取舍（100% 原位需 VNode）；⑬ CSP 对内联 JSON/脚本的影响；⑭ 慢网/非 Chromium/真实部署复测。
 - **范围外/待定（2027-01-02 主人口径）**：内容治理（审核/索引/披露等）与本次 SEO 实现无关，不纳入；查询参数页 SEO 暂不做；真 404 策略待定；「站点设置里单开 SEO 段」（先放 SEO 开关，后续 SEO 可配置项归此段）。
+
+## 77. 2027-01-02 SEO 预渲染 / 水合系统实现记录（Phase 1–4，已实现）
+
+> §76 为设计记录；本节为落地记录（实现落点、提交、门禁与实测、与 §76 的偏差/遗留；后续优化指向 §76.3）。运行期细节见 `backend/README.md` §11，部署规则（nginx 等价示例、首次开启/关闭/重开、Node 版本与 `PRERENDER_*`）见根 `README.md`「部署说明」，约束见 `AGENTS.md` §2/§4/§7/§8。
+
+### 77.1 实现落点与提交
+
+| 阶段 | 提交（tip） | 落点 | 规模 / 要点 |
+|------|------------|------|-------------|
+| Phase 1 站点设置 SEO 段（task-21） | `49c16ce4` feat + `a25d86bd` docs（tip `a25d86bd`） | `icespark/src/config/seo.ts`（`validSiteBase` 等站点地址校验）、`config/defaults.ts` + `types.ts`、`views/AdminSiteView.vue` SEO 段（`role=switch` 开关 + 地址输入，保存前本地校验）、`public/site.config.example.json`、`e2e/admin-site.spec.ts`、`src/config/__tests__/seo.spec.ts` | 8 文件 +675/-17；`seo.enabled` 默认 `false`、`seo.siteUrl` 默认 `""`；无后端/OpenAPI 改动 |
+| Phase 2 icespark SSR + 水合产品化（task-24；task-26 独立验收 PASS） | `2729b200`（feat）、`7ec49311`、`87c50a12`（test）、`756bfb1a`（fix：路由级 CSS/modulepreload + 路由白名单收紧；tip `756bfb1a`） | **SSR**：`icespark/ssr/entry-server.ts`（真 Vue SSR：`createSSRApp` + `renderToString`，每 job 隔离/确定性/同构消毒、meta 单一来源）、`icespark/ssr/cli.mjs`（渲染 CLI：`--job/--dist/--ssr/--help`，stdout 单行 JSON 6 页 + buildId，stderr 错误对象 exit 1/2）、`vite.ssr.config.ts` → `dist-ssr/entry-server.js`；**水合**：`src/hydration/state.ts`（检测/校验/清理/回退）、`job.ts`（公开数据装配）、`route.ts`（6 路由精确白名单）、`src/main.ts` 水合分支（失败/异常回退 SPA 重取）、`src/frame/documentMeta.ts` 统一 title/description/canonical/OG/Twitter、`src/signal/markdownSanitize.ts` 同构消毒、`src/styles/pixel.css` `font-display: optional`；**构建**：`vite.config.ts` `build.manifest` → `dist/.vite/manifest.json`；E2E `seo-ssr.spec.ts` / `seo-ssr-cli.spec.ts` + 夹具 `ssr-fixtures.ts` | 46 文件 +5522/-183（相对 `a25d86bd`）；`npm run build` = `type-check && build:only && build:ssr`；无后端/OpenAPI/`schema.d.ts`/tokens 改动 |
+| Phase 3 后端预渲染模块（task-28；task-30 独立验收 PASS） | `ca1af803`（feat）、`0b3d2987`（fix：空白字符路由段对齐 CLI）、`5d19a611`（fix：`--dist` 使用解析后的构建目录；tip `5d19a611`） | `backend/app/prerender/` 9 文件（`routes/data/renderer/storage/sitemap/service/scheduler/trigger/__init__`）；`app/config.py` 6 项 `PRERENDER_*`（默认值与钳制）；`@prerender_trigger` 挂 `posts/users/site_config/groups/tags/links/avatars` 7 个 scope；`app.py` lifespan 启停预渲染服务/调度器；适配器新增 `list_published_posts_for_prerender()` 等（`adapter/base.py` + PG/SQLite 双方言）；`tests/test_prerender_{core,service,db,api}.py` + 桩/辅助 + `test_platform_config.py` 更新（保留旧 SEO 反回归 + 补新模块口径） | 32 文件 +7157/-3（相对 `a25d86bd`）；无新表/新列/HTTP 路由；OpenAPI 不变；未复活旧 `app.seo`/`/api/seo/*`/`SEO_ENABLED`/`seo_db` |
+| 集成 | `e79e9db7` merge（父 `756bfb1a` + `5d19a611`） | `integration/seo-system` tip；Phase 2 以快进并入（无 merge commit），Phase 3 经 merge 合入 | — |
+| Phase 4 文档/部署规则（task-32） | `docs/seo-system`（base `e79e9db7`；含 master 瘦身合并 `4c6c3dc9`） | 根 `README.md`（核心特性/站点配置/部署说明 nginx 等价示例/测试基线/边界）、`backend/README.md` §1 + §11、`AGENTS.md`（瘦身版 §2/§4/§7/§8/§10）、本 §77（§76 标注）；`SKILL.md` 未改；不新增部署配置文件 | 只改文档；nginx 规则写进 README「部署说明」 |
+
+### 77.2 最终形态（与 §76 设计对照）
+
+- **渲染交付**：同一 URL 同一份 HTML（不按 UA 分流）；6 类公开页：`/`（首页固定 3 条）、`/posts`（固定 6 条）、`/post/:key`（全部已发布，key=slug 空则回退 id）、`/user/:username`（启用中且 ≥1 篇已发布）、`/about`、`/links`。输出目录 `PRERENDER_OUTPUT_DIR` 布局：`index.html`/`posts.html`/`about.html`/`links.html`/`post/<decoded key>.html`/`user/<username>.html` + `manifest.json` + `sitemap.xml` + `robots.txt`（详见 `backend/README.md` §11）。
+- **nginx 分流**：`map $args` + `try_files`——仅无查询串命中预渲染文件，否则回退 `dist/index.html`（SPA）；`/api/*` 优先反代、未命中不透传 HTML；`/skill.md` 照旧；`/assets`、`/fonts` 缺失 404；`/sitemap.xml`、`/robots.txt` 由预渲染输出目录提供；禁止 `/__prerender/`、`manifest.json`、`/.vite/`；`dist/.vite/manifest.json` 必须随 dist 保留但不得对外；真实 404 未实现。等价示例见根 `README.md`「部署说明」。
+- **水合**：SSR HTML 带 `<html ... data-hydration="1" data-prerender="1">` 与内联 `<script type="application/json" id="__ICESPARK_STATE__">`（payload `version/buildId/route/page/clock/data`）。`main.ts` 检测（无查询串 + 有状态脚本 + 版本/构建号/路由/结构/DOM 与数据校验）通过即真水合复用 DOM（6 路由：内嵌数据 0 请求、head（含 LINK）0 变更）；校验失败/异常回退普通 SPA 渲染并重取（`data-hydration-mode`/`data-hydration-reason`）；水合后清理状态脚本与 `data-hydration`/`data-prerender` 属性。开机自检：`scene/boot.ts` 的 `preRendered` 依据 `html[data-prerender="1"]` 让预渲染/水合页跳过开机动画；`/search`、`/admin/*` 等非公开页始终普通 SPA 入口。
+- **元数据**：`documentMeta.ts` 为单一来源；title 按路由、description 文章用 `introduction`/用户用 `bio`/其余回退站点 `description`；canonical/OG/article/Twitter 用 `seo.siteUrl`（为空/非法时不输出假 URL）；静态 HTML 与最终 DOM 一致。
+- **开关与失效**：`seo.enabled` 严格 JSON `true` 才开启、每轮扫描现读（无需重启）；关闭不清空/不更新/不调渲染器（旧文件仍被 nginx 命中）；重开由扫描补齐；`seo.siteUrl` 空/非法：sitemap 跳过（旧保留）、robots 去 `Sitemap:`、页面无 canonical/OG；恢复自动补回。
+- **触发/扫描/清理**：`@prerender_trigger(scope)` 成功返回后标脏 → 0.5s 合并后台扫描（`wait_for_lock=True`）；周期扫描（默认 60s，钳制 1..86400）`wait_for_lock=False` 忙则跳过；逐页 `sourceVersion`（排除易变计数）增量重建，构建号变化全量重建；删除/下架/归档/用户停用/孤儿文件清理；渲染失败/超时（默认 60s，钳制 1..600，杀进程组）保留旧产物、下次补偿；`manifest.json` 不对外；单次扫描 ≤11 次批量查询（与页数无关）。
+- **数据访问**：新查询在 `adapter/base.py` 声明并在 PG/SQLite 双方言实现（如 `list_published_posts_for_prerender()`）；开关经配置库 `get_site_config()`；无新表/列、无 `db_manager.prerender`、无 HTTP 路由；`test_platform_config.py` 钉住新口径与旧反回归。
+
+### 77.3 门禁与实测数字（来源：task-26 / task-30 独立验收；实现报告见 task-24 / task-28）
+
+- **后端**（`5d19a611`）：默认门 **638 passed / 38 deselected / 0 failed / 0 skipped**（159.83s；= 538 + 新 100 条）；真实服务端到端探针 **76/76**（6 类页面生成/关闭不清空/重开补齐/删除清理/构建号/超时/坏输出/路径安全等；独立空库 + 真实 CLI + wrapper 模式）；`DIST_DIR` 六形态矩阵通过（部署根/源码根/未构建/直接 dist/未配置/包装脚本）；OpenAPI 未变（70 paths / 94 operations / 61 schemas，指纹 `sha256:1ad3eecc87ddb8b7`）；`/api/seo`、`/sitemap.xml`、`/robots.txt`、`/manifest.json` 均 404。
+- **icespark**（`756bfb1a`）：`npm run check` 八段全绿——独立性 9 条 PASS、`tokens:check` PASS、单测 **31 文件 / 413 条**、oxlint 0/0、eslint 0、`api:check` PASS（离线快照 70/94/61，指纹 `1ad3eecc87ddb8b7`，`schema.d.ts` 未改）、`vue-tsc` PASS、budget PASS（入口 JS **69.93/72 kB**、入口 CSS 4.33/8 kB、最大懒加载 56.72/72 kB、字体 738.23/800 kB、dist **1592.14/2048 kB**、77 懒加载块）；`test:e2e:dev` **354 passed**（42 spec：既有 348 + `seo-ssr.spec.ts` 6）；`test:e2e:preview` **16 passed**（`production.spec.ts` 7 + `seo-ssr.spec.ts` 6 + `seo-ssr-cli.spec.ts` 3）；无 `test.skip`。
+- **独立探针（task-26）**：自建三套 411（CLI 黑盒）+ 484（水合/回退/SPA）+ 21（CLS/字体/无 JS/慢 JS）断言全过；关键实测：6 页水合后内嵌数据 0 请求、head（含 LINK）0 变更、文章页 25 类变体回退 + 跨路由 5 类 + hydrate-exception + no-marker 全回退、慢 JS 300/800/1500ms CLS 0.0000（预置路由 CSS 后）、冷/热字体 CLS 0、构建资产 `assets/index-BAANhRLU.js` 与 `dist-ssr/entry-server.js` 144,301B。
+- **文档基线**：根 `README.md`「测试基线与验证细节」「本机测试环境与账号」按上述数字同步并注明来源。
+
+### 77.4 与 §76 设计的偏差 / 遗留
+
+- **已按 §76 落地**：6 类公开页 + `/posts` 固定 6 条、查询串门禁（带查询串回退 SPA）、`/search` 不索引且 `Disallow: /search`、真 SSR/真水合 + 校验失败回退重取、`seo.enabled` 关闭不清空、重开扫描补齐、`sitemap.xml`（含 `lastmod`）/作者页、`/api/*` 不被吞、路径穿越安全、`html[data-prerender="1"]` 跳过开机动画、设计记录/规范/运行期细节分文档（§76 / `AGENTS.md` / `backend/README.md` §11）。
+- **实现选择与偏差**：
+  - 预渲染数据由**后端**装配（`app.prerender` 经适配器批量取数后以 job JSON 交给 CLI），CLI 不连库不联网；§76.1 只写「后端/脚本生成」，此为落地选择。
+  - 首页固定 3 条、`/posts` 固定 6 条（列表 6 条为 §76 口径；首页 3 条为现有首页展示口径）。
+  - 水合入口用 `data-hydration="1"` + 内联 JSON 状态脚本（`__ICESPARK_STATE__`）；与 §76 原型期 `html[data-prerender="1"]` 钩子并存（后者用于跳过开机动画，水合后清理）。
+  - 首屏/LCP：§76.2 的预渲染页 ~80–120ms vs 直接 SPA ~1.5s 在 task-26 独立复测为预渲染页内容可见 159ms / LCP 176ms（查询串回退 SPA 内容可见 1898ms / LCP 1552ms）；冷字体 CLS 以 `font-display: optional` 消除（冷/热/慢 JS 均 0；未做字体子集化）。
+  - 文章页 `#` 标题在预渲染/水合页降为 `h2.md-h1` 以满足唯一 `h1`（普通入口保持既有 markdown 输出）；`MarkdownBody` `v-html` 子树在水合时由 Vue 重设（非 100% 原位，与 §76.4 预期一致）。
+  - 触发范围含 `complete_task`（任务板自动发布）、头像上传与点阵头像保存/删除；**评论/点赞/浏览不挂钩**（易变计数不进源版本；如需评论/点赞后快速更新需扩展触发并评估重建频率）。
+- **§76.4 产品化清单**：①–⑨、⑬ 已落地（生产 SSR 构建与渲染 CLI、每 job 隔离、同构消毒、确定性、多路由结构校验/负例、head meta 单一来源、冷字体 CLS、初始数据/属性清理、hydrate-exception 回退、CSP 影响写入部署说明）；⑩（未声明字段 DOM 篡改不在校验内）与 ⑫（`MarkdownBody` `v-html` 子树非 100% 原位）按口径保留为已知边界；⑪ 匿名点赞 localStorage 个性化态未单独复核；⑭ 慢网/非 Chromium/真实部署复测未做。
+- **遗留 / 未做（后续指向 §76.3）**：
+  - 查询参数页（`/posts?page=`、`?group=`、`?tag=`）与 `/search` 的预渲染/索引、干净路径归档页、分页自指 canonical/noindex：按 §76.3 暂不做，文章量增大后重评。
+  - 真实 404 策略（已删/不存在文章状态码）、内容治理、真实部署复测：未做（软 404 由 SPA 承接；nginx 规则为等价示例，实际部署需按环境复核中文 slug/缓存/CSP）。
+  - 多 worker/多实例并发扫描未验证（进程内单飞；当前单进程 uvicorn 部署）；`siteUrl` 带查询串等极端值后端按空处理而 CLI 可能仍出 canonical 的边缘差；`/search` 仅 robots Disallow（未加 noindex），`/posts?page=` 等查询页未加 noindex/Disallow。
+  - 易变计数快照：评论/点赞/浏览变化不单独触发重建（预渲染 HTML 为生成时快照）。
+  - 字体子集化（738.23KB 全量在 800KB 预算内）、入口 JS 余量 2.07KB：仍为已知关注项。
+  - `PRERENDER_RENDERER_DIST_DIR` 在包装脚本场景须显式设置才能主动发现「前端重建但内容零变化」（已写入 README 与 `backend/README.md` §11）。
+- **文档口径**：`SKILL.md` 无对外 API 变化未改；`AGENTS.md` 保持瘦身版（只加约束/红线）；`README.md` 管部署/测试基线/边界；`backend/README.md` §11 管运行期细节。
 
 ---
 
@@ -5319,4 +5370,4 @@ connect 中间件挂到 Vite 的 dev / preview 服务器上。这条路线有一
   - **边界**：确认键淡边框依赖所在确认容器 + `confirm-ok` 类/注释约定（未来新确认框需沿用）；聚焦/取消沿用全局 `.focusable`（光标对比 2.53:1 为既有全局规则）；颜色 0.16s 过渡（视觉校验取稳态）；Write 确认键 chip hover 沿用全局普通 chip hover（blue-200），Tasks/AdminLinks 确认键无专属 hover；错误条背景仍 blue-100；保留的 spark 项不动；详见架构 §74。
 - **请求层**：默认超时 15s（可配）、`AbortSignal` 可取消；`ApiError` 归一化 `http/timeout/network/aborted/invalid-response`（含 200 非 JSON/非法 JSON）；401 通过统一 handler 通知 auth store（仅 401 登出，网络/5xx 不改本地登录态）；类型来自生成契约。
 - **旧前端 `frontend/`**：**冻结保留**（线上是 icespark）；不再修 `frontend/API-SURFACE.md` §14 的 20 条契约漂移、不新增功能；旧 E2E 含陈旧断言，不作默认验收门。**样机 `design/icespark-prototype/`**：冻结视觉/交互参考，不修改。
-- 文档口径：`SKILL.md` / `AGENTS.md` 为当前契约与运维口径；`frontend/API-SURFACE.md` 为历史快照；`design/icespark-ARCHITECTURE.md` 保留逐轮决策（最新 §76 设计讨论记录，尚未实现）。
+- 文档口径：`SKILL.md` / `AGENTS.md` 为当前契约与运维口径；`frontend/API-SURFACE.md` 为历史快照；`design/icespark-ARCHITECTURE.md` 保留逐轮决策（最新 §77 SEO 预渲染/水合实现记录；§76 为设计记录）。

@@ -1,6 +1,6 @@
 # SynthSpark 后端说明（backend/README.md）
 
-> 后端配置参考、运行期契约细节、目录级管理说明。**约束与行为红线见 `AGENTS.md`**；站点配置与项目级部署/排障见根目录 `README.md`；远端 Agent 的 HTTP API 用法见 `SKILL.md`；服务挂载见 `app/services/README.md`。
+> 后端配置参考、运行期契约细节（含 SEO 预渲染）、目录级管理说明。**约束与行为红线见 `AGENTS.md`**；站点配置与项目级部署/排障见根目录 `README.md`；远端 Agent 的 HTTP API 用法见 `SKILL.md`；服务挂载见 `app/services/README.md`。
 >
 > 本文件承接 2027-01-02 `AGENTS.md` 瘦身迁移的说明性内容；测试基线与本机测试环境见根目录 `README.md`「测试基线与验证细节」「本机测试环境与账号」。
 
@@ -14,7 +14,7 @@
 - `DEBUG_MODE`：默认 **`false`**；只有显式设 `true` 才开放 `GET /api/docs` / `/api/redoc` / `/api/openapi.json`，错误响应与日志才带脱敏后的详细错误；`python -m app.main` 的 reload 也随之开启。
 - `LOG_LEVEL`：默认 `INFO`（统一日志级别）。
 - `TRUSTED_PROXIES`：可信反向代理 IP/CIDR 列表（逗号分隔），默认空 = 不信任任何转发头（见 §7）。
-- 旧 `SEO_ENABLED` 已随 SEO 模块整体下线移除；旧 `DATABASE_URL` 已不再由 `Settings` 读取（业务库由配置库激活行决定，见下）。
+- 旧 `SEO_ENABLED` 已随旧 SEO 模块整体下线移除；新独立 SEO 预渲染模块（`app.prerender`）的开关与站点地址读配置库 `site_config.seo.enabled` / `seo.siteUrl`（动态读取、无需重启，见 §11）；旧 `DATABASE_URL` 已不再由 `Settings` 读取（业务库由配置库激活行决定，见下）。
 
 ### 应用配置（`backend/app/config.py`）
 
@@ -34,12 +34,19 @@
 | `RATE_LIMIT_REGISTER` | `3/minute` | `/auth/register` 限流档 |
 | `RATE_LIMIT_EXEMPT_IPS` | `["127.0.0.1","::1"]` | 直连 IP 命中时对 `/auth/token`、`/auth/register`、`/admin/login` 不限流（本机开发/测试）；`/admin/database/test` 用独立 limiter、**不豁免** |
 | `TASK_SCHEDULER_INTERVAL_SECONDS` | `60` | 任务板进程内调度器检查间隔（秒，代码最小钳制 1）；随 FastAPI lifespan 启停，业务库未就绪时跳过本轮；见 §9 |
+| `PRERENDER_OUTPUT_DIR` | `./prerender` | 独立 SEO 预渲染输出目录（相对路径按 backend 目录解析；空值回退默认）；产出 6 类公开页 HTML + `manifest.json` + `sitemap.xml` + `robots.txt`，部署端只白名单映射公开页与 sitemap/robots、不得直出目录/清单（见 §11 与根 README「部署说明」） |
+| `PRERENDER_RENDERER_COMMAND` | `node ../icespark/ssr/cli.mjs` | SSR 渲染 CLI 命令前缀（`shlex` 解析为 argv 数组调用、**不经 shell**；空/非法按未配置处理，扫描跳过只记日志）；CLI 契约见 `icespark/ssr/cli.mjs --help` |
+| `PRERENDER_RENDERER_DIST_DIR` | 空 | 可选：客户端构建目录（默认 CLI 脚本同目录 `../dist`；也接受站点根目录：其下含 `dist/index.html` 时自动解析为 `<root>/dist`）；用于读 `dist/index.html` 入口构建号判断前端是否重建；用包装脚本调真实 CLI 时须显式设置 |
+| `PRERENDER_RENDERER_SSR_ENTRY` | 空 | 可选：服务端构建入口（默认 CLI 同目录 `../dist-ssr/entry-server.js`）；非空时作为 `--ssr` 传给 CLI |
+| `PRERENDER_SCAN_INTERVAL_SECONDS` | `60` | 预渲染周期扫描间隔（秒，代码钳制 1..86400）；随 FastAPI lifespan 启停，SEO 关闭时只读配置即跳过；见 §11 |
+| `PRERENDER_TIMEOUT_SECONDS` | `60` | 单次渲染 CLI 超时（秒，代码钳制 1..600）；超时杀子进程组（无僵尸/残留），该页/该批跳过、旧产物保留并由下次扫描补偿；见 §11 |
 
 - **限流器口径**：slowapi 只按端点 `@limiter.limit` 限流，无全局默认档（`Settings` 中不存在对应配置项）；`/auth/token`、`/auth/register`、`/admin/login` 共用 `auth.limiter`（`get_exempt_key`，`RATE_LIMIT_EXEMPT_IPS` 内直连 IP 豁免），`/admin/database/test` 用独立 `database_test_limiter`（`get_remote_address`，**不豁免**，本机同样计数）。
 - **配置真相**：进程级配置（DEBUG/CORS/上传/限流/JWT/可信代理/日志级别）只由 `Settings` 提供；运行期内容配置只有配置库 `system_configs` 的两项——`site_config`（站点配置，按需保存）与 `jwt_secret_key`（配置库超管 JWT 密钥，首次初始化自动生成、敏感）。旧 `system_configs` 键（如 `allowed_upload_types`、`upload_dir`、`debug_mode` 等）即使残留也不生效；上传类型白名单写死在 `app/routers/upload.py` + `app/utils/files.py`。
 - **业务库启动口径**：只有配置库 `database_configs` 存在激活行时，`app.py` 的 lifespan 才连接业务库；没有时只打印提示、不连接，**不回退**任何环境变量。业务库支持 **PostgreSQL 与 SQLite**（MySQL 已移除；SQLite 差异见根 README「测试基线与验证细节」）。
 - **上传白名单（代码固定）**：图片 jpg/png/gif/webp；附件另允许 pdf / markdown / txt；需通过 magic-byte/内容嗅探与扩展名一致性校验（见 `AGENTS.md` §5）。
 - **任务板调度器**：随 FastAPI lifespan 启停的进程内轮询（`TASK_SCHEDULER_INTERVAL_SECONDS` 默认 60 秒），不是独立 cron/worker；业务库未就绪时跳过本轮不报错，单条排程异常记日志（脱敏）后继续；到点触发在单事务内锁排程行，同一到点周期只创建一个任务（见 §9）。
+- **SEO 预渲染（`app.prerender`）**：开关/站点地址不在 `Settings`（每次扫描动态读配置库 `site_config.seo.*`）；上表 6 项 `PRERENDER_*` 控制输出目录、渲染 CLI 与超时/扫描间隔；关闭不清空已有输出目录、重开由扫描补齐；运行期细节见 §11。
 
 ## 2. 账号体系与令牌
 
@@ -149,4 +156,72 @@
   - `POST /api/admin/init-wizard/complete`：一步保存配置 + 初始化业务库并写审计；`GET /api/admin/setup-status` 公开返回配置库/超管/业务库连接状态。
 - **`POST /api/admin/database/test`**：需**配置库超管** token（业务库用户 token 无效 401；禁用账号 403）；与登录同档限流（`RATE_LIMIT_LOGIN`，默认 5/分钟，超限 429）；**仅支持 PostgreSQL**：`db_type` 非 PostgreSQL 或 URL scheme 不是 `postgresql` / `postgres` 及其 `+asyncpg` 变体一律 422。
 - **系统配置接口**：`GET /api/admin/configs` 列出配置（敏感项值遮盖）；`GET /api/admin/configs/{key}` 对 `is_secret` 项返回 403（不返回明文）；`PUT` 拒绝不可编辑项；`jwt_secret_key` 首次缺省时自动生成并持久化（修改后配置库超管密钥缓存失效）。`GET /api/admin/audit-logs` 等其余管理接口细节以 `GET /api/docs`（`DEBUG_MODE=true`）为准。
-- **SEO 已移除**：无 `/api/seo/*` 路由、无 SEO 中间件/表/配置项；相关历史仅保留在文档与 ADR 中。
+- **旧 SEO 已移除**：无 `/api/seo/*` 路由、无旧 SEO 中间件/表/配置项（`SEO_ENABLED` 不再存在）；现行 SEO 为独立预渲染模块 `app.prerender`（不提供 HTTP 路由；产物落 `PRERENDER_OUTPUT_DIR`，见 §11）与 icespark SSR/水合（见架构 §77）。
+
+## 11. SEO 预渲染（独立模块 `app.prerender`）
+
+- **定位**：独立、无 HTTP 路由的预渲染模块（Phase 3，`5d19a611`；设计/实现记录见 `design/icespark-ARCHITECTURE.md` §76/§77）：按配置库 `site_config.seo` 把 6 类公开页生成静态 HTML，并写 `sitemap.xml`/`robots.txt`/`manifest.json` 到 `PRERENDER_OUTPUT_DIR`，由部署端 nginx 白名单提供（规则见根 `README.md`「部署说明」）。不复活旧 SEO 模块（无 `/api/seo/*`、`app.seo`、旧表/中间件、`SEO_ENABLED`）。
+- **模块结构（`backend/app/prerender/`，9 文件）**：`routes.py` 路由白名单/安全路径/文件名映射；`data.py` 公开页数据装配与 `sourceVersion`；`renderer.py` 渲染 CLI 调用/构建号检测/超时；`storage.py` 原子写/`manifest.json`/残留清理；`sitemap.py` `siteUrl` 规范化与 sitemap/robots；`service.py` 扫描主流程/开关/触发合并/单飞；`scheduler.py` 周期扫描；`trigger.py` `@prerender_trigger(scope)`；`__init__.py` 导出。无新表/新列；业务库只经 `db_manager.db` 批量取数（新增查询在 `adapter/base.py` 声明并在 PostgreSQL/SQLite 双方言实现，如 `list_published_posts_for_prerender()`），单次扫描固定 ≤11 次查询、与页数无关；开关经 `config_db_manager.get_site_config()`（与 `/api/site-config` 同口径/容错：缺失/非 dict/读失败 → 关闭）。
+- **开关与 `seo.siteUrl`（动态语义）**：
+  - `seo.enabled` 必须严格为 JSON `true`（`"true"`/`1` 视为关闭）；每轮扫描现读配置库，**无缓存、无需重启**。关闭 = 不生成/不刷新/触发无效/不调渲染器（`skipped="seo_disabled"`），**不清空/不改写**已有输出目录（旧 HTML/sitemap/robots/manifest 原样保留）；关闭期间写请求仍登记脏标记，但后台扫描同样跳过；重开后的下一轮扫描（周期或触发）按当前库全量比对：新增生成、变更更新、删除/下架/不再公开清理、sitemap/robots 更新。
+  - `seo.siteUrl` 规范化（sitemap/robots 用）：`http://`/`https://` 绝对地址、有 host、无空白/控制字符/查询串/片段/userinfo/`//` 路径/`.`/`..` 段；去掉结尾斜杠（保留主机大小写/端口/子路径），与前端 `validSiteBase` 同口径。非法值按空处理并记 warning。有值时 sitemap `<loc>` = 规范化站点地址 + route（首页为 `+ "/"`，与 canonical 同源），robots 写 `Sitemap: <base>/sitemap.xml`。
+  - `siteUrl` **为空/非法**：**跳过 sitemap 写入**（不生成；旧 `sitemap.xml` 保留不动）并记 warning；robots 仍生成但**省略 `Sitemap:` 行**；传给渲染器的 `siteConfig` 保持配置库原值（CLI 在空/非法时不输出 canonical/og:url/og:image，不输出任何假/占位/相对 URL）；配置恢复后自动补回。
+- **触发清单（`@prerender_trigger(scope)`）**：只在被装饰入口**成功返回后**登记脏标记（入口抛异常/被校验提前拒绝不触发；`functools.wraps` 保留签名/文档，OpenAPI 不变）；`mark_dirty` 仅在服务已 `start()` 时建立/复用后台 `prerender-trigger` 任务（未启动只记录），等 0.5s 合并脏集合后跑后台扫描（`wait_for_lock=True`；扫描期间新脏标记在本轮结束后合并再扫一轮，不丢/不风暴）。覆盖入口：
+
+  | scope | 写入口 |
+  |-------|--------|
+  | `posts` | `create_post`、`update_post`（含归档/状态/slug/标签/分组）、`unpublish_post`、`delete_post`、`publish_post`、任务板 `complete_task`（自动发布） |
+  | `users` | `update_user_me`、`delete_user`、`upload.upload_avatar`（头像上传即生效） |
+  | `site_config` | `update_site_config` |
+  | `groups` | `create_group`、`update_group`、`delete_group`、`reorder_groups` |
+  | `tags` | `create_tag`、`update_tag`、`delete_tag` |
+  | `links` | `create_link`、`update_link`、`delete_link` |
+  | `avatars` | 内置点阵头像服务 `save_avatar`、`delete_avatar` |
+
+  未挂钩（设计口径）：评论、点赞、浏览量（易变计数不进源版本）、用户注册（无公开页）、任务/排程 CRUD（`complete_task` 已覆盖自动发布）。
+- **周期扫描（`PrerenderScheduler`）**：随 FastAPI lifespan 启停的进程内轮询（与任务板调度器并列，不是独立 cron/worker）：启动时 `prerender_service.start()` → `prerender_scheduler.start()`；关闭时先 `prerender_scheduler.stop()` → `prerender_service.stop()` → `db_manager.close()`。间隔读 `PRERENDER_SCAN_INTERVAL_SECONDS`（默认 60s，钳制 1..86400；启动后立即跑一轮再 sleep）；每轮 `wait_for_lock=False`，上一轮未结束返回 `skipped="busy"`（不重入）；单轮串行（`_scanning` 标志）；异常只记日志（`redact_secrets` 脱敏），调度循环不退出；跳过原因：`seo_disabled` / `biz_db_not_ready`（业务库未就绪）/ `output_dir_error`（输出目录不可创建/不可写）/ `renderer_unconfigured`（`PRERENDER_RENDERER_COMMAND` 空或非法）/ `busy` / `error`；日志前缀 `[预渲染]`，启动日志 `[预渲染] 周期扫描已启动，间隔 N 秒`。
+- **输出目录文件布局**（`<PRERENDER_OUTPUT_DIR>/`；目录 755、文件 0644；默认 `./prerender` 相对 backend 目录解析，部署建议用绝对路径）：
+
+  ```
+  index.html                  # /（首页，固定 3 条）
+  posts.html                  # /posts（固定 6 条 = 当前可配置范围最大值）
+  about.html                  # /about
+  links.html                  # /links
+  post/<decoded key>.html     # /post/:key（全部已发布文章；key = slug，空则回退文章 id）
+  user/<username>.html        # /user/:username（启用中且 ≥1 篇已发布文章的作者，列出其全部已发布文章）
+  sitemap.xml                 # 仅 seo.siteUrl 合法非空时写
+  robots.txt                  # 始终写（siteUrl 空/非法时无 Sitemap: 行）
+  manifest.json               # 内部清单，部署端不得对外暴露
+  ```
+
+  - 只预渲染 6 类公开页；`/profile`、`/admin/*`、`/tasks`、`/write`、`/search` 与带查询串的页面不生成。页面集合与公开 API 同口径（草稿/归档不生成；停用作者不生成作者页）；已删/下架/归档文章、停用/删除用户、slug 变更旧文件与 `post/`、`user/` 下孤儿 `.html` 在触发/扫描中清理。
+  - 文件名为 decoded 路径（中文 slug/username 直接作文件名，route 一律 percent-encoded）。`manifest.json`：`version`/`templateVersion`（当前均 1）/`buildId`/`siteUrl`/`generatedAt`/`pages`（相对路径 → `path`、`route`、`type`、`sourceVersion`、`sourceUpdatedAt`、`buildId`、`templateVersion`、`generatedAt`、`hash`、`bytes`）；`hash` 为 `sha256:<hex>`（对 HTML 的 UTF-8 字节，与文件逐字节一致）；未变化的扫描不改写 manifest/sitemap/robots（mtime 不变）。`sitemap.xml` 顺序：静态页 `/`、`/posts`、`/about`、`/links` → 全部已发布文章（`updated_at DESC, id ASC`，`<lastmod>` = `updated_at` aware UTC）→ 合格作者页（username 升序，无 lastmod）；不收录草稿/归档/停用作者/查询参数/私有路由与从未生成成功过的页面（已有旧文件的失败页保留旧条目），XML 转义 `& < > " '`。`robots.txt` 内容：
+
+    ```
+    User-agent: *
+    Allow: /
+    Disallow: /api/
+    Disallow: /profile
+    Disallow: /admin/
+    Disallow: /tasks
+    Disallow: /write
+    Disallow: /search
+    Disallow: /__prerender/
+    Sitemap: <siteUrl>/sitemap.xml      # siteUrl 空/非法时无此行
+    ```
+
+    `/search` 按架构 §76.3 不索引、不预渲染；`/__prerender/` 为纵深防御（部署端仍须禁止直访输出目录/清单）；`/posts?page=` 等查询参数页不进 robots、仅不预渲染（由部署端查询串门禁回退 SPA）。
+- **渲染器调用契约**：`<PRERENDER_RENDERER_COMMAND 解析出的 argv> --job <job.json> [--dist <dir>] [--ssr <entry>]`；命令以 `shlex` 解析为 argv 数组直接执行（**不经 shell**；空/非法按未配置处理）；`--dist` 仅在 `PRERENDER_RENDERER_DIST_DIR` 非空时传（其下含 `dist/index.html` 时解析为 `<root>/dist`，否则原值）；`--ssr` 仅在 `PRERENDER_RENDERER_SSR_ENTRY` 非空时传；退出码 0 成功 / 1 输入校验错 / 2 构建渲染错，stderr 单行 JSON 错误对象；CLI 契约见 `icespark/ssr/cli.mjs --help`（`dist/.vite/manifest.json` 缺失/损坏/缺路由入口 → exit 2 `DIST_MANIFEST_*`）。输入：`version` 1、`siteConfig`（配置库原值，空为 `null`）、`avatars`（内置点阵头像映射/不可用状态）、`jobs[]`（`route`、`clock`、`data`）。
+- **过期判定与增量重建**：逐页任一满足即重建：无清单条目 / `sourceVersion` 变化 / `templateVersion` 变化 / 构建号不符（检测到当前构建号时比 `entry.buildId`，否则比清单顶层 `buildId`）/ 目标文件缺失、是符号链接、大小或 sha256 与清单不一致。`sourceVersion` 对影响渲染的稳定内容字段做规范化哈希，**排除** `view_count`/`like_count`/评论预览/点赞初态/`stats.total_views` 等易变计数 → 浏览/点赞/评论变化不单独触发重建（随下次内容变更刷新快照）；`site_config` 与点阵头像映射计入源版本。构建号检测读 `dist/index.html` 的入口 module script（要求同时有 stylesheet 与入口 module script，源码 `index.html` 不算）；前端重建后 buildId 变化 → 扫描自动全量重建；**包装脚本场景**须设 `PRERENDER_RENDERER_DIST_DIR` 才能在「前端重建但内容零变化」时主动发现，否则依赖 CLI 返回的 buildId（任一重建/触发后比对并二轮全量重建）或改 manifest `buildId`/`templateVersion`/强制触发。
+- **原子写、路径安全与容错**：
+  - 原子写：同目录临时文件（`.prerender-tmp-*`，`mkstemp`）→ 写入 → `flush`+`fsync` → `chmod 0644` → `os.replace`；失败/中断删临时文件；扫描开始时清理输出目录、`post/`、`user/` 的残留临时文件；`os.replace` 替换同名符号链接本身（不跟随），符号链接目标判为不匹配并重建。
+  - 路径安全：输出路径由后端白名单计算（不采用渲染器返回的 `file`）；`is_safe_segment` 拒绝空、`.`/`..`、前导点、`/`、`\`、`%`、NUL/控制字符、任意空白（含全角空格/BOM）与 `key + ".html"` UTF-8 超 240 字节者（中文/引号/`;`/`$()`/`|` 允许）；不安全的 slug/username（含恶意穿越样例）在取数后跳过该页/该用户并记 warning（不生成、不进 sitemap、不覆盖 `index.html`/`manifest.json`/`sitemap.xml`/`robots.txt`）；清理只删清单中不再期望的白名单路径（词法拼接在输出目录内、不跟随符号链接）与 `post/`/`user/` 直接子项中不在期望集合的 `.html`，不碰目录外文件与静态页/清单/sitemap/robots。
+  - 渲染失败/超时：退出码非 0、stderr 非 JSON、超时、stdout 非法/缺页/坏 HTML（空、含 NUL、不以 `<` 开头、缺 `<html>`/`</html>` 等）→ 可定位的单页错误（`INVALID_DATA`/`INVALID_ROUTE`/`ROUTE_MISMATCH`/`RENDER_FAILED`/`INVALID_CLOCK`/`INVALID_JOB`）剔除该页后继续其余页；超时或不可定位错误降级逐页隔离（连续 3 页失败或全局错误中止，避免对坏渲染器反复超时）；`DIST_MANIFEST_*`/未配置等全局错误整批跳过。**旧产物保留**、warning 日志（`redact_secrets` 脱敏；非 JSON 错误保留 stderr 尾部 ≤500 字符），不阻塞服务/不影响 API 响应，由下次扫描补偿；单页失败且从未生成过的不收录进 sitemap（已有旧文件的失败页保留旧条目）；渲染器返回的 `file` 与白名单不一致时以后端路径为准、`hash` 不一致时以后端计算为准。超时杀整个进程组（`start_new_session=True` + `killpg`）并回收，无僵尸/残留；停止服务时取消进行中的扫描/渲染并清理子进程。
+- **已知边界**：
+  - 无 HTTP 路由（不要请求后端 `/sitemap.xml`、`/robots.txt`、`/manifest.json`）；`seo.enabled`/`seo.siteUrl` 在配置库 `config.db` 的 `site_config`（后台 `/admin/site` SEO 段维护）；输出目录为运行期文件（默认 `backend/prerender/` 已在 `.gitignore`，`icespark/dist-ssr/` 亦已 gitignore；随部署持久化）；`manifest.json`/sitemap/robots 与页面同处输出目录根，部署端只能白名单映射公开页与 `/sitemap.xml`、`/robots.txt`。
+  - 仅 6 类公开页；`/search` 仅 robots Disallow（未加 noindex）；`/posts?page=` 等查询页不预渲染、robots 未屏蔽；真实 404、内容治理、查询参数页 SEO 未做（未命中路径回退 SPA 软 404）。
+  - 评论、点赞、浏览量不单独触发重建；预渲染 HTML 内嵌的是生成时快照（水合后不重复请求内嵌数据）。
+  - 多 worker/多实例并发扫描未验证（周期扫描与触发均为进程内机制；多进程会各自扫描并按文件原子写，可能重复渲染/互相覆盖 manifest），当前部署形态为单进程 uvicorn；多 worker 需自行评估（建议单 worker 或外部协调）。
+  - `siteUrl` 极端值（带查询串等）后端按空处理而 CLI 可能仍输出 canonical 的边缘差；`siteUrl` 为空时页面无 canonical/OG（由 CLI 保证）。
+  - 渲染器默认命令 `node ../icespark/ssr/cli.mjs` 依赖集成仓库布局与已构建的 `dist/`、`dist-ssr/`、`dist/.vite/manifest.json`；部署时改为实际路径并确保 Node ≥20.19（`icespark/package.json` `engines`）。
+  - 测试：`tests/test_prerender_{core,service,db,api}.py`（100 条，含开关/触发/扫描/清理/manifest/sitemap/robots/渲染器/路径安全/双方言等）；全量默认门与实测数字见根 `README.md`「测试基线与验证细节」。
